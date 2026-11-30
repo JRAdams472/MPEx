@@ -144,3 +144,62 @@ describe("priority/exclusionGroup round-trip (MPE-342)", () => {
     expect(draft.exclusionGroup).toBe("");
   });
 });
+
+describe("program spec round-trip (MPE-348)", () => {
+  it("round-trips the seeded HomeReady shape", async () => {
+    const { programDraftToSpec, specToProgramDraft } = await import("@/lib/specs");
+    const spec = {
+      code: "homeReady",
+      name: "Fannie Mae HomeReady",
+      kind: "program" as const,
+      appliesTo: { loanTypes: ["conventional"], amortization: ["fixed"] },
+      attachment: {
+        mode: "both" as const,
+        autoWhen: "borrower.amiRatio <= 80 and loan.purpose == 'purchase'",
+      },
+      eligibility: {
+        suppressReasons: ["ltv.max"],
+        relax: [{ reasonId: "ltv.max", when: "loan.ltv > 97", message: "ltv exceeds 97%" }],
+        additionalRules: [{ when: "borrower.amiRatio > 80", reasonId: "ami.max", message: "AMI cap" }],
+      },
+      pricing: { suppressGroups: ["ficoLtv"], matrices: ["llpa.homeReady.cap"] },
+    };
+    const draft = specToProgramDraft(spec);
+    expect(draft.suppressReasons).toBe("ltv.max");
+    expect(draft.relax).toHaveLength(1);
+    const { spec: out, errors } = programDraftToSpec(draft);
+    expect(errors).toEqual([]);
+    expect(out).toEqual(spec);
+  });
+
+  it("omits empty optional sections and manual-mode autoWhen", async () => {
+    const { programDraftToSpec, specToProgramDraft, starterProgramSpec } = await import("@/lib/specs");
+    const draft = specToProgramDraft(starterProgramSpec("testProgram"));
+    draft.name = "Test Program";
+    const { spec, errors } = programDraftToSpec(draft);
+    expect(errors).toEqual([]);
+    expect(spec).toEqual({
+      code: "testProgram",
+      name: "Test Program",
+      kind: "program",
+      attachment: { mode: "manual" },
+    });
+  });
+
+  it("collects client-side validation errors", async () => {
+    const { programDraftToSpec, specToProgramDraft, starterProgramSpec } = await import("@/lib/specs");
+    const draft = specToProgramDraft(starterProgramSpec("bad"));
+    draft.name = "";
+    draft.attachmentMode = "auto";
+    draft.suppressReasons = "Ltv.Max";
+    draft.suppressGroups = "fico-ltv";
+    draft.relax = [{ uid: "r", reasonId: "ltv.max", when: "loan.ltv > 97", message: "cap" }];
+    const { spec, errors } = programDraftToSpec(draft);
+    expect(spec).toBeUndefined();
+    expect(errors.join("\n")).toContain("program name is required");
+    expect(errors.join("\n")).toContain("autoWhen is required");
+    expect(errors.join("\n")).toContain("lowercase dot-namespaced");
+    expect(errors.join("\n")).toContain("camelCase alphanumeric");
+    expect(errors.join("\n")).toContain("must also appear in suppressReasons");
+  });
+});

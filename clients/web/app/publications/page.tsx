@@ -41,6 +41,7 @@ const KIND_LABELS: [keyof Publication, string][] = [
   ["expressions", "Expressions"],
   ["matrices", "Matrices"],
   ["rateSheets", "Rate sheets"],
+  ["programs", "Programs"],
   ["overrides", "Overrides"],
 ];
 
@@ -70,7 +71,7 @@ export default function PublicationsPage() {
   const [promoteFrom, setPromoteFrom] = useState<Env | null>(null);
 
   const asOfParam = asOf || undefined;
-  const [decisions, expressions, matrices, rateSheets, overrides] = useQueries({
+  const [decisions, expressions, matrices, rateSheets, programs, overrides] = useQueries({
     queries: [
       {
         queryKey: ["decisions", asOfParam ?? "draft", snapshotEnv],
@@ -89,6 +90,10 @@ export default function PublicationsPage() {
         queryFn: () => endpoints.rateSheets(asOfParam, snapshotEnv),
       },
       {
+        queryKey: ["programs", asOfParam ?? "draft", snapshotEnv],
+        queryFn: () => endpoints.programs(asOfParam, snapshotEnv),
+      },
+      {
         queryKey: ["overrides", asOfParam ?? "draft", snapshotEnv],
         queryFn: () => endpoints.overrides(asOfParam, snapshotEnv),
       },
@@ -100,6 +105,7 @@ export default function PublicationsPage() {
     ["Expressions", expressions.data?.expressions],
     ["Matrices", matrices.data?.matrices],
     ["Rate sheets", rateSheets.data?.rateSheets],
+    ["Programs", programs.data?.programs],
     ["Overrides", overrides.data?.overrides],
   ];
 
@@ -125,6 +131,7 @@ export default function PublicationsPage() {
               <TableCell align="right">Expressions</TableCell>
               <TableCell align="right">Matrices</TableCell>
               <TableCell align="right">Rate sheets</TableCell>
+              <TableCell align="right">Programs</TableCell>
               <TableCell>Env</TableCell>
               <TableCell>Status</TableCell>
               <TableCell />
@@ -133,7 +140,7 @@ export default function PublicationsPage() {
           <TableBody>
             {isLoading && (
               <TableRow>
-                <TableCell colSpan={10}>Loading…</TableCell>
+                <TableCell colSpan={11}>Loading…</TableCell>
               </TableRow>
             )}
             {data?.publications.map((p) => (
@@ -147,7 +154,7 @@ export default function PublicationsPage() {
             ))}
             {data && data.publications.length === 0 && (
               <TableRow>
-                <TableCell colSpan={10}>
+                <TableCell colSpan={11}>
                   No publications yet — use Publish in the header.
                 </TableCell>
               </TableRow>
@@ -268,6 +275,7 @@ function PublicationRow({
         <TableCell align="right">{publication.expressionCount ?? "—"}</TableCell>
         <TableCell align="right">{publication.matrixCount ?? "—"}</TableCell>
         <TableCell align="right">{publication.rateSheetCount ?? "—"}</TableCell>
+        <TableCell align="right">{publication.programCount ?? "—"}</TableCell>
         <TableCell>
           <EnvChip env={publication.env} />
         </TableCell>
@@ -295,7 +303,7 @@ function PublicationRow({
         </TableCell>
       </TableRow>
       <TableRow>
-        <TableCell colSpan={10} sx={{ p: 0, borderBottom: open ? 1 : 0 }}>
+        <TableCell colSpan={11} sx={{ p: 0, borderBottom: open ? 1 : 0 }}>
           <Collapse in={open} unmountOnExit>
             <Box sx={{ px: 3, py: 2 }}>
               <Typography variant="subtitle2" gutterBottom>
@@ -383,6 +391,7 @@ function PromoteDialog({
     ["expressions", "expressions"],
     ["matrices", "matrices"],
     ["rateSheets", "rate sheets"],
+    ["programs", "programs"],
     ["overrides", "overrides"],
   ];
 

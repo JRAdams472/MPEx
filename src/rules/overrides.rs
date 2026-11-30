@@ -12,6 +12,7 @@
 //! - `matrix` — the authoring spec (`matrices.spec`); the loader JDM is
 //!   re-derived after patching
 //! - `rate_sheet` — the sheet spec (`rate_sheets.spec`)
+//! - `program` — the overlay spec (`programs.spec`)
 //! - `expression` — `{"expression": <text>}`, the stored source text
 //!
 //! Overrides resolve through the same revision/lane pipeline as their
@@ -35,8 +36,8 @@ pub struct OverrideRow {
     pub value: Value,
 }
 
-/// Valid `target_kind` values — mirrors the CHECK in migration 0013.
-pub const TARGET_KINDS: &[&str] = &["decision", "expression", "matrix", "rate_sheet"];
+/// Valid `target_kind` values — mirrors the CHECK updated in migration 0015.
+pub const TARGET_KINDS: &[&str] = &["decision", "expression", "matrix", "rate_sheet", "program"];
 
 /// Scalars only: an override replaces a leaf, never a subtree. `null` is a
 /// legitimate leaf value.

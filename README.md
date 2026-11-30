@@ -35,9 +35,11 @@ mortgage product eligibility and pricing. Rules are metadata-driven and executed
   the conforming limit resolved from the `limits.conforming` matrix). Attached programs waive
   eligibility reasons with relaxation re-checks, add program-specific rules, suppress LLPA
   exclusion groups, and activate overlay-scoped matrices — all with waterfall/verdict
-  provenance (`suppressedBy: program:<code>`, per-reason `source`).
+  provenance (`suppressedBy: program:<code>`, per-reason `source`). The `/programs` admin
+  surface authors every section as structured form controls, and the sandbox renders a
+  loan-level attachment preview explaining manual requests and matched `autoWhen` rules.
 - **Value overrides** patch one scalar leaf inside any artifact — a decision graph node, a
-  matrix or rate-sheet cell, an expression body — via JSON Pointer, without republishing the
+  matrix or rate-sheet cell, a program spec value, an expression body — via JSON Pointer, without republishing the
   whole artifact. They resolve through the same draft→publish→promote pipeline and `asOf`
   history as everything else.
 - **All rules are editable in the web UI**: embedded GoRules JDM editor for decision graphs

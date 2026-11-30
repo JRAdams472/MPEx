@@ -285,6 +285,24 @@ async fn target_doc(
             .await?;
             Ok(row.map(|spec| (spec, None)))
         }
+        "program" => {
+            let row = sqlx::query_scalar::<_, Value>(
+                "SELECT spec FROM (
+                   SELECT spec, 0 AS prio FROM programs
+                   WHERE key = $1 AND status = 'draft'
+                   UNION ALL
+                   SELECT spec, 1 FROM (
+                     SELECT DISTINCT ON (key) spec FROM programs
+                     WHERE key = $1 AND status = 'published' AND env = 'dev'
+                     ORDER BY key, published_at DESC
+                   ) p
+                 ) t ORDER BY prio LIMIT 1",
+            )
+            .bind(key)
+            .fetch_optional(pool)
+            .await?;
+            Ok(row.map(|spec| (spec, None)))
+        }
         "expression" => {
             let row = sqlx::query_as::<_, (String, String)>(
                 "SELECT expression, kind FROM (
@@ -310,7 +328,12 @@ async fn target_doc(
 /// Prove the patched document is still a valid artifact of its kind — an
 /// override that would corrupt its target is rejected at write time, not at
 /// the next evaluation.
-fn validate_patched(kind: &str, doc: &Value, expr_kind: Option<&str>) -> Result<(), String> {
+fn validate_patched(
+    kind: &str,
+    target_key: &str,
+    doc: &Value,
+    expr_kind: Option<&str>,
+) -> Result<(), String> {
     match kind {
         "decision" => serde_json::from_value::<zen_engine::model::DecisionContent>(doc.clone())
             .map(|_| ())
@@ -321,6 +344,9 @@ fn validate_patched(kind: &str, doc: &Value, expr_kind: Option<&str>) -> Result<
         "rate_sheet" => crate::rules::rate_sheet::RateSheetSpec::parse(doc)
             .map(|_| ())
             .map_err(|e| format!("patched rate-sheet spec invalid: {e}")),
+        "program" => crate::rules::program::ProgramSpec::parse(doc, target_key)
+            .map(|_| ())
+            .map_err(|e| format!("patched program spec invalid: {e}")),
         "expression" => {
             let source = overrides::expression_from_doc(doc)?;
             super::validate::validate_expression_source(source)
@@ -386,7 +412,13 @@ pub async fn put(
             ))
         })?;
     overrides::apply(&mut doc, &req.value_path, &req.value).map_err(AppError::BadRequest)?;
-    validate_patched(&req.target_kind, &doc, expr_kind.as_deref()).map_err(AppError::BadRequest)?;
+    validate_patched(
+        &req.target_kind,
+        &req.target_key,
+        &doc,
+        expr_kind.as_deref(),
+    )
+    .map_err(AppError::BadRequest)?;
 
     let mut tx = state.pool.begin().await?;
     let row = sqlx::query_as::<_, OverrideRow>(&format!(

@@ -23,6 +23,7 @@ const KINDS: OverrideTargetKind[] = [
   "expression",
   "matrix",
   "rate_sheet",
+  "program",
 ];
 
 function formatValue(v: unknown): string {

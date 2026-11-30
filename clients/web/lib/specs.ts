@@ -1,4 +1,4 @@
-import type { MatrixSpec, RateSheetSpec } from "./api";
+import type { MatrixSpec, ProgramSpec, RateSheetSpec } from "./api";
 
 export const MATRIX_OPS = ["sum", "list", "min", "max"] as const;
 
@@ -197,4 +197,170 @@ export function rateSheetDraftToSpec(draft: RateSheetDraft): {
   }
   if (errors.length > 0) return { errors };
   return { spec: { rates, lockTerms, prices }, errors: [] };
+}
+
+export interface ProgramRuleDraft {
+  uid: string;
+  reasonId: string;
+  when: string;
+  message: string;
+}
+
+export interface ProgramDraft {
+  code: string;
+  name: string;
+  kind: "program" | "feature";
+  loanTypes: string[];
+  amortization: string[];
+  attachmentMode: "manual" | "auto" | "both";
+  autoWhen: string;
+  suppressReasons: string;
+  relax: ProgramRuleDraft[];
+  additionalRules: ProgramRuleDraft[];
+  suppressGroups: string;
+  matrices: string;
+}
+
+function csvList(raw: string): string[] {
+  return [...new Set(raw.split(",").map((v) => v.trim()).filter(Boolean))];
+}
+
+export function specToProgramDraft(spec: ProgramSpec): ProgramDraft {
+  return {
+    code: spec.code,
+    name: spec.name,
+    kind: spec.kind ?? "program",
+    loanTypes: spec.appliesTo?.loanTypes ?? [],
+    amortization: spec.appliesTo?.amortization ?? [],
+    attachmentMode: spec.attachment.mode,
+    autoWhen: spec.attachment.autoWhen ?? "",
+    suppressReasons: (spec.eligibility?.suppressReasons ?? []).join(", "),
+    relax: (spec.eligibility?.relax ?? []).map((r) => ({
+      uid: nextUid(),
+      reasonId: r.reasonId,
+      when: r.when,
+      message: r.message,
+    })),
+    additionalRules: (spec.eligibility?.additionalRules ?? []).map((r) => ({
+      uid: nextUid(),
+      reasonId: r.reasonId,
+      when: r.when,
+      message: r.message,
+    })),
+    suppressGroups: (spec.pricing?.suppressGroups ?? []).join(", "),
+    matrices: (spec.pricing?.matrices ?? []).join(", "),
+  };
+}
+
+export function starterProgramSpec(key: string): ProgramSpec {
+  return {
+    code: key,
+    name: key,
+    kind: "program",
+    attachment: { mode: "manual" },
+  };
+}
+
+function ruleRows(
+  rows: ProgramRuleDraft[],
+  label: string,
+): { rows: Array<{ reasonId: string; when: string; message: string }>; errors: string[] } {
+  const out: Array<{ reasonId: string; when: string; message: string }> = [];
+  const errors: string[] = [];
+  rows.forEach((r, i) => {
+    const reasonId = r.reasonId.trim();
+    const when = r.when.trim();
+    const message = r.message.trim();
+    if (!reasonId && !when && !message) return;
+    if (!reasonId || !when || !message) {
+      errors.push(`${label} row ${i + 1} needs reason id, when expression, and message`);
+      return;
+    }
+    if (!/^[a-z0-9.]+$/.test(reasonId)) {
+      errors.push(`${label} row ${i + 1} reason id must be lowercase dot-namespaced`);
+    }
+    out.push({ reasonId, when, message });
+  });
+  return { rows: out, errors };
+}
+
+export function programDraftToSpec(draft: ProgramDraft): {
+  spec?: ProgramSpec;
+  errors: string[];
+} {
+  const errors: string[] = [];
+  const code = draft.code.trim();
+  const name = draft.name.trim();
+  const autoWhen = draft.autoWhen.trim();
+  if (!code) errors.push("program code is required");
+  if (!name) errors.push("program name is required");
+  if ((draft.attachmentMode === "auto" || draft.attachmentMode === "both") && !autoWhen) {
+    errors.push(`autoWhen is required when attachment mode is ${draft.attachmentMode}`);
+  }
+  if (draft.attachmentMode === "manual" && autoWhen) {
+    errors.push("autoWhen is meaningless when attachment mode is manual");
+  }
+
+  const suppressReasons = csvList(draft.suppressReasons);
+  for (const id of suppressReasons) {
+    if (!/^[a-z0-9.]+$/.test(id)) {
+      errors.push(`suppressed reason id ${id} must be lowercase dot-namespaced`);
+    }
+  }
+  const relax = ruleRows(draft.relax, "relax");
+  const additional = ruleRows(draft.additionalRules, "additional rule");
+  errors.push(...relax.errors, ...additional.errors);
+  for (const r of relax.rows) {
+    if (!suppressReasons.includes(r.reasonId)) {
+      errors.push(`relax ${r.reasonId} must also appear in suppressReasons`);
+    }
+  }
+
+  const suppressGroups = csvList(draft.suppressGroups);
+  for (const group of suppressGroups) {
+    if (!/^[a-z][A-Za-z0-9]*$/.test(group)) {
+      errors.push(`suppression group ${group} must be camelCase alphanumeric`);
+    }
+  }
+  const matrices = csvList(draft.matrices);
+
+  const appliesTo =
+    draft.loanTypes.length > 0 || draft.amortization.length > 0
+      ? {
+          ...(draft.loanTypes.length > 0 ? { loanTypes: draft.loanTypes } : {}),
+          ...(draft.amortization.length > 0 ? { amortization: draft.amortization } : {}),
+        }
+      : undefined;
+  const eligibility =
+    suppressReasons.length > 0 || relax.rows.length > 0 || additional.rows.length > 0
+      ? {
+          ...(suppressReasons.length > 0 ? { suppressReasons } : {}),
+          ...(relax.rows.length > 0 ? { relax: relax.rows } : {}),
+          ...(additional.rows.length > 0 ? { additionalRules: additional.rows } : {}),
+        }
+      : undefined;
+  const pricing =
+    suppressGroups.length > 0 || matrices.length > 0
+      ? {
+          ...(suppressGroups.length > 0 ? { suppressGroups } : {}),
+          ...(matrices.length > 0 ? { matrices } : {}),
+        }
+      : undefined;
+
+  if (errors.length > 0) return { errors };
+  return {
+    spec: {
+      code,
+      name,
+      kind: draft.kind,
+      ...(appliesTo ? { appliesTo } : {}),
+      attachment: {
+        mode: draft.attachmentMode,
+        ...(draft.attachmentMode === "manual" ? {} : { autoWhen }),
+      },
+      ...(eligibility ? { eligibility } : {}),
+      ...(pricing ? { pricing } : {}),
+    },
+    errors: [],
+  };
 }

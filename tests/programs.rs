@@ -471,6 +471,15 @@ async fn scenario_a_homeready_eligible_where_base_fails() {
             .any(|p| p["code"] == READY && p["source"] == "manual"),
         "manual attachment provenance: {programs:?}"
     );
+    let preview = report["programAttachments"].as_array().unwrap();
+    assert!(
+        preview.iter().any(|p| {
+            p["code"] == READY
+                && p["source"] == "manual"
+                && p["reason"] == "requested in scenario.programs"
+        }),
+        "loan-level attachment preview explains the manual request: {preview:?}"
+    );
 
     // Control 1: no attachment (AMI 85 defeats autoWhen, nothing requested)
     // — the base verdict stands: ineligible on ltv.max with base provenance.
@@ -684,7 +693,8 @@ async fn programs_ride_the_artifact_pipeline() {
     let app = setup_app(&pool).await;
     seed_artifacts(&app, &pool).await;
 
-    // Publish stamped the programs — the response lists them.
+    // Publish stamped the programs — the response lists them, and publication
+    // list/detail expose the program count and stamped keys for the admin UI.
     let (status, body) = call(&app, "GET", "/api/programs", None).await;
     assert_eq!(status, StatusCode::OK);
     let keys: Vec<&str> = body["programs"]
@@ -696,6 +706,51 @@ async fn programs_ride_the_artifact_pipeline() {
     assert!(
         keys.contains(&READY) && keys.contains(&HIGHBAL),
         "drafts listed: {keys:?}"
+    );
+    let (status, pubs) = call(&app, "GET", "/api/publications", None).await;
+    assert_eq!(status, StatusCode::OK);
+    let publication = pubs["publications"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|p| {
+            p["label"]
+                .as_str()
+                .is_some_and(|label| label.starts_with("p45-test-"))
+        })
+        .expect("p45 publication listed");
+    assert!(
+        publication["programCount"].as_i64().unwrap_or(0) >= 2,
+        "program count exposed: {publication}"
+    );
+    let (status, detail) = call(
+        &app,
+        "GET",
+        &format!("/api/publications/{}", publication["id"].as_str().unwrap()),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let stamped: Vec<&str> = detail["programs"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(Value::as_str)
+        .collect();
+    assert!(
+        stamped.contains(&READY) && stamped.contains(&HIGHBAL),
+        "publication detail lists stamped programs: {stamped:?}"
+    );
+
+    // Detail resolution matches the other artifact types: draft + published
+    // rows plus lane history for the admin editor.
+    let (status, body) = call(&app, "GET", &format!("/api/programs/{READY}"), None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["draft"]["spec"]["code"], READY);
+    assert_eq!(body["published"]["spec"]["code"], READY);
+    assert!(
+        body["history"].as_array().is_some_and(|h| !h.is_empty()),
+        "published history present: {body}"
     );
 
     // Validation: bad specs 400.

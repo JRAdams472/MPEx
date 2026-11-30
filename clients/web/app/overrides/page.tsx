@@ -37,6 +37,7 @@ const KINDS: OverrideTargetKind[] = [
   "expression",
   "matrix",
   "rate_sheet",
+  "program",
 ];
 
 /** Parse a scalar override value: JSON when it parses (`0.125`, `true`,
@@ -64,7 +65,9 @@ function useTargetKeys(kind: OverrideTargetKind) {
             ? (await endpoints.expressions()).expressions
             : kind === "matrix"
               ? (await endpoints.matrices()).matrices
-              : (await endpoints.rateSheets()).rateSheets;
+              : kind === "program"
+                ? (await endpoints.programs()).programs
+                : (await endpoints.rateSheets()).rateSheets;
       return items.map((i) => i.key);
     },
   });

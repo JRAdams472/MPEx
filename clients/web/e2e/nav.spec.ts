@@ -8,6 +8,7 @@ test("dashboard renders and every nav surface loads", async ({ page }) => {
 
   const surfaces: Array<[string, RegExp | string]> = [
     ["Products", /products/i],
+    ["Programs", /programs/i],
     ["Decisions", /decisions/i],
     ["Expressions", /expressions/i],
     ["Matrices", /matrices/i],
