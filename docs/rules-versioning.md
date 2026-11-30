@@ -137,9 +137,16 @@ the decision loader.
    `loan.scenario.lockTermDays`, then the sheet's shortest term.
 2. Every `llpa` matrix scoped to the product (`productCode` = the product, or
    NULL = shared) evaluates with `loan.rate` / `loan.scenario.lockTermDays`
-   injected — matrix expressions can key on them.
+   injected — matrix expressions can key on them. Matrices apply in
+   **priority order** (spec `priority` 1–1000, default 100 — lower first,
+   key tiebreak); priority is pipeline-level metadata and never affects the
+   compiled JDM.
 3. `price = basePrice + Σ matrix values`, with an `adjustments[]` waterfall
-   entry per matrix (`{matrix, value, adjustments}`).
+   entry per matrix (`{matrix, priority, status, value, adjustments,
+   exclusionGroup?}`) in application order. `status` is `applied` (a cell
+   matched), `inactive` (nothing matched), or `error` — `suppressed` is
+   reserved for program overlays (phase 4) which waive matrices by their
+   spec `exclusionGroup` handle.
 
 Products without a sheet (or an offered rate/term) land in `unpriced[]` with a
 reason. Responses memoize on `(snapshot fingerprint, loan, products, rate,

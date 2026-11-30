@@ -138,13 +138,17 @@ fn llpa_spec(adj: f64) -> Value {
     })
 }
 
-/// Shared matrix (no productCode) that hits every priced line.
+/// Shared matrix (no productCode) that hits every priced line. Priority 50
+/// + an exclusion group prove waterfall ordering/provenance (MPE-342): the
+///   product matrix keeps the default 100, so shared applies first.
 fn shared_spec(adj: f64) -> Value {
     json!({
         "rows": [{"id": "all", "expr": "loan.ltv > 0"}],
         "cols": [{"id": "all", "expr": "borrower.creditScore > 0"}],
         "cells": { "all:all": adj },
-        "op": "sum"
+        "op": "sum",
+        "priority": 50,
+        "exclusionGroup": "ficoLtv"
     })
 }
 
@@ -313,12 +317,35 @@ async fn pricing_lifecycle() {
     assert_eq!(l65["basePrice"], json!(100.0));
     assert_eq!(entry(l65, MATRIX_KEY)["value"], json!(0.25));
     assert_eq!(entry(l65, SHARED_KEY)["value"], json!(-0.125));
+
+    // Waterfall ordering + provenance (MPE-342): shared (priority 50) sorts
+    // before the product matrix (default 100); both matched → applied.
+    let keys: Vec<&str> = l65["adjustments"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|a| a["matrix"].as_str())
+        .collect();
+    let shared_pos = keys.iter().position(|k| *k == SHARED_KEY).unwrap();
+    let prod_pos = keys.iter().position(|k| *k == MATRIX_KEY).unwrap();
+    assert!(
+        shared_pos < prod_pos,
+        "priority 50 must apply before priority 100: {keys:?}"
+    );
+    assert_eq!(entry(l65, SHARED_KEY)["priority"], json!(50));
+    assert_eq!(entry(l65, SHARED_KEY)["exclusionGroup"], json!("ficoLtv"));
+    assert_eq!(entry(l65, SHARED_KEY)["status"], json!("applied"));
+    assert_eq!(entry(l65, MATRIX_KEY)["status"], json!("applied"));
+    assert_eq!(entry(l65, MATRIX_KEY)["priority"], json!(100));
     let total = l65["adjustmentTotal"].as_f64().unwrap();
     assert!((total - waterfall_sum(l65)).abs() < 1e-9);
     assert!((l65["price"].as_f64().unwrap() - (100.0 + total)).abs() < 1e-9);
 
     let l675 = lines.iter().find(|l| l["rate"] == json!(6.75)).unwrap();
-    // rate==6.5 cell misses here → the product matrix contributes 0.
+    // rate==6.5 cell misses here → the product matrix contributes 0 and is
+    // inactive in the waterfall; the shared matrix still applies.
+    assert_eq!(entry(l675, MATRIX_KEY)["status"], json!("inactive"));
+    assert_eq!(entry(l675, SHARED_KEY)["status"], json!("applied"));
     assert_eq!(entry(l675, MATRIX_KEY)["value"], json!(0.0));
     assert_eq!(entry(l675, SHARED_KEY)["value"], json!(-0.125));
     assert_eq!(l675["basePrice"], json!(99.5));

@@ -29,6 +29,8 @@ export function specToMatrixDraft(spec: MatrixSpec): {
   cols: AxisDraft[];
   cells: CellDrafts;
   op: string;
+  priority: string;
+  exclusionGroup: string;
 } {
   const cells: CellDrafts = {};
   for (const [k, v] of Object.entries(spec.cells ?? {})) {
@@ -49,6 +51,8 @@ export function specToMatrixDraft(spec: MatrixSpec): {
     })),
     cells,
     op: spec.op ?? "sum",
+    priority: String(spec.priority ?? 100),
+    exclusionGroup: spec.exclusionGroup ?? "",
   };
 }
 
@@ -77,6 +81,8 @@ export function matrixDraftToSpec(
   cols: AxisDraft[],
   cells: CellDrafts,
   op: string,
+  priority?: string,
+  exclusionGroup?: string,
 ): MatrixSpec {
   const out: Record<string, unknown> = {};
   for (const [k, raw] of Object.entries(cells)) {
@@ -96,6 +102,10 @@ export function matrixDraftToSpec(
     })),
     cells: out,
     op,
+    ...(priority && Number(priority) !== 100
+      ? { priority: Number(priority) }
+      : {}),
+    ...(exclusionGroup?.trim() ? { exclusionGroup: exclusionGroup.trim() } : {}),
   };
 }
 

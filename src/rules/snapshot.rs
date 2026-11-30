@@ -10,13 +10,19 @@ use crate::rules::compile_cache::CompileCache;
 use crate::rules::loader::{Env, Revision};
 use crate::rules::overrides;
 
-/// Matrix identity needed by pricing: which matrices apply to a product.
+/// Matrix identity needed by pricing: which matrices apply to a product,
+/// in what order, and which exclusion group suppression can target.
 #[derive(Debug, Clone)]
 pub struct MatrixMeta {
     pub key: String,
     pub kind: String,
     /// None = shared matrix applying to every product.
     pub product_code: Option<String>,
+    /// Waterfall application order — lower applies first (default 100).
+    pub priority: i32,
+    /// Exclusion group a program overlay can suppress (MPE-342 mechanics;
+    /// suppression sources arrive with programs in phase 4).
+    pub exclusion_group: Option<String>,
 }
 
 /// A revision's artifacts resolved to plain data, so evaluation threads never
@@ -451,53 +457,72 @@ impl SnapshotStore {
             })
             .collect();
 
-        let matrix_rows: Vec<(String, String, Option<String>)> = match revision {
-            Revision::Draft => {
-                sqlx::query_as(
-                    "SELECT DISTINCT ON (key) key, kind, product_code FROM matrices
+        let matrix_rows: Vec<(String, String, Option<String>, Option<serde_json::Value>)> =
+            match revision {
+                Revision::Draft => {
+                    sqlx::query_as(
+                        "SELECT DISTINCT ON (key) key, kind, product_code, spec FROM matrices
                      WHERE status = 'draft' AND env = $1 ORDER BY key, updated_at DESC",
-                )
-                .bind(env.as_str())
-                .fetch_all(&self.pool)
-                .await?
-            }
-            Revision::AsOf(ts) => {
-                sqlx::query_as(
-                    "SELECT DISTINCT ON (key) key, kind, product_code FROM matrices
+                    )
+                    .bind(env.as_str())
+                    .fetch_all(&self.pool)
+                    .await?
+                }
+                Revision::AsOf(ts) => {
+                    sqlx::query_as(
+                        "SELECT DISTINCT ON (key) key, kind, product_code, spec FROM matrices
                      WHERE status = 'published' AND env = $2 AND published_at <= $1
                      ORDER BY key, published_at DESC",
-                )
-                .bind(ts)
-                .bind(env.as_str())
-                .fetch_all(&self.pool)
-                .await?
-            }
-            Revision::LatestPublished => {
-                sqlx::query_as(
-                    "WITH pub AS (
-                       SELECT DISTINCT ON (key) key, kind, product_code, 0 AS prio
+                    )
+                    .bind(ts)
+                    .bind(env.as_str())
+                    .fetch_all(&self.pool)
+                    .await?
+                }
+                Revision::LatestPublished => {
+                    sqlx::query_as(
+                        "WITH pub AS (
+                       SELECT DISTINCT ON (key) key, kind, product_code, spec, 0 AS prio
                        FROM matrices WHERE status = 'published' AND env = $1
                        ORDER BY key, published_at DESC
                      ), drf AS (
-                       SELECT DISTINCT ON (key) key, kind, product_code, 1 AS prio
+                       SELECT DISTINCT ON (key) key, kind, product_code, spec, 1 AS prio
                        FROM matrices WHERE status = 'draft' AND env = $1 AND $1 = 'dev'
                        ORDER BY key, updated_at DESC
                      )
-                     SELECT DISTINCT ON (key) key, kind, product_code FROM (
+                     SELECT DISTINCT ON (key) key, kind, product_code, spec FROM (
                        SELECT * FROM pub UNION ALL SELECT * FROM drf
                      ) t ORDER BY key, prio",
-                )
-                .bind(env.as_str())
-                .fetch_all(&self.pool)
-                .await?
-            }
-        };
+                    )
+                    .bind(env.as_str())
+                    .fetch_all(&self.pool)
+                    .await?
+                }
+            };
         let matrices = matrix_rows
             .into_iter()
-            .map(|(key, kind, product_code)| MatrixMeta {
-                key,
-                kind,
-                product_code,
+            .map(|(key, kind, product_code, spec)| {
+                // priority/exclusionGroup are pipeline-level spec metadata —
+                // read them leniently so a legacy or manually-edited row can
+                // never break snapshot assembly (write-time validation owns
+                // correctness).
+                let priority = spec
+                    .as_ref()
+                    .and_then(|sp| sp.get("priority"))
+                    .and_then(serde_json::Value::as_i64)
+                    .unwrap_or(100) as i32;
+                let exclusion_group = spec
+                    .as_ref()
+                    .and_then(|sp| sp.get("exclusionGroup"))
+                    .and_then(serde_json::Value::as_str)
+                    .map(str::to_string);
+                MatrixMeta {
+                    key,
+                    kind,
+                    product_code,
+                    priority,
+                    exclusion_group,
+                }
             })
             .collect();
 

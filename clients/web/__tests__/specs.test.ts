@@ -123,3 +123,24 @@ describe("cellKey", () => {
     expect(cellKey("r1", "c2")).toBe("r1:c2");
   });
 });
+
+describe("priority/exclusionGroup round-trip (MPE-342)", () => {
+  it("carries non-default priority and group through draft ↔ spec", () => {
+    const spec = matrixDraftToSpec([], [], {}, "sum", "50", "ficoLtv");
+    expect(spec.priority).toBe(50);
+    expect(spec.exclusionGroup).toBe("ficoLtv");
+    const draft = specToMatrixDraft(spec as never);
+    expect(draft.priority).toBe("50");
+    expect(draft.exclusionGroup).toBe("ficoLtv");
+  });
+
+  it("omits default priority and blank group from the spec", () => {
+    const spec = matrixDraftToSpec([], [], {}, "sum", "100", "");
+    expect(spec.priority).toBeUndefined();
+    expect(spec.exclusionGroup).toBeUndefined();
+    // Round-trip of a spec that carries neither field yields the defaults.
+    const draft = specToMatrixDraft({ rows: [], cols: [], cells: {} });
+    expect(draft.priority).toBe("100");
+    expect(draft.exclusionGroup).toBe("");
+  });
+});

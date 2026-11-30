@@ -67,6 +67,8 @@ export default function MatrixDetailPage() {
   const [cols, setCols] = useState<AxisDraft[]>([]);
   const [cells, setCells] = useState<CellDrafts>({});
   const [op, setOp] = useState("sum");
+  const [priority, setPriority] = useState("100");
+  const [exclusionGroup, setExclusionGroup] = useState("");
   const [kind, setKind] = useState("llpa");
   const [productCode, setProductCode] = useState("");
   const [dirty, setDirty] = useState(false);
@@ -85,6 +87,8 @@ export default function MatrixDetailPage() {
       setCols(draft.cols);
       setCells(draft.cells);
       setOp(draft.op);
+      setPriority(draft.priority);
+      setExclusionGroup(draft.exclusionGroup);
       setKind(row?.kind ?? "llpa");
       setProductCode(row?.productCode ?? "");
     }
@@ -98,7 +102,7 @@ export default function MatrixDetailPage() {
       endpoints.saveMatrix(key, {
         kind,
         productCode: productCode.trim() || null,
-        spec: matrixDraftToSpec(rows, cols, cells, op),
+        spec: matrixDraftToSpec(rows, cols, cells, op, priority, exclusionGroup),
       }),
     onSuccess: async ({ status }) => {
       if (status >= 400) return;
@@ -124,7 +128,7 @@ export default function MatrixDetailPage() {
         throw new Error("context is not valid JSON");
       }
       const res = await endpoints.simulateMatrix(
-        matrixDraftToSpec(rows, cols, cells, op),
+        matrixDraftToSpec(rows, cols, cells, op, priority, exclusionGroup),
         context,
       );
       if (res.status >= 400) {
@@ -278,6 +282,30 @@ export default function MatrixDetailPage() {
               </MenuItem>
             ))}
           </TextField>
+          <TextField
+            label="Priority (1–1000)"
+            size="small"
+            type="number"
+            value={priority}
+            onChange={(e) => {
+              setPriority(e.target.value);
+              markDirty();
+            }}
+            helperText="Lower applies first"
+            sx={{ width: 160 }}
+          />
+          <TextField
+            label="Exclusion group"
+            size="small"
+            value={exclusionGroup}
+            onChange={(e) => {
+              setExclusionGroup(e.target.value);
+              markDirty();
+            }}
+            placeholder="e.g. ficoLtv"
+            helperText="camelCase, blank = none"
+            sx={{ width: 200 }}
+          />
         </Box>
       </Paper>
 
