@@ -16,10 +16,10 @@ pub struct AdjustmentLine {
     /// Application order copied from the matrix spec (lower applied first) —
     /// the waterfall array itself is already in application order.
     pub priority: i32,
-    /// Provenance (MPE-342): `applied` = at least one cell matched;
+    /// Provenance (MPE-342/345): `applied` = at least one cell matched;
     /// `inactive` = evaluated but no cells matched; `error` = failed to
     /// evaluate (see `error`); `suppressed` = waived by an active program
-    /// overlay (no suppression sources exist until phase 4).
+    /// overlay (see `suppressedBy`).
     pub status: String,
     /// Aggregated matrix output (`op` applied to `adjustments`).
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -30,8 +30,8 @@ pub struct AdjustmentLine {
     /// program overlay suppresses by.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub exclusion_group: Option<String>,
-    /// What suppressed this matrix (`program:<code>`) — always absent until
-    /// phase 4 wires overlay suppression into the pipeline.
+    /// What suppressed this matrix (`program:<code>`) — present exactly
+    /// when status is `suppressed` (MPE-345).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub suppressed_by: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -61,6 +61,11 @@ pub struct PricingLine {
 pub struct PricedProduct {
     pub product: ProductRef,
     pub rate_sheet: String,
+    /// Program overlays attached for this product's pricing (MPE-345) —
+    /// suppressions and overlay-scoped matrices in the waterfall trace
+    /// back to these.
+    #[serde(skip_serializing_if = "Vec::is_empty", default)]
+    pub programs: Vec<Value>,
     pub lines: Vec<PricingLine>,
 }
 
@@ -120,15 +125,16 @@ pub async fn evaluate_pricing(
 ) -> Result<PricingReport, AppError> {
     let started = std::time::Instant::now();
 
-    let known: Vec<(String, String)> =
-        sqlx::query_as("SELECT code, name FROM products WHERE code = ANY($1) ORDER BY code")
-            .bind(params.products)
-            .fetch_all(pool)
-            .await?;
+    let known: Vec<(String, String, String)> = sqlx::query_as(
+        "SELECT code, name, amortization FROM products WHERE code = ANY($1) ORDER BY code",
+    )
+    .bind(params.products)
+    .fetch_all(pool)
+    .await?;
     let mut unpriced: Vec<UnpricedProduct> = params
         .products
         .iter()
-        .filter(|c| !known.iter().any(|(k, _)| k == *c))
+        .filter(|c| !known.iter().any(|(k, _, _)| k == *c))
         .map(|c| UnpricedProduct {
             product: ProductRef {
                 code: c.clone(),
@@ -146,10 +152,55 @@ pub async fn evaluate_pricing(
         .and_then(Value::as_u64)
         .map(|v| v as u32);
 
+    // Overlay resolution (MPE-345): conforming limit once per request via
+    // the `limits.conforming` matrix, then loan-level attachment — manual
+    // requests + autoWhen — filtered per product inside build_job.
+    let conforming = {
+        let engine = engine.clone();
+        let loan = loan.clone();
+        tokio::task::spawn_blocking(move || {
+            let rt = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .expect("eval runtime");
+            rt.block_on(engine.evaluate_serialized(
+                "limits.conforming",
+                loan.into(),
+                EvaluationSerializedOptions::default(),
+            ))
+            .ok()
+            .and_then(|out| {
+                out.get("result")
+                    .and_then(|r| r.get("value"))
+                    .and_then(Value::as_f64)
+            })
+        })
+        .await
+        .ok()
+        .flatten()
+    };
+    let loan_ctx = crate::pricing::overlays::inject_limits(loan, conforming);
+    let loan_attached =
+        crate::pricing::overlays::resolve_attachments(&loan_ctx, &snapshot.programs);
+    let overlay_keys = crate::pricing::overlays::overlay_matrix_keys(&snapshot.programs);
+
     let mut jobs = Vec::new();
-    for (code, name) in known {
+    for (code, name, amortization) in known {
         let product = ProductRef { code, name };
-        if let Some(job) = build_job(product, snapshot, params, loan_term, &mut unpriced) {
+        let overlays = OverlayCtx {
+            loan_ctx: &loan_ctx,
+            loan_attached: &loan_attached,
+            overlay_keys: &overlay_keys,
+        };
+        if let Some(job) = build_job(
+            product,
+            &amortization,
+            snapshot,
+            params,
+            loan_term,
+            &mut unpriced,
+            &overlays,
+        ) {
             jobs.push(job);
         }
     }
@@ -167,7 +218,9 @@ pub async fn evaluate_pricing(
         .into_iter()
         .map(|job| {
             let engine = engine.clone();
-            let loan = loan.clone();
+            // Matrices evaluate against the limits-injected context —
+            // high-balance adders key on `limits.conforming` (MPE-345).
+            let loan = loan_ctx.clone();
             // Span is Send+Sync — the child span is created and entered inside
             // the blocking task so the eval stays under the request trace.
             let parent = tracing::Span::current();
@@ -215,19 +268,36 @@ struct Job {
     /// Applicable matrices in waterfall application order — priority
     /// ascending, key as the deterministic tiebreak.
     matrices: Vec<crate::rules::snapshot::MatrixMeta>,
+    /// Exclusion group -> first suppressing program (`program:<code>`),
+    /// resolved from this product's attached overlays (MPE-345).
+    suppressed_groups: Vec<(String, String)>,
+    /// Attached program provenance for the response.
+    programs: Vec<Value>,
     term: u32,
     rates: Vec<f64>,
 }
 
 /// Resolves and validates one product's pricing inputs. On failure pushes the
 /// reason to `unpriced` and returns None.
+/// Overlay resolution inputs shared across every product's job (MPE-345).
+struct OverlayCtx<'a> {
+    loan_ctx: &'a Value,
+    loan_attached: &'a [crate::pricing::overlays::AttachedProgram],
+    overlay_keys: &'a [String],
+}
+
 fn build_job(
     product: ProductRef,
+    amortization: &str,
     snapshot: &Snapshot,
     params: &PricingParams<'_>,
     loan_term: Option<u32>,
     unpriced: &mut Vec<UnpricedProduct>,
+    overlays: &OverlayCtx<'_>,
 ) -> Option<Job> {
+    let loan_ctx = overlays.loan_ctx;
+    let loan_attached = overlays.loan_attached;
+    let overlay_keys = overlays.overlay_keys;
     let code = product.code.clone();
     let reject = |product: ProductRef, reason: String, unpriced: &mut Vec<UnpricedProduct>| {
         unpriced.push(UnpricedProduct { product, reason });
@@ -268,23 +338,57 @@ fn build_job(
     if rates.is_empty() {
         return reject(product, format!("no prices at lock term {term}"), unpriced);
     }
+    // Per-product overlay filtering (MPE-345): appliesTo matches the loan
+    // type and this product's amortization.
+    let attached = crate::pricing::overlays::for_product(loan_attached, loan_ctx, amortization);
+    let suppressed_groups = crate::pricing::overlays::suppressed_groups(&attached);
+    // Overlay-scoped matrices activate only when their declaring program is
+    // attached to this product; every other matrix is always-on.
+    let active_overlay_keys: Vec<&str> = attached
+        .iter()
+        .filter_map(|p| p.spec.pricing.as_ref())
+        .flat_map(|pr| pr.matrices.iter().map(String::as_str))
+        .collect();
     let mut matrices: Vec<_> = snapshot
         .matrices
         .iter()
         .filter(|m| {
-            m.kind == "llpa"
-                && (m.product_code.is_none() || m.product_code.as_deref() == Some(code.as_str()))
+            if m.kind != "llpa"
+                || !(m.product_code.is_none() || m.product_code.as_deref() == Some(code.as_str()))
+            {
+                return false;
+            }
+            if overlay_keys.iter().any(|k| k == &m.key) {
+                // Overlay-scoped: active only when a program declaring it is
+                // attached to this product (active_overlay_keys derives
+                // exclusively from attached programs).
+                active_overlay_keys.iter().any(|k| *k == m.key)
+            } else {
+                true
+            }
         })
         .cloned()
         .collect();
     // Waterfall application order: priority ascending, key tiebreak — total
     // and deterministic even when two matrices share a priority.
     matrices.sort_by(|a, b| a.priority.cmp(&b.priority).then_with(|| a.key.cmp(&b.key)));
+    let programs: Vec<Value> = attached
+        .iter()
+        .map(|p| {
+            json!({
+                "code": p.key,
+                "name": p.spec.name,
+                "source": p.source,
+            })
+        })
+        .collect();
     Some(Job {
         product,
         sheet_key: code,
         sheet,
         matrices,
+        suppressed_groups,
+        programs,
         term,
         rates,
     })
@@ -321,15 +425,13 @@ fn price_product(
         let mut adjustments = Vec::new();
         let mut total = 0.0;
         for meta in &job.matrices {
-            let line = eval_matrix(
-                &rt,
-                &engine,
+            let eval = MatrixEvalCtx {
                 meta,
-                ctx.clone(),
-                opts,
-                &job.product.code,
-                *rate,
-            );
+                product_code: &job.product.code,
+                rate: *rate,
+                suppressed_groups: &job.suppressed_groups,
+            };
+            let line = eval_matrix(&rt, &engine, ctx.clone(), opts, &eval);
             if let Some(v) = line.value {
                 total += v;
             }
@@ -348,21 +450,31 @@ fn price_product(
     PricedProduct {
         product: job.product,
         rate_sheet: job.sheet_key,
+        programs: job.programs,
         lines,
     }
 }
 
 /// Evaluates one LLPA matrix and folds the outcome into an `AdjustmentLine`.
 /// A failed matrix records its error and contributes no value to the price.
+struct MatrixEvalCtx<'a> {
+    meta: &'a crate::rules::snapshot::MatrixMeta,
+    product_code: &'a str,
+    rate: f64,
+    suppressed_groups: &'a [(String, String)],
+}
+
 fn eval_matrix(
     rt: &tokio::runtime::Runtime,
     engine: &DecisionEngine,
-    meta: &crate::rules::snapshot::MatrixMeta,
     ctx: Value,
     opts: EvaluationSerializedOptions,
-    product_code: &str,
-    rate: f64,
+    eval: &MatrixEvalCtx<'_>,
 ) -> AdjustmentLine {
+    let meta = eval.meta;
+    let product_code = eval.product_code;
+    let rate = eval.rate;
+    let suppressed_groups = eval.suppressed_groups;
     let mspan = tracing::info_span!(
         "eval.matrix",
         product = %product_code,
@@ -372,6 +484,26 @@ fn eval_matrix(
         value = tracing::field::Empty
     );
     let _mg = mspan.enter();
+    // MPE-345: an active program overlay waiving this matrix's exclusion
+    // group suppresses it — it never evaluates, contributes nothing, and
+    // the waterfall records exactly who waived it.
+    if let Some(group) = &meta.exclusion_group {
+        if let Some((_, suppressed_by)) = suppressed_groups.iter().find(|(g, _)| g == group) {
+            mspan.record("ok", true);
+            return AdjustmentLine {
+                matrix: meta.key.clone(),
+                priority: meta.priority,
+                status: "suppressed".to_string(),
+                value: None,
+                adjustments: vec![],
+                exclusion_group: meta.exclusion_group.clone(),
+                suppressed_by: Some(suppressed_by.clone()),
+                performance: None,
+                trace: None,
+                error: None,
+            };
+        }
+    }
     match rt.block_on(engine.evaluate_serialized(meta.key.as_str(), ctx.into(), opts)) {
         Ok(out) => {
             let result = &out["result"];

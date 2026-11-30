@@ -25,6 +25,16 @@ pub struct MatrixMeta {
     pub exclusion_group: Option<String>,
 }
 
+/// A resolved program overlay: key + validated spec. Invalid rows are
+/// dropped at build time with a warning — write-time validation owns
+/// correctness, so a bad row means manual DB tampering, and skipping it
+/// keeps snapshot assembly total (same philosophy as matrix metadata).
+#[derive(Debug, Clone)]
+pub struct ProgramMeta {
+    pub key: String,
+    pub spec: crate::rules::program::ProgramSpec,
+}
+
 /// A revision's artifacts resolved to plain data, so evaluation threads never
 /// touch the database: compiled decision JDM in the loader, rate-sheet specs
 /// keyed by product code, and matrix metadata for product scoping. Published
@@ -38,6 +48,9 @@ pub struct Snapshot {
     pub rate_sheets: HashMap<String, serde_json::Value>,
     /// All loaded matrices (decisions aren't scoped to products here).
     pub matrices: Vec<MatrixMeta>,
+    /// Program overlays keyed by artifact key — pure data, evaluated in the
+    /// pipeline (attachment/suppression), never entering the JDM loader.
+    pub programs: Vec<ProgramMeta>,
 }
 
 pub struct SnapshotStore {
@@ -170,6 +183,8 @@ impl SnapshotStore {
                SELECT 'rate_sheets', updated_at FROM rate_sheets WHERE status = $1 AND env = $2
                UNION ALL
                SELECT 'overrides', updated_at FROM overrides WHERE status = $1 AND env = $2
+               UNION ALL
+               SELECT 'programs', updated_at FROM programs WHERE status = $1 AND env = $2
              ) s GROUP BY t ORDER BY t",
         )
         .bind(status)
@@ -192,7 +207,8 @@ impl SnapshotStore {
             expressions = tracing::field::Empty,
             rate_sheets = tracing::field::Empty,
             matrices = tracing::field::Empty,
-            overrides = tracing::field::Empty
+            overrides = tracing::field::Empty,
+            programs = tracing::field::Empty
         )
     )]
     async fn build(
@@ -526,6 +542,73 @@ impl SnapshotStore {
             })
             .collect();
 
+        // Program overlays resolve with identical revision semantics — pure
+        // data artifacts like rate sheets, patched by overrides on their spec
+        // then re-validated. Invalid (tampered) rows drop out with a warning.
+        let program_rows: Vec<(String, serde_json::Value)> = match revision {
+            Revision::Draft => {
+                sqlx::query_as(
+                    "SELECT DISTINCT ON (key) key, spec FROM programs
+                     WHERE status = 'draft' AND env = $1 ORDER BY key, updated_at DESC",
+                )
+                .bind(env.as_str())
+                .fetch_all(&self.pool)
+                .await?
+            }
+            Revision::AsOf(ts) => {
+                sqlx::query_as(
+                    "SELECT DISTINCT ON (key) key, spec FROM programs
+                     WHERE status = 'published' AND env = $2 AND published_at <= $1
+                     ORDER BY key, published_at DESC",
+                )
+                .bind(ts)
+                .bind(env.as_str())
+                .fetch_all(&self.pool)
+                .await?
+            }
+            Revision::LatestPublished => {
+                sqlx::query_as(
+                    "WITH pub AS (
+                       SELECT DISTINCT ON (key) key, spec, 0 AS prio FROM programs
+                       WHERE status = 'published' AND env = $1 ORDER BY key, published_at DESC
+                     ), drf AS (
+                       SELECT DISTINCT ON (key) key, spec, 1 AS prio FROM programs
+                       WHERE status = 'draft' AND env = $1 AND $1 = 'dev'
+                       ORDER BY key, updated_at DESC
+                     )
+                     SELECT DISTINCT ON (key) key, spec FROM (
+                       SELECT * FROM pub UNION ALL SELECT * FROM drf
+                     ) t ORDER BY key, prio",
+                )
+                .bind(env.as_str())
+                .fetch_all(&self.pool)
+                .await?
+            }
+        };
+        let mut programs: Vec<ProgramMeta> = Vec::with_capacity(program_rows.len());
+        for (key, spec) in program_rows {
+            let mut spec = spec;
+            if let Some(list) = by_target.get(&("program", key.as_str())) {
+                for ovr in list {
+                    match overrides::apply(&mut spec, &ovr.value_path, &ovr.value) {
+                        Ok(()) => applied_overrides += 1,
+                        Err(e) => tracing::warn!(
+                            override_key = %ovr.key,
+                            target = %format!("program:{key}"),
+                            "override skipped at snapshot build: {e}"
+                        ),
+                    }
+                }
+            }
+            match crate::rules::program::ProgramSpec::parse(&spec, &key) {
+                Ok(parsed) => programs.push(ProgramMeta { key, spec: parsed }),
+                Err(e) => {
+                    tracing::warn!(key, "program spec invalid at snapshot build; skipped: {e}")
+                }
+            }
+        }
+        programs.sort_by(|a, b| a.key.cmp(&b.key));
+
         // Expressions resolve with the same revision semantics and enter the
         // loader as synthetic single-purpose decisions, so graphs call them
         // via decisionNode: `standard` -> `{result: <value>}`; `unary` ->
@@ -631,13 +714,15 @@ impl SnapshotStore {
             loader: Arc::new(CachedLoader::from(mem as DynamicLoader)),
             rate_sheets,
             matrices,
+            programs,
         };
         tracing::Span::current()
             .record("decisions", decision_count)
             .record("expressions", expressions)
             .record("rate_sheets", snapshot.rate_sheets.len())
             .record("matrices", snapshot.matrices.len())
-            .record("overrides", applied_overrides);
+            .record("overrides", applied_overrides)
+            .record("programs", snapshot.programs.len());
         tracing::debug!(
             ?revision,
             decisions = decision_count,

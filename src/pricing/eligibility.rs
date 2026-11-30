@@ -51,6 +51,10 @@ pub struct EligibilityOutcome {
     pub product: ProductRef,
     pub eligible: bool,
     pub reasons: Vec<Value>,
+    /// Program overlays attached for this product, with provenance
+    /// (manual = requested, auto = autoWhen matched) — MPE-345.
+    #[serde(skip_serializing_if = "Vec::is_empty", default)]
+    pub programs: Vec<Value>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub result: Option<Value>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -83,7 +87,7 @@ pub struct EligibilityReport {
 /// contract holds even for half-migrated decisions.
 #[tracing::instrument(
     name = "eval.eligibility",
-    skip(pool, engine, loan),
+    skip(pool, snapshot, engine, loan),
     fields(
         revision = ?revision,
         trace,
@@ -95,14 +99,15 @@ pub struct EligibilityReport {
 )]
 pub async fn evaluate_eligibility(
     pool: &PgPool,
+    snapshot: &crate::rules::snapshot::Snapshot,
     engine: DecisionEngine,
     loan: &Value,
     revision: EvalRevision,
     trace: bool,
 ) -> Result<EligibilityReport, AppError> {
     let started = std::time::Instant::now();
-    let products: Vec<(String, String, Option<String>)> = sqlx::query_as(
-        "SELECT code, name, eligibility_base FROM products WHERE active ORDER BY code",
+    let products: Vec<(String, String, Option<String>, String)> = sqlx::query_as(
+        "SELECT code, name, eligibility_base, amortization FROM products WHERE active ORDER BY code",
     )
     .fetch_all(pool)
     .await?;
@@ -117,16 +122,48 @@ pub async fn evaluate_eligibility(
         ..Default::default()
     };
 
+    // Overlay resolution (MPE-345): the conforming limit resolves once per
+    // request by evaluating the `limits.conforming` matrix — data, not a
+    // platform constant — and injects into every overlay expression context.
+    // Runs on its own blocking thread (zen Variable is Rc-based/!Send); the
+    // resolved scalar is plain JSON and crosses task boundaries freely.
+    let conforming = {
+        let engine = engine.clone();
+        let loan = loan.clone();
+        tokio::task::spawn_blocking(move || {
+            let rt = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .expect("eval runtime");
+            rt.block_on(engine.evaluate_serialized(
+                "limits.conforming",
+                loan.into(),
+                EvaluationSerializedOptions::default(),
+            ))
+            .ok()
+            .and_then(|out| {
+                out.get("result")
+                    .and_then(|r| r.get("value"))
+                    .and_then(Value::as_f64)
+            })
+        })
+        .await
+        .ok()
+        .flatten()
+    };
+    let loan_ctx = crate::pricing::overlays::inject_limits(loan, conforming);
+    let snapshot_programs = snapshot.programs.as_slice();
+
     // zen Variable is Rc-based (!Send), so each evaluation runs on a
     // spawn_blocking thread with its own current-thread runtime — products
     // still evaluate in parallel.
     let handles: Vec<_> = products
         .iter()
-        .map(|(code, name, base)| {
+        .map(|(code, name, base, amortization)| {
             let engine = engine.clone();
-            let loan = loan.clone();
             let key = format!("eligibility.{code}");
             let base_key = base.clone();
+            let amortization = amortization.clone();
             let product = ProductRef {
                 code: code.clone(),
                 name: name.clone(),
@@ -134,6 +171,8 @@ pub async fn evaluate_eligibility(
             // Span is Send+Sync — the child span is created and entered inside
             // the blocking task so the eval stays under the request trace.
             let parent = tracing::Span::current();
+            let loan_ctx = loan_ctx.clone();
+            let programs: Vec<crate::rules::snapshot::ProgramMeta> = snapshot_programs.to_vec();
             tokio::task::spawn_blocking(move || {
                 let span = tracing::info_span!(
                     parent: &parent,
@@ -144,6 +183,13 @@ pub async fn evaluate_eligibility(
                     eligible = tracing::field::Empty
                 );
                 let _g = span.enter();
+                // Overlay attachment is per-product: loan-level resolution
+                // (manual + autoWhen) filtered by appliesTo. Pure — no I/O.
+                let attached = crate::pricing::overlays::for_product(
+                    &crate::pricing::overlays::resolve_attachments(&loan_ctx, &programs),
+                    &loan_ctx,
+                    &amortization,
+                );
                 let rt = tokio::runtime::Builder::new_current_thread()
                     .enable_all()
                     .build()
@@ -153,10 +199,15 @@ pub async fn evaluate_eligibility(
                 // the product's own thin decision; verdicts merge in the
                 // collection loop below. Both run on this product's eval
                 // thread — products still evaluate in parallel.
+                // Decisions evaluate against the limits-injected context —
+                // strictly additive (`limits.conforming` when the matrix is
+                // seeded), so graphs can key on it (jumbo minimums) without
+                // affecting decisions that don't reference it.
                 let base_outcome = base_key.map(|bk| {
-                    rt.block_on(engine.evaluate_serialized(&bk, loan.clone().into(), opts))
+                    rt.block_on(engine.evaluate_serialized(&bk, loan_ctx.clone().into(), opts))
                 });
-                let outcome = rt.block_on(engine.evaluate_serialized(&key, loan.into(), opts));
+                let outcome =
+                    rt.block_on(engine.evaluate_serialized(&key, loan_ctx.clone().into(), opts));
                 let eligible = outcome
                     .as_ref()
                     .ok()
@@ -166,7 +217,7 @@ pub async fn evaluate_eligibility(
                     .unwrap_or(false);
                 span.record("ok", outcome.is_ok());
                 span.record("eligible", eligible);
-                (product, base_outcome, outcome)
+                (product, base_outcome, outcome, attached, loan_ctx)
             })
         })
         .collect();
@@ -176,7 +227,7 @@ pub async fn evaluate_eligibility(
     let mut eligible = Vec::new();
     let mut ineligible = Vec::new();
     for join in evals {
-        let (product, base_outcome, product_outcome) = match join {
+        let (product, base_outcome, product_outcome, attached, loan_ctx) = match join {
             Ok(pair) => pair,
             Err(e) => {
                 ineligible.push(EligibilityOutcome {
@@ -190,6 +241,7 @@ pub async fn evaluate_eligibility(
                         "message": format!("eval task failed: {e}"),
                         "source": "system",
                     })],
+                    programs: vec![],
                     result: None,
                     performance: None,
                     trace: None,
@@ -211,16 +263,44 @@ pub async fn evaluate_eligibility(
                     .and_then(|r| r.get("eligible"))
                     .and_then(Value::as_bool)
                     .unwrap_or(false);
-                let reasons = result
+                let reasons: Vec<Value> = result
                     .as_ref()
                     .and_then(|r| r.get("reasons"))
                     .and_then(Value::as_array)
                     .map(|rs| rs.iter().map(normalize_reason).collect())
                     .unwrap_or_default();
+                // MPE-345 overlay deltas: suppression/relax/additional rules
+                // rewrite the reason set; the verdict re-derives from it —
+                // exactly the contract the decisions themselves use
+                // (eligible = no fail reasons). Provenance rides each
+                // reason's source (program:<code>).
+                let reasons = if attached.is_empty() {
+                    reasons
+                } else {
+                    crate::pricing::overlays::apply_eligibility_deltas(
+                        reasons, &attached, &loan_ctx,
+                    )
+                };
+                let is_eligible = if attached.is_empty() {
+                    is_eligible
+                } else {
+                    reasons.is_empty()
+                };
+                let programs: Vec<Value> = attached
+                    .iter()
+                    .map(|p| {
+                        serde_json::json!({
+                            "code": p.key,
+                            "name": p.spec.name,
+                            "source": p.source,
+                        })
+                    })
+                    .collect();
                 let row = EligibilityOutcome {
                     product,
                     eligible: is_eligible,
                     reasons,
+                    programs,
                     result,
                     performance: value
                         .get("performance")
@@ -239,6 +319,7 @@ pub async fn evaluate_eligibility(
                     product,
                     eligible: false,
                     reasons: vec![json_reason(&err_value)],
+                    programs: vec![],
                     result: None,
                     performance: None,
                     trace: None,

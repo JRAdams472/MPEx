@@ -72,15 +72,24 @@ pub async fn eligibility(
     )?;
 
     // Resolve the full decision snapshot on the async runtime; evaluation
-    // threads then run pure (no DB I/O inside the engine).
-    let loader = state
+    // threads then run pure (no DB I/O inside the engine). Programs ride
+    // the snapshot for overlay resolution (MPE-345).
+    let snapshot = state
         .snapshots
-        .loader_for(revision.to_loader_revision(), env)
+        .snapshot_for(revision.to_loader_revision(), env)
         .await
         .map_err(AppError::Internal)?;
-    let engine = DecisionEngine::default().with_loader(loader);
+    let engine = DecisionEngine::default().with_loader(snapshot.loader.clone());
 
-    let report = evaluate_eligibility(&state.pool, engine, &req.loan, revision, req.trace).await?;
+    let report = evaluate_eligibility(
+        &state.pool,
+        &snapshot,
+        engine,
+        &req.loan,
+        revision,
+        req.trace,
+    )
+    .await?;
     Ok(Json(serde_json::to_value(report).unwrap_or_default()))
 }
 

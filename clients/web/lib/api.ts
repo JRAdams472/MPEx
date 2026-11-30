@@ -390,10 +390,19 @@ export function reasonId(r: Reason | unknown): string | null {
   return null;
 }
 
+export interface ProgramAttachment {
+  code: string;
+  name: string;
+  /** manual = requested in scenario.programs; auto = autoWhen matched. */
+  source: string;
+}
+
 export interface EligibilityOutcome {
   product: { code: string; name: string };
   eligible: boolean;
   reasons: Reason[];
+  /** Program overlays attached for this product (MPE-345). */
+  programs?: ProgramAttachment[];
   result?: unknown;
   performance?: string;
   trace?: unknown;
@@ -433,6 +442,8 @@ export interface PricingLine {
 export interface PricedProduct {
   product: { code: string; name: string };
   rateSheet: string;
+  /** Program overlays attached for this product's pricing (MPE-345). */
+  programs?: ProgramAttachment[];
   lines: PricingLine[];
 }
 

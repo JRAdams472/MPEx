@@ -162,7 +162,7 @@ async fn publish(app: &Router, label: &str) -> Value {
 }
 
 async fn cleanup(pool: &PgPool) {
-    for table in ["overrides", "decisions", "expressions", "matrices"] {
+    for table in ["overrides", "decisions", "expressions", "matrices", "rate_sheets", "programs"] {
         sqlx::query(&format!(
             "DELETE FROM {table} WHERE publication_id IN
              (SELECT id FROM publications WHERE label LIKE 'ovr-test-%')"

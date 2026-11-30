@@ -116,13 +116,7 @@ async fn publish_lifecycle() {
         .execute(&pool)
         .await
         .unwrap();
-    for table in [
-        "decisions",
-        "expressions",
-        "matrices",
-        "rate_sheets",
-        "overrides",
-    ] {
+    for table in ["overrides", "decisions", "expressions", "matrices", "rate_sheets", "programs"] {
         sqlx::query(&format!(
             "DELETE FROM {table} WHERE publication_id IN
              (SELECT id FROM publications WHERE label LIKE 'p2-test-%')"
@@ -365,13 +359,7 @@ async fn publish_lifecycle() {
         .execute(&pool)
         .await
         .unwrap();
-    for table in [
-        "decisions",
-        "expressions",
-        "matrices",
-        "rate_sheets",
-        "overrides",
-    ] {
+    for table in ["overrides", "decisions", "expressions", "matrices", "rate_sheets", "programs"] {
         sqlx::query(&format!(
             "DELETE FROM {table} WHERE publication_id IN
              (SELECT id FROM publications WHERE label LIKE 'p2-test-%')"

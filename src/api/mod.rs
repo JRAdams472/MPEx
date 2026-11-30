@@ -7,6 +7,7 @@ mod grants;
 mod matrices;
 mod overrides;
 mod products;
+mod programs;
 mod publications;
 mod rate_index;
 mod rate_sheets;
@@ -107,6 +108,8 @@ pub fn router(state: AppState) -> Router {
         .route("/api/rate-sheets", get(rate_sheets::list))
         .route("/api/rate-sheets/{key}", get(rate_sheets::get))
         .route("/api/rate-index", get(rate_index::get))
+        .route("/api/programs", get(programs::list))
+        .route("/api/programs/{key}", get(programs::get))
         .route("/api/overrides", get(overrides::list))
         .route("/api/overrides/{key}", get(overrides::get))
         .route("/api/publications", get(publications::list))
@@ -138,6 +141,10 @@ pub fn router(state: AppState) -> Router {
         .route(
             "/api/rate-sheets/{key}/cells",
             patch(rate_sheets::patch_cells),
+        )
+        .route(
+            "/api/programs/{key}",
+            put(programs::put).delete(programs::delete),
         )
         .route(
             "/api/overrides/{key}",
