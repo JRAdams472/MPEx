@@ -334,6 +334,11 @@ export interface MatrixSpec {
   cols: MatrixAxis[];
   cells: Record<string, unknown>;
   op?: string;
+  /** Waterfall application order (1–1000, default 100) — pipeline-level,
+   *  never compiled into the JDM. */
+  priority?: number;
+  /** camelCase group handle a program overlay can suppress by (MPE-342). */
+  exclusionGroup?: string;
 }
 
 export interface RateSheetSpec {
@@ -400,8 +405,14 @@ export interface EligibilityReport {
 
 export interface AdjustmentLine {
   matrix: string;
+  /** Waterfall application order metadata (MPE-342). */
+  priority: number;
+  /** applied | inactive | error | suppressed (suppressed arrives phase 4). */
+  status: string;
   value?: number;
   adjustments: unknown[];
+  exclusionGroup?: string;
+  suppressedBy?: string;
   performance?: string;
   trace?: unknown;
   error?: string;

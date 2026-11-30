@@ -1,11 +1,11 @@
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 
 /// Row×column adjustment matrix spec — the stored authoring format. Each row
 /// and column is a standard ZEN rule evaluated against the full loan context;
 /// a populated cell's value applies when its row AND column rules are true.
 /// Cells may overlap — all matches collect into `adjustments[]`.
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct MatrixSpec {
     pub rows: Vec<MatrixAxis>,
@@ -14,11 +14,24 @@ pub struct MatrixSpec {
     #[serde(default)]
     pub cells: Map<String, Value>,
     /// How downstream combines matches: sum (default) | list | min | max.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub op: Option<String>,
+    /// Application order in the pricing waterfall — lower priority applies
+    /// first (range 1–1000, default 100). Pipeline-level metadata: the
+    /// compiled JDM is unchanged because ordering is orthogonal to
+    /// per-matrix evaluation.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub priority: Option<i32>,
+    /// Exclusion group for overlay suppression (e.g. `"ficoLtv"`,
+    /// `"highBalance"`). While a program suppressing the group is active the
+    /// matrix contributes 0 and is marked `suppressed` in the waterfall.
+    /// Mechanics land in MPE-342; suppression sources arrive with programs
+    /// in phase 4.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub exclusion_group: Option<String>,
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct MatrixAxis {
     pub id: String,
@@ -55,6 +68,24 @@ impl MatrixSpec {
         let op = self.op();
         if !OPS.contains(&op.as_str()) {
             return Err(format!("op must be one of {OPS:?}, got {op:?}"));
+        }
+        if let Some(priority) = self.priority {
+            if !(1..=1000).contains(&priority) {
+                return Err(format!("priority must be in 1..=1000, got {priority}"));
+            }
+        }
+        if let Some(group) = &self.exclusion_group {
+            // camelCase: lowercase alpha lead, alphanumerics only — the same
+            // shape programs use for suppression handles, so matrix groups
+            // and program declarations match exactly.
+            let valid = !group.is_empty()
+                && group.chars().next().is_some_and(|c| c.is_ascii_lowercase())
+                && group.chars().all(|c| c.is_ascii_alphanumeric());
+            if !valid {
+                return Err(format!(
+                    "exclusionGroup must be camelCase alphanumeric (e.g. \"ficoLtv\"), got {group:?}"
+                ));
+            }
         }
         for axis in self.rows.iter().chain(self.cols.iter()) {
             if axis.id.is_empty() || axis.id.contains(':') {
@@ -100,6 +131,11 @@ impl MatrixSpec {
 
     pub fn op(&self) -> String {
         self.op.clone().unwrap_or_else(|| "sum".into())
+    }
+
+    /// Waterfall application order — lower applies first (default 100).
+    pub fn priority(&self) -> i32 {
+        self.priority.unwrap_or(100)
     }
 
     /// Populated cells in deterministic (sorted) order.

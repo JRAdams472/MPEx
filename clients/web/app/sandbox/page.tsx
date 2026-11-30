@@ -640,9 +640,30 @@ export default function SandboxPage() {
                               </TableCell>
                             </TableRow>
                             {line.adjustments.map((a) => (
-                              <TableRow key={a.matrix}>
+                              <TableRow
+                                key={a.matrix}
+                                sx={
+                                  a.status === "inactive" ||
+                                  a.status === "suppressed"
+                                    ? { opacity: 0.55 }
+                                    : undefined
+                                }
+                              >
                                 <TableCell>
                                   {a.matrix}
+                                  <Chip
+                                    label={a.status}
+                                    size="small"
+                                    color={
+                                      a.status === "applied"
+                                        ? "success"
+                                        : a.status === "error"
+                                          ? "error"
+                                          : "default"
+                                    }
+                                    variant="outlined"
+                                    sx={{ ml: 1, fontSize: "0.65rem" }}
+                                  />
                                   {a.error && (
                                     <Typography
                                       variant="caption"

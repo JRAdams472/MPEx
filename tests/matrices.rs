@@ -89,6 +89,49 @@ async fn spec_validation_rejects_bad_references() {
     assert!(MatrixSpec::parse(&bad).is_err(), "unknown op must fail");
 }
 
+#[test]
+fn priority_and_exclusion_group_validation() {
+    // Absent → defaults (priority 100, no group); valid values parse through.
+    let spec = MatrixSpec::parse(&demo_spec()).unwrap();
+    assert_eq!(
+        spec.priority, None,
+        "absent priority — default 100 applies downstream"
+    );
+    assert_eq!(spec.exclusion_group, None);
+
+    let mut good = demo_spec();
+    good["priority"] = json!(50);
+    good["exclusionGroup"] = json!("ficoLtv");
+    let spec = MatrixSpec::parse(&good).unwrap();
+    assert_eq!(spec.priority, Some(50));
+    assert_eq!(spec.exclusion_group.as_deref(), Some("ficoLtv"));
+    // Spec round-trips the fields (stable artifact identity needs this).
+    let rt = serde_json::to_value(&spec).unwrap();
+    assert_eq!(rt["priority"], json!(50));
+    assert_eq!(rt["exclusionGroup"], json!("ficoLtv"));
+
+    // Compiled JDM is priority-agnostic — ordering is pipeline-level.
+    let with = MatrixSpec::parse(&good).unwrap().to_jdm().unwrap();
+    let without = MatrixSpec::parse(&demo_spec()).unwrap().to_jdm().unwrap();
+    assert_eq!(with, without, "priority must not affect the compiled graph");
+
+    let mut bad = demo_spec();
+    bad["priority"] = json!(0);
+    assert!(MatrixSpec::parse(&bad).is_err(), "0 out of range");
+
+    let mut bad = demo_spec();
+    bad["priority"] = json!(1001);
+    assert!(MatrixSpec::parse(&bad).is_err(), "1001 out of range");
+
+    let mut bad = demo_spec();
+    bad["exclusionGroup"] = json!("not camel case");
+    assert!(MatrixSpec::parse(&bad).is_err(), "group must be camelCase");
+
+    let mut bad = demo_spec();
+    bad["exclusionGroup"] = json!("");
+    assert!(MatrixSpec::parse(&bad).is_err(), "empty group must fail");
+}
+
 #[tokio::test]
 async fn simulate_returns_per_cell_match_detail() {
     let out = matrix::simulate(&demo_spec(), &demo_ctx()).await.unwrap();

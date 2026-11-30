@@ -13,11 +13,27 @@ use crate::rules::snapshot::Snapshot;
 pub struct AdjustmentLine {
     /// Matrix key that produced this waterfall entry.
     pub matrix: String,
+    /// Application order copied from the matrix spec (lower applied first) —
+    /// the waterfall array itself is already in application order.
+    pub priority: i32,
+    /// Provenance (MPE-342): `applied` = at least one cell matched;
+    /// `inactive` = evaluated but no cells matched; `error` = failed to
+    /// evaluate (see `error`); `suppressed` = waived by an active program
+    /// overlay (no suppression sources exist until phase 4).
+    pub status: String,
     /// Aggregated matrix output (`op` applied to `adjustments`).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub value: Option<f64>,
     /// Raw collected cell values from the compiled table.
     pub adjustments: Vec<Value>,
+    /// Exclusion group the matrix belongs to, when declared — the handle a
+    /// program overlay suppresses by.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub exclusion_group: Option<String>,
+    /// What suppressed this matrix (`program:<code>`) — always absent until
+    /// phase 4 wires overlay suppression into the pipeline.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub suppressed_by: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub performance: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -196,7 +212,9 @@ struct Job {
     product: ProductRef,
     sheet_key: String,
     sheet: RateSheetSpec,
-    matrix_keys: Vec<String>,
+    /// Applicable matrices in waterfall application order — priority
+    /// ascending, key as the deterministic tiebreak.
+    matrices: Vec<crate::rules::snapshot::MatrixMeta>,
     term: u32,
     rates: Vec<f64>,
 }
@@ -250,20 +268,23 @@ fn build_job(
     if rates.is_empty() {
         return reject(product, format!("no prices at lock term {term}"), unpriced);
     }
-    let matrix_keys = snapshot
+    let mut matrices: Vec<_> = snapshot
         .matrices
         .iter()
         .filter(|m| {
             m.kind == "llpa"
                 && (m.product_code.is_none() || m.product_code.as_deref() == Some(code.as_str()))
         })
-        .map(|m| m.key.clone())
+        .cloned()
         .collect();
+    // Waterfall application order: priority ascending, key tiebreak — total
+    // and deterministic even when two matrices share a priority.
+    matrices.sort_by(|a, b| a.priority.cmp(&b.priority).then_with(|| a.key.cmp(&b.key)));
     Some(Job {
         product,
         sheet_key: code,
         sheet,
-        matrix_keys,
+        matrices,
         term,
         rates,
     })
@@ -283,7 +304,7 @@ fn price_product(
         "eval.product",
         product = %job.product.code,
         rates = job.rates.len(),
-        matrices = job.matrix_keys.len()
+        matrices = job.matrices.len()
     );
     let _g = span.enter();
     let rt = tokio::runtime::Builder::new_current_thread()
@@ -299,11 +320,11 @@ fn price_product(
         ctx["scenario"]["lockTermDays"] = json!(job.term);
         let mut adjustments = Vec::new();
         let mut total = 0.0;
-        for key in &job.matrix_keys {
+        for meta in &job.matrices {
             let line = eval_matrix(
                 &rt,
                 &engine,
-                key,
+                meta,
                 ctx.clone(),
                 opts,
                 &job.product.code,
@@ -336,7 +357,7 @@ fn price_product(
 fn eval_matrix(
     rt: &tokio::runtime::Runtime,
     engine: &DecisionEngine,
-    key: &str,
+    meta: &crate::rules::snapshot::MatrixMeta,
     ctx: Value,
     opts: EvaluationSerializedOptions,
     product_code: &str,
@@ -345,13 +366,13 @@ fn eval_matrix(
     let mspan = tracing::info_span!(
         "eval.matrix",
         product = %product_code,
-        matrix = %key,
+        matrix = %meta.key,
         rate,
         ok = tracing::field::Empty,
         value = tracing::field::Empty
     );
     let _mg = mspan.enter();
-    match rt.block_on(engine.evaluate_serialized(key, ctx.into(), opts)) {
+    match rt.block_on(engine.evaluate_serialized(meta.key.as_str(), ctx.into(), opts)) {
         Ok(out) => {
             let result = &out["result"];
             let value = result.get("value").and_then(Value::as_f64);
@@ -359,14 +380,26 @@ fn eval_matrix(
             if let Some(v) = value {
                 mspan.record("value", v);
             }
+            let adjustments = result
+                .get("adjustments")
+                .and_then(Value::as_array)
+                .cloned()
+                .unwrap_or_default();
+            // applied = at least one cell matched; inactive = evaluated clean
+            // but nothing matched. suppressed is unwritable until phase 4.
+            let status = if adjustments.is_empty() {
+                "inactive"
+            } else {
+                "applied"
+            };
             AdjustmentLine {
-                matrix: key.to_string(),
+                matrix: meta.key.clone(),
+                priority: meta.priority,
+                status: status.to_string(),
                 value,
-                adjustments: result
-                    .get("adjustments")
-                    .and_then(Value::as_array)
-                    .cloned()
-                    .unwrap_or_default(),
+                adjustments,
+                exclusion_group: meta.exclusion_group.clone(),
+                suppressed_by: None,
                 performance: out
                     .get("performance")
                     .and_then(Value::as_str)
@@ -378,9 +411,13 @@ fn eval_matrix(
         Err(e) => {
             mspan.record("ok", false);
             AdjustmentLine {
-                matrix: key.to_string(),
+                matrix: meta.key.clone(),
+                priority: meta.priority,
+                status: "error".to_string(),
                 value: None,
                 adjustments: vec![],
+                exclusion_group: meta.exclusion_group.clone(),
+                suppressed_by: None,
                 performance: None,
                 trace: None,
                 error: Some(e.to_string()),

@@ -159,7 +159,9 @@ jobs:
                 "rows": [{"id":"hi","expr":"borrower.creditScore >= 740"},{"id":"mid","expr":"borrower.creditScore >= 700"}],
                 "cols": [{"id":"ltv80","expr":"loan.ltv <= 80"},{"id":"ltv90","expr":"loan.ltv <= 90"}],
                 "cells": {"hi:ltv80":-0.25,"hi:ltv90":0.0,"mid:ltv80":-0.125,"mid:ltv90":0.25},
-                "op": "sum"
+                "op": "sum",
+                "priority": 50,
+                "exclusionGroup": "ficoLtv"
               }
             }' >/dev/null
           curl -sf -X PUT http://localhost:8080/api/rate-sheets/CONV30 \
