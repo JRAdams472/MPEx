@@ -56,6 +56,43 @@ Rules reference paths like `loan.ltv`, `property.occupancy`, `borrower.creditSco
 directly in ZEN expressions — e.g. `loan.ltv > 80`, `borrower.creditScore >= 700`,
 `loan.purpose == 'cashOutRefi'`.
 
+## Evaluation-injected product context and term bucketing
+
+The caller submits loan/scenario attributes only. During per-product evaluation
+the pipeline additionally injects the product being evaluated:
+
+```jsonc
+{
+  "product": {
+    "code": "CONV30",
+    "loanType": "conventional",
+    "amortization": "fixed",
+    "termMonths": 360       // bucket anchor, not an exact-term constraint
+  }
+}
+```
+
+`products.termMonths` is a **term-bucket anchor** (MPE-346). Shared base
+decisions own bucket membership so the edges can vary by agency/group instead
+of living in global constants. In the demo catalog:
+
+- conventional/jumbo fixed 360 anchor: 241–360 months (21–30yr)
+- conventional/jumbo fixed 180 anchor: 121–180 months (10–15yr)
+- FHA/VA 360 anchor: 181–360 months (16–30yr)
+- FHA/VA 180 anchor: 121–180 months (10–15yr)
+
+Out-of-bucket scenarios emit the structured reason id `term.bucket` with
+`source: "base"`. In-bucket scenarios share the anchor product's base rate
+curve; exact-term price differences (for example a 25-year term priced off the
+30-year curve) are LLPA matrices keyed on `loan.termMonths`, not separate
+hand-authored curves.
+
+The MND rate-index import is unaffected: `mnd_label` still associates the
+anchor product with the index label for its base curve (`30 Yr. Fixed`,
+`15 Yr. Fixed`, and so on), and derived products still use
+`base_product_code + rate_adjustment`. Bucketing does not add index labels or
+change import math; term LLPAs apply downstream in the pricing waterfall.
+
 ## Eligibility decision contract
 
 Every product's eligibility decision is a JDM graph stored under key
@@ -72,7 +109,7 @@ Every product's eligibility decision is a JDM graph stored under key
 
 **Structured reason contract (MPE-341):** each reason is an object with a
 stable rule `id` (shared across products so program overlays can suppress
-rules by id — e.g. `ltv.max`, `fico.min`, `term.exact`), a human-readable
+rules by id — e.g. `ltv.max`, `fico.min`, `term.bucket`), a human-readable
 `message`, and a `source` of `base | product | program:<code>` (`system` for
 pipeline-generated errors). Decision-table output cells emit them as object
 literals:

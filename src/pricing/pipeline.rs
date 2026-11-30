@@ -125,8 +125,9 @@ pub async fn evaluate_pricing(
 ) -> Result<PricingReport, AppError> {
     let started = std::time::Instant::now();
 
-    let known: Vec<(String, String, String)> = sqlx::query_as(
-        "SELECT code, name, amortization FROM products WHERE code = ANY($1) ORDER BY code",
+    let known: Vec<(String, String, String, String, i32)> = sqlx::query_as(
+        "SELECT code, name, amortization, loan_type, term_months
+         FROM products WHERE code = ANY($1) ORDER BY code",
     )
     .bind(params.products)
     .fetch_all(pool)
@@ -134,7 +135,7 @@ pub async fn evaluate_pricing(
     let mut unpriced: Vec<UnpricedProduct> = params
         .products
         .iter()
-        .filter(|c| !known.iter().any(|(k, _, _)| k == *c))
+        .filter(|c| !known.iter().any(|(k, _, _, _, _)| k == *c))
         .map(|c| UnpricedProduct {
             product: ProductRef {
                 code: c.clone(),
@@ -185,16 +186,22 @@ pub async fn evaluate_pricing(
     let overlay_keys = crate::pricing::overlays::overlay_matrix_keys(&snapshot.programs);
 
     let mut jobs = Vec::new();
-    for (code, name, amortization) in known {
+    for (code, name, amortization, loan_type, term_months) in known {
+        let product_ctx = crate::pricing::inject_product(
+            &loan_ctx,
+            &code,
+            &loan_type,
+            &amortization,
+            term_months,
+        );
         let product = ProductRef { code, name };
         let overlays = OverlayCtx {
-            loan_ctx: &loan_ctx,
             loan_attached: &loan_attached,
             overlay_keys: &overlay_keys,
         };
         if let Some(job) = build_job(
             product,
-            &amortization,
+            &product_ctx,
             snapshot,
             params,
             loan_term,
@@ -218,13 +225,10 @@ pub async fn evaluate_pricing(
         .into_iter()
         .map(|job| {
             let engine = engine.clone();
-            // Matrices evaluate against the limits-injected context —
-            // high-balance adders key on `limits.conforming` (MPE-345).
-            let loan = loan_ctx.clone();
             // Span is Send+Sync — the child span is created and entered inside
             // the blocking task so the eval stays under the request trace.
             let parent = tracing::Span::current();
-            tokio::task::spawn_blocking(move || price_product(job, engine, loan, opts, parent))
+            tokio::task::spawn_blocking(move || price_product(job, engine, opts, parent))
         })
         .collect();
 
@@ -273,6 +277,8 @@ struct Job {
     suppressed_groups: Vec<(String, String)>,
     /// Attached program provenance for the response.
     programs: Vec<Value>,
+    /// Loan + limits + product metadata context matrices evaluate against.
+    context: Value,
     term: u32,
     rates: Vec<f64>,
 }
@@ -281,23 +287,26 @@ struct Job {
 /// reason to `unpriced` and returns None.
 /// Overlay resolution inputs shared across every product's job (MPE-345).
 struct OverlayCtx<'a> {
-    loan_ctx: &'a Value,
     loan_attached: &'a [crate::pricing::overlays::AttachedProgram],
     overlay_keys: &'a [String],
 }
 
 fn build_job(
     product: ProductRef,
-    amortization: &str,
+    product_ctx: &Value,
     snapshot: &Snapshot,
     params: &PricingParams<'_>,
     loan_term: Option<u32>,
     unpriced: &mut Vec<UnpricedProduct>,
     overlays: &OverlayCtx<'_>,
 ) -> Option<Job> {
-    let loan_ctx = overlays.loan_ctx;
     let loan_attached = overlays.loan_attached;
     let overlay_keys = overlays.overlay_keys;
+    let amortization = product_ctx
+        .get("product")
+        .and_then(|p| p.get("amortization"))
+        .and_then(Value::as_str)
+        .unwrap_or_default();
     let code = product.code.clone();
     let reject = |product: ProductRef, reason: String, unpriced: &mut Vec<UnpricedProduct>| {
         unpriced.push(UnpricedProduct { product, reason });
@@ -340,7 +349,7 @@ fn build_job(
     }
     // Per-product overlay filtering (MPE-345): appliesTo matches the loan
     // type and this product's amortization.
-    let attached = crate::pricing::overlays::for_product(loan_attached, loan_ctx, amortization);
+    let attached = crate::pricing::overlays::for_product(loan_attached, product_ctx, amortization);
     let suppressed_groups = crate::pricing::overlays::suppressed_groups(&attached);
     // Overlay-scoped matrices activate only when their declaring program is
     // attached to this product; every other matrix is always-on.
@@ -389,6 +398,7 @@ fn build_job(
         matrices,
         suppressed_groups,
         programs,
+        context: product_ctx.clone(),
         term,
         rates,
     })
@@ -399,7 +409,6 @@ fn build_job(
 fn price_product(
     job: Job,
     engine: DecisionEngine,
-    loan: Value,
     opts: EvaluationSerializedOptions,
     parent: tracing::Span,
 ) -> PricedProduct {
@@ -419,7 +428,7 @@ fn price_product(
     for rate in &job.rates {
         // Inject the line's pricing inputs so matrix expressions
         // can key on them: loan.rate, loan.scenario.lockTermDays.
-        let mut ctx = loan.clone();
+        let mut ctx = job.context.clone();
         ctx["loan"]["rate"] = json!(rate);
         ctx["scenario"]["lockTermDays"] = json!(job.term);
         let mut adjustments = Vec::new();

@@ -20,9 +20,11 @@ ON CONFLICT (code) DO NOTHING;
 
 -- Eligibility composition (MPE-343): shared base decisions
 -- (eligibility.base.<group>) carry the group's fail conditions with
--- source 'base'; per-product decisions are thin (term / ARM-months only)
--- with source 'product'. The pipeline ANDs the verdicts and concatenates
--- reasons base-first. Graph shape per decision:
+-- source 'base', including term-bucket rules keyed by the injected
+-- product.termMonths anchor (MPE-346); product decisions are thin or
+-- absent (CONV75ARM keeps its ARM fixed-period rule) with source 'product'.
+-- The pipeline ANDs the verdicts and concatenates reasons base-first.
+-- Graph shape per decision:
 --   input -> decision table of fail conditions (first-hit, reasons[] collects ALL
 --   matched reasons) -> expression node computes eligible = len(reasons ?? []) == 0
 -- Output contract: { "eligible": bool, "reasons": [{id, message, source}] }
@@ -41,6 +43,25 @@ SELECT key, kind, product_code, status, jdm::jsonb FROM (VALUES
       "position": {
         "x": 0,
         "y": 0
+      }
+    },
+    {
+      "id": "termBucket",
+      "type": "expressionNode",
+      "name": "Term bucket",
+      "position": {
+        "x": 140,
+        "y": 110
+      },
+      "content": {
+        "passThrough": true,
+        "expressions": [
+          {
+            "id": "tb1",
+            "key": "termInBucket",
+            "value": "((product.termMonths == 360) and (loan.termMonths > 240) and (loan.termMonths <= 360)) or ((product.termMonths == 180) and (loan.termMonths > 120) and (loan.termMonths <= 180))"
+          }
+        ]
       }
     },
     {
@@ -83,6 +104,11 @@ SELECT key, kind, product_code, status, jdm::jsonb FROM (VALUES
             "id": "i6",
             "name": "Amortization",
             "field": "loan.amortization"
+          },
+          {
+            "id": "i7",
+            "name": "Term in bucket",
+            "field": "termInBucket"
           }
         ],
         "outputs": [
@@ -117,6 +143,11 @@ SELECT key, kind, product_code, status, jdm::jsonb FROM (VALUES
             "_id": "r6",
             "i6": "'arm'",
             "o1": "{id: 'amortization.mismatch', message: 'fixed rate only', source: 'base'}"
+          },
+          {
+            "_id": "termBucket",
+            "i7": "false",
+            "o1": "{id: 'term.bucket', message: 'term outside the product term bucket', source: 'base'}"
           }
         ]
       }
@@ -158,6 +189,11 @@ SELECT key, kind, product_code, status, jdm::jsonb FROM (VALUES
     {
       "id": "e1",
       "sourceId": "in",
+      "targetId": "termBucket"
+    },
+    {
+      "id": "e1b",
+      "sourceId": "termBucket",
       "targetId": "tbl"
     },
     {
@@ -328,6 +364,25 @@ $$),
       }
     },
     {
+      "id": "termBucket",
+      "type": "expressionNode",
+      "name": "Term bucket",
+      "position": {
+        "x": 140,
+        "y": 110
+      },
+      "content": {
+        "passThrough": true,
+        "expressions": [
+          {
+            "id": "tb1",
+            "key": "termInBucket",
+            "value": "((product.termMonths == 360) and (loan.termMonths > 180) and (loan.termMonths <= 360)) or ((product.termMonths == 180) and (loan.termMonths > 120) and (loan.termMonths <= 180))"
+          }
+        ]
+      }
+    },
+    {
       "id": "tbl",
       "type": "decisionTableNode",
       "name": "Eligibility rules",
@@ -367,6 +422,11 @@ $$),
             "id": "i6",
             "name": "Amortization",
             "field": "loan.amortization"
+          },
+          {
+            "id": "i7",
+            "name": "Term in bucket",
+            "field": "termInBucket"
           }
         ],
         "outputs": [
@@ -406,6 +466,11 @@ $$),
             "_id": "r6",
             "i6": "'arm'",
             "o1": "{id: 'amortization.mismatch', message: 'fixed rate only', source: 'base'}"
+          },
+          {
+            "_id": "termBucket",
+            "i7": "false",
+            "o1": "{id: 'term.bucket', message: 'term outside the product term bucket', source: 'base'}"
           }
         ]
       }
@@ -447,6 +512,11 @@ $$),
     {
       "id": "e1",
       "sourceId": "in",
+      "targetId": "termBucket"
+    },
+    {
+      "id": "e1b",
+      "sourceId": "termBucket",
       "targetId": "tbl"
     },
     {
@@ -472,6 +542,25 @@ $$),
       "position": {
         "x": 0,
         "y": 0
+      }
+    },
+    {
+      "id": "termBucket",
+      "type": "expressionNode",
+      "name": "Term bucket",
+      "position": {
+        "x": 140,
+        "y": 110
+      },
+      "content": {
+        "passThrough": true,
+        "expressions": [
+          {
+            "id": "tb1",
+            "key": "termInBucket",
+            "value": "((product.termMonths == 360) and (loan.termMonths > 180) and (loan.termMonths <= 360)) or ((product.termMonths == 180) and (loan.termMonths > 120) and (loan.termMonths <= 180))"
+          }
+        ]
       }
     },
     {
@@ -514,6 +603,11 @@ $$),
             "id": "i6",
             "name": "Amortization",
             "field": "loan.amortization"
+          },
+          {
+            "id": "i7",
+            "name": "Term in bucket",
+            "field": "termInBucket"
           }
         ],
         "outputs": [
@@ -553,6 +647,11 @@ $$),
             "_id": "r6",
             "i6": "'arm'",
             "o1": "{id: 'amortization.mismatch', message: 'fixed rate only', source: 'base'}"
+          },
+          {
+            "_id": "termBucket",
+            "i7": "false",
+            "o1": "{id: 'term.bucket', message: 'term outside the product term bucket', source: 'base'}"
           }
         ]
       }
@@ -594,6 +693,11 @@ $$),
     {
       "id": "e1",
       "sourceId": "in",
+      "targetId": "termBucket"
+    },
+    {
+      "id": "e1b",
+      "sourceId": "termBucket",
       "targetId": "tbl"
     },
     {
@@ -619,6 +723,25 @@ $$),
       "position": {
         "x": 0,
         "y": 0
+      }
+    },
+    {
+      "id": "termBucket",
+      "type": "expressionNode",
+      "name": "Term bucket",
+      "position": {
+        "x": 140,
+        "y": 110
+      },
+      "content": {
+        "passThrough": true,
+        "expressions": [
+          {
+            "id": "tb1",
+            "key": "termInBucket",
+            "value": "((product.termMonths == 360) and (loan.termMonths > 240) and (loan.termMonths <= 360)) or ((product.termMonths == 180) and (loan.termMonths > 120) and (loan.termMonths <= 180))"
+          }
+        ]
       }
     },
     {
@@ -666,6 +789,11 @@ $$),
             "id": "i9",
             "name": "Amount",
             "field": "loan.amount"
+          },
+          {
+            "id": "i7",
+            "name": "Term in bucket",
+            "field": "termInBucket"
           }
         ],
         "outputs": [
@@ -705,6 +833,11 @@ $$),
             "_id": "r6",
             "i6": "'arm'",
             "o1": "{id: 'amortization.mismatch', message: 'fixed rate only', source: 'base'}"
+          },
+          {
+            "_id": "termBucket",
+            "i7": "false",
+            "o1": "{id: 'term.bucket', message: 'term outside the product term bucket', source: 'base'}"
           }
         ]
       }
@@ -746,210 +879,11 @@ $$),
     {
       "id": "e1",
       "sourceId": "in",
-      "targetId": "tbl"
+      "targetId": "termBucket"
     },
     {
-      "id": "e2",
-      "sourceId": "tbl",
-      "targetId": "fin"
-    },
-    {
-      "id": "e3",
-      "sourceId": "fin",
-      "targetId": "out"
-    }
-  ]
-}
-$$),
-('eligibility.CONV30', 'eligibility', 'CONV30', 'draft', $$
-{
-  "nodes": [
-    {
-      "id": "in",
-      "type": "inputNode",
-      "name": "Request",
-      "position": {
-        "x": 0,
-        "y": 0
-      }
-    },
-    {
-      "id": "tbl",
-      "type": "decisionTableNode",
-      "name": "Eligibility rules",
-      "position": {
-        "x": 280,
-        "y": 0
-      },
-      "content": {
-        "hitPolicy": "first",
-        "inputs": [
-          {
-            "id": "i7",
-            "name": "Term",
-            "field": "loan.termMonths"
-          }
-        ],
-        "outputs": [
-          {
-            "id": "o1",
-            "name": "reason",
-            "field": "reasons[]"
-          }
-        ],
-        "rules": [
-          {
-            "_id": "r1",
-            "i7": "!= 360",
-            "o1": "{id: 'term.exact', message: '30-year term only', source: 'product'}"
-          }
-        ]
-      }
-    },
-    {
-      "id": "fin",
-      "type": "expressionNode",
-      "name": "Verdict",
-      "position": {
-        "x": 560,
-        "y": 0
-      },
-      "content": {
-        "expressions": [
-          {
-            "id": "e1",
-            "key": "eligible",
-            "value": "len(reasons ?? []) == 0"
-          },
-          {
-            "id": "e2",
-            "key": "reasons",
-            "value": "reasons ?? []"
-          },
-          {
-            "id": "e3",
-            "key": "product",
-            "value": "'CONV30'"
-          }
-        ]
-      }
-    },
-    {
-      "id": "out",
-      "type": "outputNode",
-      "name": "Response",
-      "position": {
-        "x": 840,
-        "y": 0
-      }
-    }
-  ],
-  "edges": [
-    {
-      "id": "e1",
-      "sourceId": "in",
-      "targetId": "tbl"
-    },
-    {
-      "id": "e2",
-      "sourceId": "tbl",
-      "targetId": "fin"
-    },
-    {
-      "id": "e3",
-      "sourceId": "fin",
-      "targetId": "out"
-    }
-  ]
-}
-$$),
-('eligibility.CONV15', 'eligibility', 'CONV15', 'draft', $$
-{
-  "nodes": [
-    {
-      "id": "in",
-      "type": "inputNode",
-      "name": "Request",
-      "position": {
-        "x": 0,
-        "y": 0
-      }
-    },
-    {
-      "id": "tbl",
-      "type": "decisionTableNode",
-      "name": "Eligibility rules",
-      "position": {
-        "x": 280,
-        "y": 0
-      },
-      "content": {
-        "hitPolicy": "first",
-        "inputs": [
-          {
-            "id": "i7",
-            "name": "Term",
-            "field": "loan.termMonths"
-          }
-        ],
-        "outputs": [
-          {
-            "id": "o1",
-            "name": "reason",
-            "field": "reasons[]"
-          }
-        ],
-        "rules": [
-          {
-            "_id": "r1",
-            "i7": "!= 180",
-            "o1": "{id: 'term.exact', message: '15-year term only', source: 'product'}"
-          }
-        ]
-      }
-    },
-    {
-      "id": "fin",
-      "type": "expressionNode",
-      "name": "Verdict",
-      "position": {
-        "x": 560,
-        "y": 0
-      },
-      "content": {
-        "expressions": [
-          {
-            "id": "e1",
-            "key": "eligible",
-            "value": "len(reasons ?? []) == 0"
-          },
-          {
-            "id": "e2",
-            "key": "reasons",
-            "value": "reasons ?? []"
-          },
-          {
-            "id": "e3",
-            "key": "product",
-            "value": "'CONV15'"
-          }
-        ]
-      }
-    },
-    {
-      "id": "out",
-      "type": "outputNode",
-      "name": "Response",
-      "position": {
-        "x": 840,
-        "y": 0
-      }
-    }
-  ],
-  "edges": [
-    {
-      "id": "e1",
-      "sourceId": "in",
+      "id": "e1b",
+      "sourceId": "termBucket",
       "targetId": "tbl"
     },
     {
@@ -1034,414 +968,6 @@ $$),
             "id": "e3",
             "key": "product",
             "value": "'CONV75ARM'"
-          }
-        ]
-      }
-    },
-    {
-      "id": "out",
-      "type": "outputNode",
-      "name": "Response",
-      "position": {
-        "x": 840,
-        "y": 0
-      }
-    }
-  ],
-  "edges": [
-    {
-      "id": "e1",
-      "sourceId": "in",
-      "targetId": "tbl"
-    },
-    {
-      "id": "e2",
-      "sourceId": "tbl",
-      "targetId": "fin"
-    },
-    {
-      "id": "e3",
-      "sourceId": "fin",
-      "targetId": "out"
-    }
-  ]
-}
-$$),
-('eligibility.FHA30', 'eligibility', 'FHA30', 'draft', $$
-{
-  "nodes": [
-    {
-      "id": "in",
-      "type": "inputNode",
-      "name": "Request",
-      "position": {
-        "x": 0,
-        "y": 0
-      }
-    },
-    {
-      "id": "tbl",
-      "type": "decisionTableNode",
-      "name": "Eligibility rules",
-      "position": {
-        "x": 280,
-        "y": 0
-      },
-      "content": {
-        "hitPolicy": "first",
-        "inputs": [
-          {
-            "id": "i7",
-            "name": "Term",
-            "field": "loan.termMonths"
-          }
-        ],
-        "outputs": [
-          {
-            "id": "o1",
-            "name": "reason",
-            "field": "reasons[]"
-          }
-        ],
-        "rules": [
-          {
-            "_id": "r1",
-            "i7": "!= 360",
-            "o1": "{id: 'term.exact', message: '30-year term only', source: 'product'}"
-          }
-        ]
-      }
-    },
-    {
-      "id": "fin",
-      "type": "expressionNode",
-      "name": "Verdict",
-      "position": {
-        "x": 560,
-        "y": 0
-      },
-      "content": {
-        "expressions": [
-          {
-            "id": "e1",
-            "key": "eligible",
-            "value": "len(reasons ?? []) == 0"
-          },
-          {
-            "id": "e2",
-            "key": "reasons",
-            "value": "reasons ?? []"
-          },
-          {
-            "id": "e3",
-            "key": "product",
-            "value": "'FHA30'"
-          }
-        ]
-      }
-    },
-    {
-      "id": "out",
-      "type": "outputNode",
-      "name": "Response",
-      "position": {
-        "x": 840,
-        "y": 0
-      }
-    }
-  ],
-  "edges": [
-    {
-      "id": "e1",
-      "sourceId": "in",
-      "targetId": "tbl"
-    },
-    {
-      "id": "e2",
-      "sourceId": "tbl",
-      "targetId": "fin"
-    },
-    {
-      "id": "e3",
-      "sourceId": "fin",
-      "targetId": "out"
-    }
-  ]
-}
-$$),
-('eligibility.FHA15', 'eligibility', 'FHA15', 'draft', $$
-{
-  "nodes": [
-    {
-      "id": "in",
-      "type": "inputNode",
-      "name": "Request",
-      "position": {
-        "x": 0,
-        "y": 0
-      }
-    },
-    {
-      "id": "tbl",
-      "type": "decisionTableNode",
-      "name": "Eligibility rules",
-      "position": {
-        "x": 280,
-        "y": 0
-      },
-      "content": {
-        "hitPolicy": "first",
-        "inputs": [
-          {
-            "id": "i7",
-            "name": "Term",
-            "field": "loan.termMonths"
-          }
-        ],
-        "outputs": [
-          {
-            "id": "o1",
-            "name": "reason",
-            "field": "reasons[]"
-          }
-        ],
-        "rules": [
-          {
-            "_id": "r1",
-            "i7": "!= 180",
-            "o1": "{id: 'term.exact', message: '15-year term only', source: 'product'}"
-          }
-        ]
-      }
-    },
-    {
-      "id": "fin",
-      "type": "expressionNode",
-      "name": "Verdict",
-      "position": {
-        "x": 560,
-        "y": 0
-      },
-      "content": {
-        "expressions": [
-          {
-            "id": "e1",
-            "key": "eligible",
-            "value": "len(reasons ?? []) == 0"
-          },
-          {
-            "id": "e2",
-            "key": "reasons",
-            "value": "reasons ?? []"
-          },
-          {
-            "id": "e3",
-            "key": "product",
-            "value": "'FHA15'"
-          }
-        ]
-      }
-    },
-    {
-      "id": "out",
-      "type": "outputNode",
-      "name": "Response",
-      "position": {
-        "x": 840,
-        "y": 0
-      }
-    }
-  ],
-  "edges": [
-    {
-      "id": "e1",
-      "sourceId": "in",
-      "targetId": "tbl"
-    },
-    {
-      "id": "e2",
-      "sourceId": "tbl",
-      "targetId": "fin"
-    },
-    {
-      "id": "e3",
-      "sourceId": "fin",
-      "targetId": "out"
-    }
-  ]
-}
-$$),
-('eligibility.VA30', 'eligibility', 'VA30', 'draft', $$
-{
-  "nodes": [
-    {
-      "id": "in",
-      "type": "inputNode",
-      "name": "Request",
-      "position": {
-        "x": 0,
-        "y": 0
-      }
-    },
-    {
-      "id": "tbl",
-      "type": "decisionTableNode",
-      "name": "Eligibility rules",
-      "position": {
-        "x": 280,
-        "y": 0
-      },
-      "content": {
-        "hitPolicy": "first",
-        "inputs": [
-          {
-            "id": "i7",
-            "name": "Term",
-            "field": "loan.termMonths"
-          }
-        ],
-        "outputs": [
-          {
-            "id": "o1",
-            "name": "reason",
-            "field": "reasons[]"
-          }
-        ],
-        "rules": [
-          {
-            "_id": "r1",
-            "i7": "!= 360",
-            "o1": "{id: 'term.exact', message: '30-year term only', source: 'product'}"
-          }
-        ]
-      }
-    },
-    {
-      "id": "fin",
-      "type": "expressionNode",
-      "name": "Verdict",
-      "position": {
-        "x": 560,
-        "y": 0
-      },
-      "content": {
-        "expressions": [
-          {
-            "id": "e1",
-            "key": "eligible",
-            "value": "len(reasons ?? []) == 0"
-          },
-          {
-            "id": "e2",
-            "key": "reasons",
-            "value": "reasons ?? []"
-          },
-          {
-            "id": "e3",
-            "key": "product",
-            "value": "'VA30'"
-          }
-        ]
-      }
-    },
-    {
-      "id": "out",
-      "type": "outputNode",
-      "name": "Response",
-      "position": {
-        "x": 840,
-        "y": 0
-      }
-    }
-  ],
-  "edges": [
-    {
-      "id": "e1",
-      "sourceId": "in",
-      "targetId": "tbl"
-    },
-    {
-      "id": "e2",
-      "sourceId": "tbl",
-      "targetId": "fin"
-    },
-    {
-      "id": "e3",
-      "sourceId": "fin",
-      "targetId": "out"
-    }
-  ]
-}
-$$),
-('eligibility.JUMBO30', 'eligibility', 'JUMBO30', 'draft', $$
-{
-  "nodes": [
-    {
-      "id": "in",
-      "type": "inputNode",
-      "name": "Request",
-      "position": {
-        "x": 0,
-        "y": 0
-      }
-    },
-    {
-      "id": "tbl",
-      "type": "decisionTableNode",
-      "name": "Eligibility rules",
-      "position": {
-        "x": 280,
-        "y": 0
-      },
-      "content": {
-        "hitPolicy": "first",
-        "inputs": [
-          {
-            "id": "i7",
-            "name": "Term",
-            "field": "loan.termMonths"
-          }
-        ],
-        "outputs": [
-          {
-            "id": "o1",
-            "name": "reason",
-            "field": "reasons[]"
-          }
-        ],
-        "rules": [
-          {
-            "_id": "r1",
-            "i7": "!= 360",
-            "o1": "{id: 'term.exact', message: '30-year term only', source: 'product'}"
-          }
-        ]
-      }
-    },
-    {
-      "id": "fin",
-      "type": "expressionNode",
-      "name": "Verdict",
-      "position": {
-        "x": 560,
-        "y": 0
-      },
-      "content": {
-        "expressions": [
-          {
-            "id": "e1",
-            "key": "eligible",
-            "value": "len(reasons ?? []) == 0"
-          },
-          {
-            "id": "e2",
-            "key": "reasons",
-            "value": "reasons ?? []"
-          },
-          {
-            "id": "e3",
-            "key": "product",
-            "value": "'JUMBO30'"
           }
         ]
       }
@@ -2032,6 +1558,131 @@ SELECT key, kind, product_code, status, spec::jsonb, jdm::jsonb FROM (VALUES
             "_id": "mid:ltv95",
             "i1": "(borrower.creditScore >= 700 and borrower.creditScore < 740) and (loan.ltv <= 95)",
             "o1": "-1.0"
+          }
+        ]
+      }
+    },
+    {
+      "id": "agg",
+      "type": "expressionNode",
+      "name": "Aggregate",
+      "content": {
+        "expressions": [
+          {
+            "id": "e1",
+            "key": "adjustments",
+            "value": "adjustments ?? []"
+          },
+          {
+            "id": "e2",
+            "key": "value",
+            "value": "sum(adjustments ?? [])"
+          },
+          {
+            "id": "e3",
+            "key": "op",
+            "value": "'sum'"
+          }
+        ]
+      }
+    },
+    {
+      "id": "out",
+      "type": "outputNode",
+      "name": "Response"
+    }
+  ],
+  "edges": [
+    {
+      "id": "e1",
+      "sourceId": "in",
+      "targetId": "mtx"
+    },
+    {
+      "id": "e2",
+      "sourceId": "mtx",
+      "targetId": "agg"
+    },
+    {
+      "id": "e3",
+      "sourceId": "agg",
+      "targetId": "out"
+    }
+  ]
+}$$)
+) AS v(key, kind, product_code, status, spec, jdm)
+WHERE NOT EXISTS (SELECT 1 FROM matrices WHERE matrices.key = v.key);
+
+-- MPE-346: exact-term pricing deltas within bucket-anchored curves. CONV30
+-- is the 21-30yr conventional bucket anchor; a 25-year scenario uses its base
+-- curve and collects the term25 adjustment. The 20-year row is seeded with
+-- the same machinery for the catalog build-out (bucket membership remains a
+-- base-eligibility concern).
+INSERT INTO matrices (key, kind, product_code, status, spec, jdm)
+SELECT key, kind, product_code, status, spec::jsonb, jdm::jsonb FROM (VALUES
+('llpa.term.conv30', 'llpa', 'CONV30', 'draft', $${
+  "rows": [
+    {
+      "id": "term20",
+      "label": "20-year term",
+      "expr": "loan.termMonths == 240"
+    },
+    {
+      "id": "term25",
+      "label": "25-year term",
+      "expr": "loan.termMonths == 300"
+    }
+  ],
+  "cols": [
+    {
+      "id": "anchor30",
+      "label": "30-year bucket anchor",
+      "expr": "product.termMonths == 360"
+    }
+  ],
+  "cells": {
+    "term20:anchor30": 0.25,
+    "term25:anchor30": 0.125
+  },
+  "op": "sum",
+  "priority": 25
+}$$, $${
+  "nodes": [
+    {
+      "id": "in",
+      "type": "inputNode",
+      "name": "Request"
+    },
+    {
+      "id": "mtx",
+      "type": "decisionTableNode",
+      "name": "Matrix",
+      "content": {
+        "hitPolicy": "first",
+        "inputs": [
+          {
+            "id": "i1",
+            "name": "cell",
+            "field": ""
+          }
+        ],
+        "outputs": [
+          {
+            "id": "o1",
+            "name": "adjustment",
+            "field": "adjustments[]"
+          }
+        ],
+        "rules": [
+          {
+            "_id": "term20:anchor30",
+            "i1": "(loan.termMonths == 240) and (product.termMonths == 360)",
+            "o1": "0.25"
+          },
+          {
+            "_id": "term25:anchor30",
+            "i1": "(loan.termMonths == 300) and (product.termMonths == 360)",
+            "o1": "0.125"
           }
         ]
       }

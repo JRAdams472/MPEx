@@ -26,11 +26,14 @@ test("dashboard renders and every nav surface loads", async ({ page }) => {
 test("products list renders the seeded catalog", async ({ page }) => {
   await page.goto("/products");
   await expect(page.getByText("CONV30").first()).toBeVisible();
+  await expect(
+    page.getByRole("columnheader", { name: "Bucket anchor (mo)" }),
+  ).toBeVisible();
 });
 
 test("decisions list → detail loads the JDM editor", async ({ page }) => {
   await page.goto("/decisions");
-  await page.getByRole("link", { name: /eligibility\.CONV30/ }).click();
+  await page.getByRole("link", { name: /eligibility\.CONV75ARM/ }).click();
   // Single-table decisions default to the Simple editor; the full JDM graph
   // lives behind Advanced.
   await page.getByRole("button", { name: "Advanced" }).click();

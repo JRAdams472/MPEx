@@ -121,8 +121,10 @@ async fn golden_verdicts_survive_composition() {
     .await;
     let v = verdicts(&report);
     assert!(verdict(&v, "CONV30").1, "CONV30 eligible");
-    assert_eq!(verdict(&v, "CONV15").2, vec!["term.exact"]);
-    assert_eq!(verdict(&v, "CONV15").3, vec!["product"]);
+    // MPE-346: term membership moved into the shared base decision as a
+    // bucket rule keyed by the product anchor (360 = 21-30yr, 180 = 10-15yr).
+    assert_eq!(verdict(&v, "CONV15").2, vec!["term.bucket"]);
+    assert_eq!(verdict(&v, "CONV15").3, vec!["base"]);
     // arm.initialFixedMonths is absent on a fixed-rate loan and `null != 84`
     // fails — identical to the pre-restructure monolith, where the same row
     // collected for scenario-A-shaped loans.
@@ -142,7 +144,8 @@ async fn golden_verdicts_survive_composition() {
     assert_eq!(verdict(&v, "JUMBO30").3, vec!["base", "base"]);
 
     // Scenario B — multi-fail conventional: ltv 98, fico 600, units 5,
-    // term 300. Base reasons in row order, then the thin product rule last.
+    // term 300. MPE-346: 300 months is inside CONV30's 21-30yr bucket, so
+    // the exact-term rejection is gone; CONV15 still fails its 10-15yr bucket.
     let report = eval_eligibility(
         &app,
         loan(json!({
@@ -154,15 +157,16 @@ async fn golden_verdicts_survive_composition() {
     let v = verdicts(&report);
     assert_eq!(
         verdict(&v, "CONV30").2,
-        vec!["ltv.max", "fico.min", "units.max", "term.exact"]
+        vec!["ltv.max", "fico.min", "units.max"]
     );
-    assert_eq!(
-        verdict(&v, "CONV30").3,
-        vec!["base", "base", "base", "product"]
-    );
+    assert_eq!(verdict(&v, "CONV30").3, vec!["base", "base", "base"]);
     assert_eq!(
         verdict(&v, "CONV15").2,
-        vec!["ltv.max", "fico.min", "units.max", "term.exact"]
+        vec!["ltv.max", "fico.min", "units.max", "term.bucket"]
+    );
+    assert_eq!(
+        verdict(&v, "CONV15").3,
+        vec!["base", "base", "base", "base"]
     );
 
     // Scenario C — ARM loan, correct fixed period: CONV75ARM eligible.
@@ -241,9 +245,9 @@ async fn golden_verdicts_survive_composition() {
 }
 
 /// Thin-or-absent composition: FHA15/VA30 previously had NO product decision
-/// (error.decision). The restructure covers them — fha/va bases + thin term
-/// rules — an intentional seed-coverage improvement, asserted separately
-/// from the golden verdicts.
+/// (error.decision). The restructure covers them through the fha/va bases;
+/// after MPE-346 their term membership comes from base bucket rules rather
+/// than per-product exact-term decisions.
 #[tokio::test]
 async fn previously_undecided_products_now_compose() {
     let Ok(url) = std::env::var("DATABASE_URL") else {
@@ -263,7 +267,8 @@ async fn previously_undecided_products_now_compose() {
     .await;
     let v = verdicts(&report);
     assert!(verdict(&v, "FHA15").1, "FHA15 eligible at 180mo");
-    assert_eq!(verdict(&v, "FHA30").2, vec!["term.exact"]);
+    assert_eq!(verdict(&v, "FHA30").2, vec!["term.bucket"]);
+    assert_eq!(verdict(&v, "FHA30").3, vec!["base"]);
 
     let report = eval_eligibility(
         &app,
@@ -274,7 +279,15 @@ async fn previously_undecided_products_now_compose() {
     )
     .await;
     let v = verdicts(&report);
-    assert!(verdict(&v, "VA30").1, "VA30 eligible");
+    // Migration 0016 backfills VA30's eligibility_base — migration 0009
+    // pre-inserted the product before bases existed, and seeds do not update
+    // existing product rows. This assertion exercises the compose path rather
+    // than a product decision.
+    assert!(
+        verdict(&v, "VA30").1,
+        "VA30 eligible: {:?}",
+        verdict(&v, "VA30")
+    );
 }
 
 /// Composition provenance: with traces requested the merged outcome nests
@@ -314,13 +327,16 @@ async fn composed_trace_nests_layers() {
     let bytes = to_bytes(res.into_body(), usize::MAX).await.unwrap();
     let report: Value = serde_json::from_slice(&bytes).unwrap();
 
-    let conv15 = report["ineligible"]
+    // CONV75ARM is the remaining seeded product with both layers: the fixed
+    // products' exact-term decisions were removed when term buckets moved
+    // into the shared bases (MPE-346).
+    let conv75arm = report["ineligible"]
         .as_array()
         .unwrap()
         .iter()
-        .find(|r| r["product"]["code"] == "CONV15")
-        .expect("CONV15 in report");
-    let trace = &conv15["trace"];
+        .find(|r| r["product"]["code"] == "CONV75ARM")
+        .expect("CONV75ARM in report");
+    let trace = &conv75arm["trace"];
     assert!(
         trace.get("base").is_some() && trace.get("product").is_some(),
         "composed trace nests both layers: {trace}"

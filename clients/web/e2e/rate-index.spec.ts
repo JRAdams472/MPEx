@@ -44,4 +44,6 @@ test("products list and detail show rate source", async ({ page }) => {
   await expect(
     page.getByRole("heading", { name: "Rate source" }),
   ).toBeVisible();
+  await expect(page.getByText("Term bucket anchor")).toBeVisible();
+  await expect(page.getByText(/Bucket semantics:/)).toBeVisible();
 });

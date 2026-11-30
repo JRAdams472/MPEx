@@ -45,7 +45,7 @@ export default function ProductDetailPage() {
             <Field label="Code" value={product.code} />
             <Field label="Loan type" value={product.loanType} />
             <Field label="Amortization" value={product.amortization} />
-            <Field label="Term" value={`${product.termMonths} mo`} />
+            <Field label="Term bucket anchor" value={`${product.termMonths} mo`} />
             <Field
               label="Eligibility base"
               value={product.eligibilityBase ?? "—"}
@@ -67,6 +67,11 @@ export default function ProductDetailPage() {
               {product.description}
             </Typography>
           )}
+          <Typography variant="body2" color="text.secondary" sx={{ mt: 2 }}>
+            Bucket semantics: this product anchors a term range rather than one
+            exact term. In-bucket scenarios share its base curve; exact-term
+            differences price through term-adjustment matrices.
+          </Typography>
         </Paper>
       )}
       {product && (

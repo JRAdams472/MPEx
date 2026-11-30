@@ -45,7 +45,7 @@ export default function ProductsPage() {
               <TableCell>Name</TableCell>
               <TableCell>Loan type</TableCell>
               <TableCell>Amortization</TableCell>
-              <TableCell align="right">Term (mo)</TableCell>
+              <TableCell align="right">Bucket anchor (mo)</TableCell>
               <TableCell>Rate source</TableCell>
               <TableCell>Status</TableCell>
             </TableRow>
