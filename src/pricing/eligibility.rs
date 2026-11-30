@@ -74,6 +74,13 @@ pub struct EligibilityReport {
 /// Decision output contract: `{ "eligible": bool, "reasons": [...] }` —
 /// `reasons` lists why the product was rejected (typically collected via a
 /// `reasons[]` output column on a fail-condition decision table).
+///
+/// Structured reason contract (MPE-341): each reason is
+/// `{id, message, source}` where `source` is `base | product | program:<code>`
+/// (`system` for pipeline-generated errors). The pipeline normalizes
+/// pass-through: objects keep their shape, bare strings are coerced to
+/// `{id: "unstructured", message, source: "product"}` so the response
+/// contract holds even for half-migrated decisions.
 #[tracing::instrument(
     name = "eval.eligibility",
     skip(pool, engine, loan),
@@ -168,7 +175,11 @@ pub async fn evaluate_eligibility(
                         name: String::new(),
                     },
                     eligible: false,
-                    reasons: vec![Value::String(format!("eval task failed: {e}"))],
+                    reasons: vec![serde_json::json!({
+                        "id": "error.evalTask",
+                        "message": format!("eval task failed: {e}"),
+                        "source": "system",
+                    })],
                     result: None,
                     performance: None,
                     trace: None,
@@ -188,7 +199,7 @@ pub async fn evaluate_eligibility(
                     .as_ref()
                     .and_then(|r| r.get("reasons"))
                     .and_then(Value::as_array)
-                    .cloned()
+                    .map(|rs| rs.iter().map(normalize_reason).collect())
                     .unwrap_or_default();
                 let row = EligibilityOutcome {
                     product,
@@ -237,9 +248,71 @@ pub async fn evaluate_eligibility(
     })
 }
 
+/// Pipeline-generated decision errors use the structured reason contract
+/// with `source: "system"`.
 fn json_reason(err: &Value) -> Value {
-    match err {
-        Value::String(s) => Value::String(format!("decision error: {s}")),
-        other => serde_json::json!({ "decisionError": other }),
+    let message = match err {
+        Value::String(s) => format!("decision error: {s}"),
+        other => format!("decision error: {other}"),
+    };
+    serde_json::json!({
+        "id": "error.decision",
+        "message": message,
+        "source": "system",
+    })
+}
+
+/// Coerces a decision-emitted reason into the structured `{id, message,
+/// source}` contract. Compliant objects pass through verbatim; bare strings
+/// (half-migrated decisions) become `unstructured` reasons.
+fn normalize_reason(value: &Value) -> Value {
+    match value {
+        Value::Object(_) => value.clone(),
+        Value::String(s) => serde_json::json!({
+            "id": "unstructured",
+            "message": s,
+            "source": "product",
+        }),
+        other => serde_json::json!({
+            "id": "malformed",
+            "message": other.to_string(),
+            "source": "product",
+        }),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn normalize_reason_passes_structured_objects_through() {
+        let obj = json!({"id": "ltv.max", "message": "ltv exceeds 97%", "source": "base"});
+        assert_eq!(normalize_reason(&obj), obj);
+    }
+
+    #[test]
+    fn normalize_reason_coerces_bare_strings() {
+        assert_eq!(
+            normalize_reason(&Value::String("ltv exceeds 97%".into())),
+            json!({"id": "unstructured", "message": "ltv exceeds 97%", "source": "product"})
+        );
+    }
+
+    #[test]
+    fn normalize_reason_coerces_malformed() {
+        assert_eq!(
+            normalize_reason(&json!(42)),
+            json!({"id": "malformed", "message": "42", "source": "product"})
+        );
+    }
+
+    #[test]
+    fn json_reason_is_structured() {
+        let r = json_reason(&Value::String("boom".into()));
+        assert_eq!(r["id"], "error.decision");
+        assert_eq!(r["source"], "system");
+        assert_eq!(r["message"], "decision error: boom");
     }
 }

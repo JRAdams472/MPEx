@@ -21,7 +21,9 @@ ON CONFLICT (code) DO NOTHING;
 -- Eligibility decision shape:
 --   input -> decision table of fail conditions (first-hit, reasons[] collects ALL
 --   matched reasons) -> expression node computes eligible = len(reasons ?? []) == 0
--- Output contract: { "eligible": bool, "reasons": string[] }
+-- Output contract: { "eligible": bool, "reasons": [{id, message, source}] }
+-- (MPE-341 structured reasons: source is base|product|program:<code>; ids are
+-- stable rule identities shared across products for overlay suppression.)
 
 INSERT INTO decisions (key, kind, product_code, status, jdm)
 SELECT key, kind, product_code, status, jdm::jsonb FROM (VALUES
@@ -45,12 +47,12 @@ SELECT key, kind, product_code, status, jdm::jsonb FROM (VALUES
          {"id": "o1", "name": "reason", "field": "reasons[]"}
        ],
        "rules": [
-         {"_id": "r1", "i1": "!= 'conventional'", "o1": "'loan type must be conventional'"},
-         {"_id": "r2", "i2": "> 97",              "o1": "'ltv exceeds 97%'"},
-         {"_id": "r3", "i3": "< 620",             "o1": "'creditScore below 620'"},
-         {"_id": "r4", "i5": "> 4",               "o1": "'max 4 units'"},
-         {"_id": "r5", "i6": "'arm'",             "o1": "'fixed rate only'"},
-         {"_id": "r6", "i7": "!= 360",            "o1": "'30-year term only'"}
+         {"_id": "r1", "i1": "!= 'conventional'", "o1": "{id: 'loanType.mismatch', message: 'loan type must be conventional', source: 'product'}"},
+         {"_id": "r2", "i2": "> 97",              "o1": "{id: 'ltv.max', message: 'ltv exceeds 97%', source: 'product'}"},
+         {"_id": "r3", "i3": "< 620",             "o1": "{id: 'fico.min', message: 'creditScore below 620', source: 'product'}"},
+         {"_id": "r4", "i5": "> 4",               "o1": "{id: 'units.max', message: 'max 4 units', source: 'product'}"},
+         {"_id": "r5", "i6": "'arm'",             "o1": "{id: 'amortization.mismatch', message: 'fixed rate only', source: 'product'}"},
+         {"_id": "r6", "i7": "!= 360",            "o1": "{id: 'term.exact', message: '30-year term only', source: 'product'}"}
        ]
      }},
     {"id": "fin", "type": "expressionNode", "name": "Verdict", "position": {"x": 560, "y": 0},
@@ -85,12 +87,12 @@ SELECT key, kind, product_code, status, jdm::jsonb FROM (VALUES
        ],
        "outputs": [{"id": "o1", "name": "reason", "field": "reasons[]"}],
        "rules": [
-         {"_id": "r1", "i1": "!= 'conventional'", "o1": "'loan type must be conventional'"},
-         {"_id": "r2", "i2": "> 97",              "o1": "'ltv exceeds 97%'"},
-         {"_id": "r3", "i3": "< 620",             "o1": "'creditScore below 620'"},
-         {"_id": "r5", "i5": "> 4",               "o1": "'max 4 units'"},
-         {"_id": "r6", "i6": "'arm'",             "o1": "'fixed rate only'"},
-         {"_id": "r7", "i7": "!= 180",            "o1": "'15-year term only'"}
+         {"_id": "r1", "i1": "!= 'conventional'", "o1": "{id: 'loanType.mismatch', message: 'loan type must be conventional', source: 'product'}"},
+         {"_id": "r2", "i2": "> 97",              "o1": "{id: 'ltv.max', message: 'ltv exceeds 97%', source: 'product'}"},
+         {"_id": "r3", "i3": "< 620",             "o1": "{id: 'fico.min', message: 'creditScore below 620', source: 'product'}"},
+         {"_id": "r5", "i5": "> 4",               "o1": "{id: 'units.max', message: 'max 4 units', source: 'product'}"},
+         {"_id": "r6", "i6": "'arm'",             "o1": "{id: 'amortization.mismatch', message: 'fixed rate only', source: 'product'}"},
+         {"_id": "r7", "i7": "!= 180",            "o1": "{id: 'term.exact', message: '15-year term only', source: 'product'}"}
        ]
      }},
     {"id": "fin", "type": "expressionNode", "name": "Verdict", "position": {"x": 560, "y": 0},
@@ -125,12 +127,12 @@ SELECT key, kind, product_code, status, jdm::jsonb FROM (VALUES
        ],
        "outputs": [{"id": "o1", "name": "reason", "field": "reasons[]"}],
        "rules": [
-         {"_id": "r1", "i1": "!= 'conventional'", "o1": "'loan type must be conventional'"},
-         {"_id": "r2", "i2": "> 95",              "o1": "'ltv exceeds 95% for ARM'"},
-         {"_id": "r3", "i3": "< 620",             "o1": "'creditScore below 620'"},
-         {"_id": "r5", "i5": "> 4",               "o1": "'max 4 units'"},
-         {"_id": "r6", "i6": "'fixed'",           "o1": "'arm amortization only'"},
-         {"_id": "r7", "i8": "!= 84",             "o1": "'7/6 ARM only (84mo fixed)'"}
+         {"_id": "r1", "i1": "!= 'conventional'", "o1": "{id: 'loanType.mismatch', message: 'loan type must be conventional', source: 'product'}"},
+         {"_id": "r2", "i2": "> 95",              "o1": "{id: 'ltv.max', message: 'ltv exceeds 95% for ARM', source: 'product'}"},
+         {"_id": "r3", "i3": "< 620",             "o1": "{id: 'fico.min', message: 'creditScore below 620', source: 'product'}"},
+         {"_id": "r5", "i5": "> 4",               "o1": "{id: 'units.max', message: 'max 4 units', source: 'product'}"},
+         {"_id": "r6", "i6": "'fixed'",           "o1": "{id: 'amortization.mismatch', message: 'arm amortization only', source: 'product'}"},
+         {"_id": "r7", "i8": "!= 84",             "o1": "{id: 'arm.fixedMonths', message: '7/6 ARM only (84mo fixed)', source: 'product'}"}
        ]
      }},
     {"id": "fin", "type": "expressionNode", "name": "Verdict", "position": {"x": 560, "y": 0},
@@ -165,12 +167,12 @@ SELECT key, kind, product_code, status, jdm::jsonb FROM (VALUES
        ],
        "outputs": [{"id": "o1", "name": "reason", "field": "reasons[]"}],
        "rules": [
-         {"_id": "r1", "i1": "!= 'fha'",        "o1": "'loan type must be fha'"},
-         {"_id": "r2", "i2": "> 96.5",          "o1": "'ltv exceeds 96.5%'"},
-         {"_id": "r3", "i3": "< 580",           "o1": "'creditScore below 580'"},
-         {"_id": "r4", "i4": "!= 'primary'",    "o1": "'fha requires primary occupancy'"},
-         {"_id": "r5", "i5": "> 4",             "o1": "'max 4 units'"},
-         {"_id": "r6", "i7": "!= 360",          "o1": "'30-year term only'"}
+         {"_id": "r1", "i1": "!= 'fha'",        "o1": "{id: 'loanType.mismatch', message: 'loan type must be fha', source: 'product'}"},
+         {"_id": "r2", "i2": "> 96.5",          "o1": "{id: 'ltv.max', message: 'ltv exceeds 96.5%', source: 'product'}"},
+         {"_id": "r3", "i3": "< 580",           "o1": "{id: 'fico.min', message: 'creditScore below 580', source: 'product'}"},
+         {"_id": "r4", "i4": "!= 'primary'",    "o1": "{id: 'occupancy.primary', message: 'fha requires primary occupancy', source: 'product'}"},
+         {"_id": "r5", "i5": "> 4",             "o1": "{id: 'units.max', message: 'max 4 units', source: 'product'}"},
+         {"_id": "r6", "i7": "!= 360",          "o1": "{id: 'term.exact', message: '30-year term only', source: 'product'}"}
        ]
      }},
     {"id": "fin", "type": "expressionNode", "name": "Verdict", "position": {"x": 560, "y": 0},
@@ -205,12 +207,12 @@ SELECT key, kind, product_code, status, jdm::jsonb FROM (VALUES
        ],
        "outputs": [{"id": "o1", "name": "reason", "field": "reasons[]"}],
        "rules": [
-         {"_id": "r1", "i1": "!= 'jumbo'",      "o1": "'loan type must be jumbo'"},
-         {"_id": "r2", "i2": "> 80",            "o1": "'ltv exceeds 80%'"},
-         {"_id": "r3", "i3": "< 700",           "o1": "'creditScore below 700'"},
-         {"_id": "r4", "i4": "<= 832750",       "o1": "'amount not above conforming limit'"},
-         {"_id": "r5", "i5": "> 1",             "o1": "'single unit only'"},
-         {"_id": "r6", "i7": "!= 360",          "o1": "'30-year term only'"}
+         {"_id": "r1", "i1": "!= 'jumbo'",      "o1": "{id: 'loanType.mismatch', message: 'loan type must be jumbo', source: 'product'}"},
+         {"_id": "r2", "i2": "> 80",            "o1": "{id: 'ltv.max', message: 'ltv exceeds 80%', source: 'product'}"},
+         {"_id": "r3", "i3": "< 700",           "o1": "{id: 'fico.min', message: 'creditScore below 700', source: 'product'}"},
+         {"_id": "r4", "i4": "<= 832750",       "o1": "{id: 'amount.conformingMin', message: 'amount not above conforming limit', source: 'product'}"},
+         {"_id": "r5", "i5": "> 1",             "o1": "{id: 'units.max', message: 'single unit only', source: 'product'}"},
+         {"_id": "r6", "i7": "!= 360",          "o1": "{id: 'term.exact', message: '30-year term only', source: 'product'}"}
        ]
      }},
     {"id": "fin", "type": "expressionNode", "name": "Verdict", "position": {"x": 560, "y": 0},
