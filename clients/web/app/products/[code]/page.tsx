@@ -47,6 +47,10 @@ export default function ProductDetailPage() {
             <Field label="Amortization" value={product.amortization} />
             <Field label="Term" value={`${product.termMonths} mo`} />
             <Field
+              label="Eligibility base"
+              value={product.eligibilityBase ?? "—"}
+            />
+            <Field
               label="Status"
               value={
                 <Chip

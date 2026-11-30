@@ -6,9 +6,10 @@ mortgage product eligibility and pricing. Rules are metadata-driven and executed
 
 ## What it does
 
-- **Eligibility rules** filter which products a loan scenario qualifies for. Each product has
-  its own decision graph (shared base rules via sub-decision nodes); evaluation runs in
-  parallel across the catalog.
+- **Eligibility rules** filter which products a loan scenario qualifies for. Shared base
+  decisions (`eligibility.base.<group>`) carry each product group's fail conditions; per-product
+  decisions stay thin (term / ARM-months). The pipeline composes both layers into one verdict —
+  evaluation still runs in parallel across the catalog.
 - **Pricing rules** execute in a single pass: base price from the product's rate sheet, then
   LLPA (loan-level price adjustment) matrices apply on top — all products priced in parallel
   in one request.

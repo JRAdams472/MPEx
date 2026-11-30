@@ -225,6 +225,23 @@ draft + publish. Mutations audit as `override.put` / `override.delete`.
 
 ## Evaluation revisions
 
+## Eligibility composition (MPE-343)
+
+A product's eligibility verdict composes two decision layers:
+
+1. **Base** — the shared group decision at `products.eligibility_base` (full
+   decision key, e.g. `eligibility.base.conventionalFixed`; NULL = no base).
+   Carries the group's fail conditions with reason `source: 'base'`.
+2. **Product** — `eligibility.<code>`, thin or absent: only genuinely
+   product-specific rules (exact term, ARM fixed months) with
+   `source: 'product'`.
+
+The pipeline ANDs both `eligible` flags and concatenates reasons base-first
+(so reason order matches the pre-restructure monolithic tables). A missing
+product decision is tolerated when a base evaluates — thin-or-absent is the
+intended shape. A missing base when `eligibility_base` is set is a loud
+config error. Traces nest per layer under `{base, product}`.
+
 `POST /api/evaluate/eligibility` accepts `asOf`: omitted = latest published
 (with draft fallback for keys never published — dev-lane ergonomics),
 `"draft"` = dev drafts only (editor preview), RFC3339 = historic published

@@ -187,7 +187,13 @@ async fn pricing_lifecycle() {
             .await
             .unwrap();
     }
-    for table in ["decisions", "expressions", "matrices", "rate_sheets"] {
+    for table in [
+        "decisions",
+        "expressions",
+        "matrices",
+        "rate_sheets",
+        "overrides",
+    ] {
         sqlx::query(&format!(
             "DELETE FROM {table} WHERE publication_id IN
              (SELECT id FROM publications WHERE label LIKE 'p4-test-%')"
@@ -474,7 +480,13 @@ async fn pricing_lifecycle() {
             .await
             .unwrap();
     }
-    for table in ["decisions", "expressions", "matrices", "rate_sheets"] {
+    for table in [
+        "decisions",
+        "expressions",
+        "matrices",
+        "rate_sheets",
+        "overrides",
+    ] {
         sqlx::query(&format!(
             "DELETE FROM {table} WHERE publication_id IN
              (SELECT id FROM publications WHERE label LIKE 'p4-test-%')"
@@ -507,7 +519,13 @@ async fn patch_cleanup(pool: &PgPool) {
         .execute(pool)
         .await
         .unwrap();
-    for table in ["decisions", "expressions", "matrices", "rate_sheets"] {
+    for table in [
+        "decisions",
+        "expressions",
+        "matrices",
+        "rate_sheets",
+        "overrides",
+    ] {
         sqlx::query(&format!(
             "DELETE FROM {table} WHERE publication_id IN
              (SELECT id FROM publications WHERE label LIKE 'p4-patch-%')"
@@ -718,7 +736,13 @@ async fn warm_path_pricing_under_15ms() {
         .execute(&pool)
         .await
         .unwrap();
-    for table in ["decisions", "expressions", "matrices", "rate_sheets"] {
+    for table in [
+        "decisions",
+        "expressions",
+        "matrices",
+        "rate_sheets",
+        "overrides",
+    ] {
         sqlx::query(&format!(
             "DELETE FROM {table} WHERE publication_id IN
              (SELECT id FROM publications WHERE label LIKE 'p4-bench-%')"
@@ -873,7 +897,13 @@ async fn warm_path_pricing_under_15ms() {
         .execute(&pool)
         .await
         .unwrap();
-    for table in ["decisions", "expressions", "matrices", "rate_sheets"] {
+    for table in [
+        "decisions",
+        "expressions",
+        "matrices",
+        "rate_sheets",
+        "overrides",
+    ] {
         sqlx::query(&format!(
             "DELETE FROM {table} WHERE publication_id IN
              (SELECT id FROM publications WHERE label LIKE 'p4-bench-%')"
