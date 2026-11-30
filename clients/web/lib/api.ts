@@ -87,6 +87,9 @@ export interface Product {
   baseProductCode: string | null;
   /** Points added to the base index rate for derived products. */
   rateAdjustment: number;
+  /** Shared base eligibility decision key composed at eval time (MPE-343);
+   *  null = product decision alone decides. */
+  eligibilityBase: string | null;
 }
 
 export interface IndexRate {

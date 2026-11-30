@@ -16,12 +16,13 @@ type ProductRow = (
     Option<String>,
     Option<String>,
     f64,
+    Option<String>,
 );
 
 pub async fn list(State(state): State<AppState>) -> Result<Json<Value>, AppError> {
     let rows = sqlx::query_as::<_, ProductRow>(
         "SELECT code, name, loan_type, amortization, term_months, description, active,
-                mnd_label, base_product_code, rate_adjustment
+                mnd_label, base_product_code, rate_adjustment, eligibility_base
          FROM products ORDER BY code",
     )
     .fetch_all(&state.pool)
@@ -41,6 +42,7 @@ pub async fn list(State(state): State<AppState>) -> Result<Json<Value>, AppError
                 mnd_label,
                 base_product_code,
                 rate_adjustment,
+                eligibility_base,
             )| {
                 serde_json::json!({
                     "code": code,
@@ -53,6 +55,7 @@ pub async fn list(State(state): State<AppState>) -> Result<Json<Value>, AppError
                     "mndLabel": mnd_label,
                     "baseProductCode": base_product_code,
                     "rateAdjustment": rate_adjustment,
+                    "eligibilityBase": eligibility_base,
                 })
             },
         )

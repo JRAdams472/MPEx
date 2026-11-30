@@ -101,10 +101,11 @@ pub async fn evaluate_eligibility(
     trace: bool,
 ) -> Result<EligibilityReport, AppError> {
     let started = std::time::Instant::now();
-    let products: Vec<(String, String)> =
-        sqlx::query_as("SELECT code, name FROM products WHERE active ORDER BY code")
-            .fetch_all(pool)
-            .await?;
+    let products: Vec<(String, String, Option<String>)> = sqlx::query_as(
+        "SELECT code, name, eligibility_base FROM products WHERE active ORDER BY code",
+    )
+    .fetch_all(pool)
+    .await?;
     tracing::Span::current().record("products", products.len());
 
     let opts = EvaluationSerializedOptions {
@@ -121,10 +122,11 @@ pub async fn evaluate_eligibility(
     // still evaluate in parallel.
     let handles: Vec<_> = products
         .iter()
-        .map(|(code, name)| {
+        .map(|(code, name, base)| {
             let engine = engine.clone();
             let loan = loan.clone();
             let key = format!("eligibility.{code}");
+            let base_key = base.clone();
             let product = ProductRef {
                 code: code.clone(),
                 name: name.clone(),
@@ -146,6 +148,14 @@ pub async fn evaluate_eligibility(
                     .enable_all()
                     .build()
                     .expect("eval runtime");
+                // MPE-343 composition: the shared base decision (when the
+                // product declares `eligibility_base`) evaluates first, then
+                // the product's own thin decision; verdicts merge in the
+                // collection loop below. Both run on this product's eval
+                // thread — products still evaluate in parallel.
+                let base_outcome = base_key.map(|bk| {
+                    rt.block_on(engine.evaluate_serialized(&bk, loan.clone().into(), opts))
+                });
                 let outcome = rt.block_on(engine.evaluate_serialized(&key, loan.into(), opts));
                 let eligible = outcome
                     .as_ref()
@@ -156,7 +166,7 @@ pub async fn evaluate_eligibility(
                     .unwrap_or(false);
                 span.record("ok", outcome.is_ok());
                 span.record("eligible", eligible);
-                (product, outcome)
+                (product, base_outcome, outcome)
             })
         })
         .collect();
@@ -166,7 +176,7 @@ pub async fn evaluate_eligibility(
     let mut eligible = Vec::new();
     let mut ineligible = Vec::new();
     for join in evals {
-        let (product, outcome) = match join {
+        let (product, base_outcome, product_outcome) = match join {
             Ok(pair) => pair,
             Err(e) => {
                 ineligible.push(EligibilityOutcome {
@@ -187,6 +197,12 @@ pub async fn evaluate_eligibility(
                 continue;
             }
         };
+        // MPE-343 composition merge. A missing product decision is tolerated
+        // when a base decision evaluated — thin-or-absent is the restructured
+        // shape. A missing base when the product declares one is a loud
+        // config error (the product can never pass). Reasons concatenate
+        // base-first so provenance order matches evaluation order.
+        let outcome = compose_outcomes(&product, base_outcome, product_outcome);
         match outcome {
             Ok(value) => {
                 let result = value.get("result").cloned();
@@ -246,6 +262,112 @@ pub async fn evaluate_eligibility(
         ineligible,
         elapsed_ms,
     })
+}
+
+type DecisionOutcome = Result<Value, Value>;
+
+/// zen-loader misses surface inside the error value's message — the only
+/// signal available without reaching into the loader. Matched leniently.
+fn is_not_found(err: &Value) -> bool {
+    err.to_string().contains("did not find item")
+}
+
+/// Merges the base + product decision outcomes into the single outcome shape
+/// the collection loop consumes (MPE-343).
+///
+/// - No base configured: the product outcome passes through verbatim
+///   (legacy behavior).
+/// - Product decision missing but base present: the base verdict stands
+///   alone — per-product decisions are thin-or-absent after the restructure.
+/// - Base missing/mis-evaluated: a system error reason — the product can
+///   never pass on a broken configuration.
+/// - Both present: `eligible` ANDs, reasons concatenate base-first, traces
+///   nest under `{base, product}`.
+fn compose_outcomes(
+    product: &ProductRef,
+    base: Option<DecisionOutcome>,
+    product_outcome: DecisionOutcome,
+) -> DecisionOutcome {
+    let product_missing = product_outcome.as_ref().err().is_some_and(is_not_found);
+
+    match base {
+        None => product_outcome,
+        Some(Err(base_err)) => {
+            // A missing base is a configuration error either way; if the
+            // product decision is ALSO missing there's nothing at all —
+            // surface the product key in that case (legacy error shape).
+            if product_missing && is_not_found(&base_err) {
+                product_outcome
+            } else {
+                Err(base_err)
+            }
+        }
+        Some(Ok(base_value)) => match product_outcome {
+            Err(_) if product_missing => Ok(base_value),
+            Err(err) => Err(err),
+            Ok(product_value) => Ok(merge_verdicts(product, &base_value, &product_value)),
+        },
+    }
+}
+
+/// ANDs two successful decision evaluations into one verdict value shaped
+/// like a single decision output (`{result, performance?, trace?}`).
+fn merge_verdicts(product: &ProductRef, base: &Value, product_eval: &Value) -> Value {
+    let empty = Vec::new();
+    let base_reasons = base
+        .get("result")
+        .and_then(|r| r.get("reasons"))
+        .and_then(Value::as_array)
+        .unwrap_or(&empty);
+    let product_reasons = product_eval
+        .get("result")
+        .and_then(|r| r.get("reasons"))
+        .and_then(Value::as_array)
+        .unwrap_or(&empty);
+    let mut reasons = base_reasons.clone();
+    reasons.extend(product_reasons.iter().cloned());
+
+    let base_eligible = base
+        .get("result")
+        .and_then(|r| r.get("eligible"))
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let product_eligible = product_eval
+        .get("result")
+        .and_then(|r| r.get("eligible"))
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+
+    let mut merged = serde_json::json!({
+        "result": {
+            "eligible": base_eligible && product_eligible,
+            "reasons": reasons,
+            "product": product.code,
+        }
+    });
+
+    // Traces nest by layer — absent layers are omitted. Performance strings
+    // concatenate; both are informational-only fields.
+    let base_trace = base.get("trace").cloned();
+    let product_trace = product_eval.get("trace").cloned();
+    match (base_trace, product_trace) {
+        (Some(b), Some(p)) => merged["trace"] = serde_json::json!({"base": b, "product": p}),
+        (Some(b), None) => merged["trace"] = serde_json::json!({"base": b}),
+        (None, Some(p)) => merged["trace"] = serde_json::json!({"product": p}),
+        (None, None) => {}
+    }
+    let perf = [
+        base.get("performance").and_then(Value::as_str),
+        product_eval.get("performance").and_then(Value::as_str),
+    ]
+    .into_iter()
+    .flatten()
+    .collect::<Vec<_>>()
+    .join(" + ");
+    if !perf.is_empty() {
+        merged["performance"] = Value::String(perf);
+    }
+    merged
 }
 
 /// Pipeline-generated decision errors use the structured reason contract
