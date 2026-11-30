@@ -62,6 +62,9 @@ pub struct PropertySection {
     pub r#type: Option<PropertyType>,
     pub occupancy: Option<Occupancy>,
     pub state: Option<String>,
+    /// County name — schema placeholder for future county-level loan-limit
+    /// granularity (no consumer yet).
+    pub county: Option<String>,
     pub appraised_value: Option<f64>,
     pub purchase_price: Option<f64>,
     #[serde(flatten)]
@@ -73,6 +76,9 @@ pub struct PropertySection {
 pub struct BorrowerSection {
     pub credit_score: Option<u32>,
     pub credit_model: Option<CreditModel>,
+    /// Area median income ratio (percent) — drives program overlays
+    /// (HomeReady/HomePossible attachment and eligibility).
+    pub ami_ratio: Option<f64>,
     pub first_time_buyer: Option<bool>,
     pub self_employed: Option<bool>,
     pub reserves_months: Option<f64>,
@@ -85,6 +91,8 @@ pub struct BorrowerSection {
 #[serde(rename_all = "camelCase")]
 pub struct ScenarioSection {
     pub lock_term_days: Option<u32>,
+    /// Explicitly requested program/feature overlay codes (manual attachment).
+    pub programs: Option<Vec<String>>,
     pub as_of: Option<DateTime<Utc>>,
     #[serde(flatten)]
     pub extra: Map<String, Value>,
@@ -153,6 +161,36 @@ pub enum Occupancy {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn overlay_fields_parse_and_round_trip() {
+        let s: LoanScenario = serde_json::from_str(
+            r#"{
+                "property": {"state": "TX", "county": "Travis"},
+                "borrower": {"creditScore": 740, "amiRatio": 75.5},
+                "scenario": {"lockTermDays": 30, "programs": ["homeReady", "highBalance"]}
+            }"#,
+        )
+        .unwrap();
+        assert_eq!(s.property.county.as_deref(), Some("Travis"));
+        assert_eq!(s.borrower.ami_ratio, Some(75.5));
+        assert_eq!(
+            s.scenario.programs,
+            Some(vec!["homeReady".to_string(), "highBalance".to_string()])
+        );
+        let v = serde_json::to_value(&s).unwrap();
+        assert_eq!(v["property"]["county"], "Travis");
+        assert_eq!(v["borrower"]["amiRatio"], 75.5);
+        assert_eq!(v["scenario"]["programs"][0], "homeReady");
+    }
+
+    #[test]
+    fn overlay_fields_default_absent() {
+        let s: LoanScenario = serde_json::from_str("{}").unwrap();
+        assert_eq!(s.borrower.ami_ratio, None);
+        assert_eq!(s.property.county, None);
+        assert_eq!(s.scenario.programs, None);
+    }
 
     #[test]
     fn credit_pair_parses_and_round_trips() {

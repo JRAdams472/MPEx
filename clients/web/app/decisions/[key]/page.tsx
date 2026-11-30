@@ -18,6 +18,8 @@ import { useState } from "react";
 import {
   endpoints,
   mutationError,
+  reasonId,
+  reasonText,
   type EligibilityOutcome,
   type EligibilityReport,
 } from "@/lib/api";
@@ -241,7 +243,19 @@ export default function DecisionDetailPage() {
                 <Box component="ul" sx={{ m: 0, mt: 1, pl: 2 }}>
                   {outcome.reasons.map((r) => (
                     <li key={JSON.stringify(r)}>
-                      <Typography variant="body2">{String(r)}</Typography>
+                      <Typography variant="body2">
+                        {reasonText(r)}
+                        {reasonId(r) && (
+                          <Typography
+                            component="span"
+                            variant="caption"
+                            color="text.secondary"
+                            sx={{ ml: 1, fontFamily: "monospace" }}
+                          >
+                            {reasonId(r)}
+                          </Typography>
+                        )}
+                      </Typography>
                     </li>
                   ))}
                 </Box>

@@ -31,6 +31,8 @@ import {
   Env,
   ENVS,
   PricingReport,
+  reasonId,
+  reasonText,
 } from "../../lib/api";
 import { useMe } from "../../lib/me";
 
@@ -73,6 +75,9 @@ type Fields = {
   state: string;
   creditScore: string;
   creditModel: string;
+  amiRatio: string;
+  county: string;
+  programs: string;
   lockTermDays: string;
 };
 
@@ -90,6 +95,9 @@ function toFields(loan: typeof SAMPLE): Fields {
     state: loan.property.state,
     creditScore: String(loan.borrower.creditScore),
     creditModel: String(loan.borrower.creditModel ?? "FICO"),
+    amiRatio: "",
+    county: "",
+    programs: "",
     lockTermDays: String(loan.scenario.lockTermDays),
   };
 }
@@ -123,6 +131,13 @@ function toLoan(f: Fields, extras: Record<string, unknown>) {
   if (num(f.creditScore) !== undefined)
     borrower.creditScore = num(f.creditScore);
   if (f.creditModel) borrower.creditModel = f.creditModel;
+  if (num(f.amiRatio) !== undefined) borrower.amiRatio = num(f.amiRatio);
+  if (f.county) property.county = f.county;
+  if (f.programs.trim())
+    scenario.programs = f.programs
+      .split(",")
+      .map((p) => p.trim())
+      .filter(Boolean);
   if (num(f.lockTermDays) !== undefined)
     scenario.lockTermDays = num(f.lockTermDays);
   return { ...extras, loan, property, borrower, scenario };
@@ -372,6 +387,24 @@ export default function SandboxPage() {
               value={fields.lockTermDays}
               onChange={set("lockTermDays")}
             />
+            <TextField
+              size="small"
+              label="AMI ratio (%)"
+              value={fields.amiRatio}
+              onChange={set("amiRatio")}
+            />
+            <TextField
+              size="small"
+              label="County"
+              value={fields.county}
+              onChange={set("county")}
+            />
+            <TextField
+              size="small"
+              label="Programs (comma-sep)"
+              value={fields.programs}
+              onChange={set("programs")}
+            />
           </Box>
 
           <TextField
@@ -510,7 +543,14 @@ export default function SandboxPage() {
                       <TableRow key={o.product.code}>
                         <TableCell>{o.product.code}</TableCell>
                         <TableCell sx={{ fontSize: 12 }}>
-                          {o.reasons.map((r) => String(r)).join("; ")}
+                          {o.reasons
+                            .map((r) => {
+                              const id = reasonId(r);
+                              return id
+                                ? `${reasonText(r)} · ${id}`
+                                : reasonText(r);
+                            })
+                            .join("; ")}
                         </TableCell>
                         <TableCell>
                           {trace && o.trace !== undefined && (

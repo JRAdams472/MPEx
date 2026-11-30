@@ -357,10 +357,35 @@ export interface SimulateResult {
   performance?: string;
 }
 
+/** Structured ineligibility reason (MPE-341). `source` is
+ *  `base | product | program:<code>` (`system` for pipeline errors). */
+export interface Reason {
+  id: string;
+  message: string;
+  source: string;
+}
+
+/** Renders a reason readably; tolerates pre-MPE-341 bare-string reasons
+ *  still present in historic publications. */
+export function reasonText(r: Reason | unknown): string {
+  if (typeof r === "object" && r !== null && "message" in r) {
+    return String((r as Reason).message);
+  }
+  return String(r);
+}
+
+/** Reason rule id when structured, else null. */
+export function reasonId(r: Reason | unknown): string | null {
+  if (typeof r === "object" && r !== null && "id" in r) {
+    return String((r as Reason).id);
+  }
+  return null;
+}
+
 export interface EligibilityOutcome {
   product: { code: string; name: string };
   eligible: boolean;
-  reasons: unknown[];
+  reasons: Reason[];
   result?: unknown;
   performance?: string;
   trace?: unknown;

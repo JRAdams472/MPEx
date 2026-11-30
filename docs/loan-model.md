@@ -32,19 +32,22 @@ optional; unknown extension fields are preserved and visible to rules.
     "type": "sfr",                    // sfr | condo | townhouse | multiUnit2_4 | manufactured | pud
     "occupancy": "primary",           // primary | secondHome | investment
     "state": "TX",
+    "county": "Travis",             // schema placeholder for future county-level loan limits
     "appraisedValue": 562500,
     "purchasePrice": 562500
   },
   "borrower": {
     "creditScore": 740,
     "creditModel": "FICO",          // FICO | VantageScore | F10T | other string
+    "amiRatio": 75.0,               // area median income ratio, percent — drives program overlays
     "firstTimeBuyer": false,
     "selfEmployed": false,
     "reservesMonths": 6,
     "escrowWaiver": false
   },
   "scenario": {
-    "lockTermDays": 30
+    "lockTermDays": 30,
+    "programs": ["homeReady"]       // explicit program/feature overlay requests (manual attachment)
   }
 }
 ```
@@ -59,8 +62,29 @@ Every product's eligibility decision is a JDM graph stored under key
 `eligibility.<PRODUCT_CODE>` and must output:
 
 ```jsonc
-{ "eligible": true|false, "reasons": ["why-not-1", "..."] }
+{
+  "eligible": true|false,
+  "reasons": [
+    { "id": "ltv.max", "message": "ltv exceeds 97%", "source": "product" }
+  ]
+}
 ```
+
+**Structured reason contract (MPE-341):** each reason is an object with a
+stable rule `id` (shared across products so program overlays can suppress
+rules by id — e.g. `ltv.max`, `fico.min`, `term.exact`), a human-readable
+`message`, and a `source` of `base | product | program:<code>` (`system` for
+pipeline-generated errors). Decision-table output cells emit them as object
+literals:
+
+```
+{id: 'ltv.max', message: 'ltv exceeds 97%', source: 'product'}
+```
+
+The eval pipeline normalizes pass-through: compliant objects keep their shape;
+bare strings from half-migrated decisions are coerced to
+`{id: "unstructured", message, source: "product"}` so the response contract
+always holds.
 
 The demo pattern: a decision table where each **rule is a fail condition**;
 the `reasons[]` output column uses per-column collect so all matched fail

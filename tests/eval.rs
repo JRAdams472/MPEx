@@ -36,7 +36,12 @@ fn eligibility_jdm(fail_expr: &str, reason: &str) -> serde_json::Value {
 #[tokio::test]
 async fn eligibility_collects_fail_reasons() {
     let loader = MemoryLoader::default();
-    let jdm = eligibility_jdm("> 80", "'ltv exceeds 80%'");
+    // Structured reason contract (MPE-341): output cells emit object literals
+    // `{id, message, source}` — this also proves ZEN cells support objects.
+    let jdm = eligibility_jdm(
+        "> 80",
+        "{id: 'ltv.max', message: 'ltv exceeds 80%', source: 'product'}",
+    );
     loader.add(
         "eligibility.TEST",
         DecisionContent::from(
@@ -59,7 +64,10 @@ async fn eligibility_collects_fail_reasons() {
         .await
         .unwrap();
     assert_eq!(res["result"]["eligible"], json!(false));
-    assert_eq!(res["result"]["reasons"], json!(["ltv exceeds 80%"]));
+    assert_eq!(
+        res["result"]["reasons"],
+        json!([{"id": "ltv.max", "message": "ltv exceeds 80%", "source": "product"}])
+    );
 }
 
 #[tokio::test]
