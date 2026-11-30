@@ -524,6 +524,7 @@ async fn scenario_a_homeready_eligible_where_base_fails() {
             .any(|r| r["id"] == "ltv.max" && r["source"] == format!("program:{READY}")),
         "relaxed rule re-fires with program provenance: {reasons:?}"
     );
+    clean(&pool).await;
 }
 
 #[tokio::test]
@@ -586,6 +587,7 @@ async fn scenario_a_pricing_suppression_and_cap() {
             .any(|a| a["matrix"] == "llpa.p45ready.cap"),
         "overlay matrix never applies unattached: {adjustments:?}"
     );
+    clean(&pool).await;
 }
 
 #[tokio::test]
@@ -665,6 +667,7 @@ async fn scenario_b_highbalance_auto_attach() {
             .any(|p| p["code"] == HIGHBAL),
         "CA high-cost limit means 800k is conforming: {priced}"
     );
+    clean(&pool).await;
 }
 
 #[tokio::test]
@@ -723,4 +726,5 @@ async fn programs_ride_the_artifact_pipeline() {
         outcome["eligible"], false,
         "draft revision without the draft program falls back to base behavior: {outcome}"
     );
+    clean(&pool).await;
 }

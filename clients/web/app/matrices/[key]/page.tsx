@@ -49,7 +49,8 @@ const SAMPLE_CONTEXT = `{
   "loan": { "ltv": 78.0, "amount": 320000, "termMonths": 360, "type": "conventional" },
   "borrower": { "creditScore": 760 },
   "property": { "state": "TX" },
-  "scenario": { "lockTermDays": 30 }
+  "scenario": { "lockTermDays": 30 },
+  "product": { "code": "CONV30", "loanType": "conventional", "amortization": "fixed", "termMonths": 360 }
 }`;
 
 export default function MatrixDetailPage() {

@@ -106,8 +106,9 @@ pub async fn evaluate_eligibility(
     trace: bool,
 ) -> Result<EligibilityReport, AppError> {
     let started = std::time::Instant::now();
-    let products: Vec<(String, String, Option<String>, String)> = sqlx::query_as(
-        "SELECT code, name, eligibility_base, amortization FROM products WHERE active ORDER BY code",
+    let products: Vec<(String, String, Option<String>, String, String, i32)> = sqlx::query_as(
+        "SELECT code, name, eligibility_base, amortization, loan_type, term_months
+         FROM products WHERE active ORDER BY code",
     )
     .fetch_all(pool)
     .await?;
@@ -159,11 +160,13 @@ pub async fn evaluate_eligibility(
     // still evaluate in parallel.
     let handles: Vec<_> = products
         .iter()
-        .map(|(code, name, base, amortization)| {
+        .map(|(code, name, base, amortization, loan_type, term_months)| {
             let engine = engine.clone();
             let key = format!("eligibility.{code}");
             let base_key = base.clone();
             let amortization = amortization.clone();
+            let loan_type = loan_type.clone();
+            let term_months = *term_months;
             let product = ProductRef {
                 code: code.clone(),
                 name: name.clone(),
@@ -183,13 +186,24 @@ pub async fn evaluate_eligibility(
                     eligible = tracing::field::Empty
                 );
                 let _g = span.enter();
-                // Overlay attachment is per-product: loan-level resolution
-                // (manual + autoWhen) filtered by appliesTo. Pure — no I/O.
+                // Product metadata joins the eval context here (MPE-346):
+                // `product.termMonths` is the term-bucket anchor shared base
+                // decisions use. Loan-level attachment stays product-neutral
+                // (manual + autoWhen); appliesTo filtering and overlay deltas
+                // run against the per-product context.
+                let product_ctx = crate::pricing::inject_product(
+                    &loan_ctx,
+                    &product.code,
+                    &loan_type,
+                    &amortization,
+                    term_months,
+                );
                 let attached = crate::pricing::overlays::for_product(
                     &crate::pricing::overlays::resolve_attachments(&loan_ctx, &programs),
-                    &loan_ctx,
+                    &product_ctx,
                     &amortization,
                 );
+                let loan_ctx = product_ctx;
                 let rt = tokio::runtime::Builder::new_current_thread()
                     .enable_all()
                     .build()

@@ -33,7 +33,8 @@ const SAMPLE_LOAN = `{
   "loan": { "ltv": 78.0, "amount": 320000, "termMonths": 360, "purpose": "purchase", "type": "conventional" },
   "borrower": { "creditScore": 760 },
   "property": { "type": "sfr", "occupancy": "primary", "state": "TX" },
-  "scenario": { "lockTermDays": 30 }
+  "scenario": { "lockTermDays": 30 },
+  "product": { "code": "CONV30", "loanType": "conventional", "amortization": "fixed", "termMonths": 360 }
 }`;
 
 export default function DecisionDetailPage() {

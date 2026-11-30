@@ -520,4 +520,9 @@ async fn override_patches_rate_sheet_and_matrix_specs() {
         .execute(&pool)
         .await
         .unwrap();
+    sqlx::query("DELETE FROM matrices WHERE key = $1")
+        .bind(MATRIX_KEY)
+        .execute(&pool)
+        .await
+        .unwrap();
 }

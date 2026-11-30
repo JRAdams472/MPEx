@@ -7,9 +7,10 @@ mortgage product eligibility and pricing. Rules are metadata-driven and executed
 ## What it does
 
 - **Eligibility rules** filter which products a loan scenario qualifies for. Shared base
-  decisions (`eligibility.base.<group>`) carry each product group's fail conditions; per-product
-  decisions stay thin (term / ARM-months). The pipeline composes both layers into one verdict —
-  evaluation still runs in parallel across the catalog.
+  decisions (`eligibility.base.<group>`) carry each product group's fail conditions, including
+  agency-specific term buckets keyed by the product's `termMonths` anchor; per-product
+  decisions stay thin or absent (ARM fixed-period rules, for example). The pipeline composes
+  both layers into one verdict — evaluation still runs in parallel across the catalog.
 - **Pricing rules** execute in a single pass: base price from the product's rate sheet, then
   LLPA (loan-level price adjustment) matrices apply on top — all products priced in parallel
   in one request.
@@ -18,14 +19,17 @@ mortgage product eligibility and pricing. Rules are metadata-driven and executed
   Matrices compile to Zen decision tables at publish time. Single-cell ops edits are also
   exposed as `PATCH /api/matrices/{key}/cells` (and symmetrically
   `PATCH /api/rate-sheets/{key}/cells`) — sparse, draft-only, pricer-gated.
-- **Rate sheets** are per-product grids (note-rate rows × lock-term columns → price) tied to
-  a **publication** stamped with a publish date/time — so historic pricing can be re-run by
-  passing an `asOf` timestamp.
+- **Rate sheets** are per-product base-curve grids (note-rate rows × lock-term columns → price)
+  tied to a **publication** stamped with a publish date/time — so historic pricing can be
+  re-run by passing an `asOf` timestamp. `products.termMonths` is a bucket anchor, not an
+  exact-term constraint: in-bucket terms share the curve and exact-term deltas (20/25yr off
+  the 30yr curve) price through term-adjustment matrices keyed on `loan.termMonths`.
 - **Daily rate index**: admins can load today's index rates from MND's Daily Mortgage Rate
   Index. Six base products take the index rate directly; every other product derives as a
-  base rate + per-product adjustment. Imports preview first, then write single-rate-at-par
-  drafts and stamp a rate-sheets-only publication; a daily scheduler can run the same import
-  (`RATE_INDEX_DAILY_AT`).
+  base rate + per-product adjustment. Term bucketing does not change those labels or import
+  math — bucket anchors share the same index curves and term LLPAs apply downstream. Imports
+  preview first, then write single-rate-at-par drafts and stamp a rate-sheets-only publication;
+  a daily scheduler can run the same import (`RATE_INDEX_DAILY_AT`).
 - **Program/feature overlays** (HomeReady, High Balance…) are spec artifacts that attach
   manually (`scenario.programs[]`) or automatically (`autoWhen` expressions, e.g. amount over
   the conforming limit resolved from the `limits.conforming` matrix). Attached programs waive
