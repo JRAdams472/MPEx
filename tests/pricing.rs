@@ -188,11 +188,12 @@ async fn pricing_lifecycle() {
             .unwrap();
     }
     for table in [
+        "overrides",
         "decisions",
         "expressions",
         "matrices",
         "rate_sheets",
-        "overrides",
+        "programs",
     ] {
         sqlx::query(&format!(
             "DELETE FROM {table} WHERE publication_id IN
@@ -481,11 +482,12 @@ async fn pricing_lifecycle() {
             .unwrap();
     }
     for table in [
+        "overrides",
         "decisions",
         "expressions",
         "matrices",
         "rate_sheets",
-        "overrides",
+        "programs",
     ] {
         sqlx::query(&format!(
             "DELETE FROM {table} WHERE publication_id IN
@@ -520,11 +522,12 @@ async fn patch_cleanup(pool: &PgPool) {
         .await
         .unwrap();
     for table in [
+        "overrides",
         "decisions",
         "expressions",
         "matrices",
         "rate_sheets",
-        "overrides",
+        "programs",
     ] {
         sqlx::query(&format!(
             "DELETE FROM {table} WHERE publication_id IN
@@ -737,11 +740,12 @@ async fn warm_path_pricing_under_15ms() {
         .await
         .unwrap();
     for table in [
+        "overrides",
         "decisions",
         "expressions",
         "matrices",
         "rate_sheets",
-        "overrides",
+        "programs",
     ] {
         sqlx::query(&format!(
             "DELETE FROM {table} WHERE publication_id IN
@@ -898,11 +902,12 @@ async fn warm_path_pricing_under_15ms() {
         .await
         .unwrap();
     for table in [
+        "overrides",
         "decisions",
         "expressions",
         "matrices",
         "rate_sheets",
-        "overrides",
+        "programs",
     ] {
         sqlx::query(&format!(
             "DELETE FROM {table} WHERE publication_id IN

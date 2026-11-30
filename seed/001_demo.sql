@@ -100,8 +100,8 @@ SELECT key, kind, product_code, status, jdm::jsonb FROM (VALUES
           },
           {
             "_id": "r2",
-            "i2": "> 97",
-            "o1": "{id: 'ltv.max', message: 'ltv exceeds 97%', source: 'base'}"
+            "i2": "> 95",
+            "o1": "{id: 'ltv.max', message: 'ltv exceeds 95%', source: 'base'}"
           },
           {
             "_id": "r3",
@@ -1477,3 +1477,612 @@ $$),
 $$)
 ) AS v(key, kind, product_code, status, jdm)
 WHERE NOT EXISTS (SELECT 1 FROM decisions WHERE decisions.key = v.key);
+
+-- ---------------------------------------------------------------------------
+-- MPE-345: program/feature overlays + the matrices they orchestrate.
+-- Programs are pure spec artifacts (no compiled form); matrices carry their
+-- compiled JDM mirroring MatrixSpec::to_jdm exactly so snapshots load them
+-- identically to API-authored rows.
+-- ---------------------------------------------------------------------------
+
+INSERT INTO programs (key, status, spec)
+SELECT key, status, spec::jsonb FROM (VALUES
+('homeReady', 'draft', $${
+  "code": "homeReady",
+  "name": "Fannie Mae HomeReady",
+  "kind": "program",
+  "appliesTo": {
+    "loanTypes": [
+      "conventional"
+    ],
+    "amortization": [
+      "fixed"
+    ]
+  },
+  "attachment": {
+    "mode": "both",
+    "autoWhen": "borrower.amiRatio <= 80 and loan.purpose == 'purchase'"
+  },
+  "eligibility": {
+    "suppressReasons": [
+      "ltv.max"
+    ],
+    "relax": [
+      {
+        "reasonId": "ltv.max",
+        "when": "loan.ltv > 97",
+        "message": "ltv exceeds 97% (HomeReady cap)"
+      }
+    ],
+    "additionalRules": [
+      {
+        "when": "borrower.amiRatio > 80",
+        "reasonId": "ami.max",
+        "message": "HomeReady requires AMI <= 80%"
+      }
+    ]
+  },
+  "pricing": {
+    "suppressGroups": [
+      "ficoLtv"
+    ],
+    "matrices": [
+      "llpa.homeReady.cap"
+    ]
+  }
+}$$),
+('highBalance', 'draft', $${
+  "code": "highBalance",
+  "name": "High Balance (Super Conforming)",
+  "kind": "program",
+  "appliesTo": {
+    "loanTypes": [
+      "conventional"
+    ]
+  },
+  "attachment": {
+    "mode": "auto",
+    "autoWhen": "loan.amount > limits.conforming"
+  },
+  "eligibility": {
+    "additionalRules": [
+      {
+        "when": "loan.amount > limits.conforming * 1.5",
+        "reasonId": "amount.max",
+        "message": "amount exceeds the high-cost ceiling"
+      }
+    ]
+  },
+  "pricing": {
+    "matrices": [
+      "llpa.highBalance.adder"
+    ]
+  }
+}$$)
+) AS v(key, status, spec)
+WHERE NOT EXISTS (SELECT 1 FROM programs WHERE programs.key = v.key);
+
+INSERT INTO matrices (key, kind, product_code, status, spec, jdm)
+SELECT key, kind, product_code, status, spec::jsonb, jdm::jsonb FROM (VALUES
+('limits.conforming', 'shared', NULL, 'draft', $${
+  "rows": [
+    {
+      "id": "base",
+      "expr": "true"
+    },
+    {
+      "id": "ca",
+      "expr": "property.state == 'CA'"
+    },
+    {
+      "id": "hi",
+      "expr": "property.state == 'HI'"
+    }
+  ],
+  "cols": [
+    {
+      "id": "all",
+      "expr": "true"
+    }
+  ],
+  "cells": {
+    "base:all": 766550,
+    "ca:all": 1149825,
+    "hi:all": 1149825
+  },
+  "op": "max"
+}$$, $${
+  "nodes": [
+    {
+      "id": "in",
+      "type": "inputNode",
+      "name": "Request"
+    },
+    {
+      "id": "mtx",
+      "type": "decisionTableNode",
+      "name": "Matrix",
+      "content": {
+        "hitPolicy": "first",
+        "inputs": [
+          {
+            "id": "i1",
+            "name": "cell",
+            "field": ""
+          }
+        ],
+        "outputs": [
+          {
+            "id": "o1",
+            "name": "adjustment",
+            "field": "adjustments[]"
+          }
+        ],
+        "rules": [
+          {
+            "_id": "base:all",
+            "i1": "(true) and (true)",
+            "o1": "766550"
+          },
+          {
+            "_id": "ca:all",
+            "i1": "(property.state == 'CA') and (true)",
+            "o1": "1149825"
+          },
+          {
+            "_id": "hi:all",
+            "i1": "(property.state == 'HI') and (true)",
+            "o1": "1149825"
+          }
+        ]
+      }
+    },
+    {
+      "id": "agg",
+      "type": "expressionNode",
+      "name": "Aggregate",
+      "content": {
+        "expressions": [
+          {
+            "id": "e1",
+            "key": "adjustments",
+            "value": "adjustments ?? []"
+          },
+          {
+            "id": "e2",
+            "key": "value",
+            "value": "max(adjustments ?? [])"
+          },
+          {
+            "id": "e3",
+            "key": "op",
+            "value": "'max'"
+          }
+        ]
+      }
+    },
+    {
+      "id": "out",
+      "type": "outputNode",
+      "name": "Response"
+    }
+  ],
+  "edges": [
+    {
+      "id": "e1",
+      "sourceId": "in",
+      "targetId": "mtx"
+    },
+    {
+      "id": "e2",
+      "sourceId": "mtx",
+      "targetId": "agg"
+    },
+    {
+      "id": "e3",
+      "sourceId": "agg",
+      "targetId": "out"
+    }
+  ]
+}$$),
+('llpa.fico-ltv', 'llpa', NULL, 'draft', $${
+  "rows": [
+    {
+      "id": "hi",
+      "expr": "borrower.creditScore >= 740"
+    },
+    {
+      "id": "mid",
+      "expr": "borrower.creditScore >= 700 and borrower.creditScore < 740"
+    }
+  ],
+  "cols": [
+    {
+      "id": "ltv80",
+      "expr": "loan.ltv <= 80"
+    },
+    {
+      "id": "ltv90",
+      "expr": "loan.ltv <= 90"
+    }
+  ],
+  "cells": {
+    "hi:ltv80": -0.25,
+    "hi:ltv90": 0.0,
+    "mid:ltv80": -0.125,
+    "mid:ltv90": 0.25
+  },
+  "op": "sum",
+  "priority": 50,
+  "exclusionGroup": "ficoLtv"
+}$$, $${
+  "nodes": [
+    {
+      "id": "in",
+      "type": "inputNode",
+      "name": "Request"
+    },
+    {
+      "id": "mtx",
+      "type": "decisionTableNode",
+      "name": "Matrix",
+      "content": {
+        "hitPolicy": "first",
+        "inputs": [
+          {
+            "id": "i1",
+            "name": "cell",
+            "field": ""
+          }
+        ],
+        "outputs": [
+          {
+            "id": "o1",
+            "name": "adjustment",
+            "field": "adjustments[]"
+          }
+        ],
+        "rules": [
+          {
+            "_id": "hi:ltv80",
+            "i1": "(borrower.creditScore >= 740) and (loan.ltv <= 80)",
+            "o1": "-0.25"
+          },
+          {
+            "_id": "hi:ltv90",
+            "i1": "(borrower.creditScore >= 740) and (loan.ltv <= 90)",
+            "o1": "0.0"
+          },
+          {
+            "_id": "mid:ltv80",
+            "i1": "(borrower.creditScore >= 700 and borrower.creditScore < 740) and (loan.ltv <= 80)",
+            "o1": "-0.125"
+          },
+          {
+            "_id": "mid:ltv90",
+            "i1": "(borrower.creditScore >= 700 and borrower.creditScore < 740) and (loan.ltv <= 90)",
+            "o1": "0.25"
+          }
+        ]
+      }
+    },
+    {
+      "id": "agg",
+      "type": "expressionNode",
+      "name": "Aggregate",
+      "content": {
+        "expressions": [
+          {
+            "id": "e1",
+            "key": "adjustments",
+            "value": "adjustments ?? []"
+          },
+          {
+            "id": "e2",
+            "key": "value",
+            "value": "sum(adjustments ?? [])"
+          },
+          {
+            "id": "e3",
+            "key": "op",
+            "value": "'sum'"
+          }
+        ]
+      }
+    },
+    {
+      "id": "out",
+      "type": "outputNode",
+      "name": "Response"
+    }
+  ],
+  "edges": [
+    {
+      "id": "e1",
+      "sourceId": "in",
+      "targetId": "mtx"
+    },
+    {
+      "id": "e2",
+      "sourceId": "mtx",
+      "targetId": "agg"
+    },
+    {
+      "id": "e3",
+      "sourceId": "agg",
+      "targetId": "out"
+    }
+  ]
+}$$),
+('llpa.homeReady.cap', 'llpa', NULL, 'draft', $${
+  "rows": [
+    {
+      "id": "hi",
+      "expr": "borrower.creditScore >= 740"
+    },
+    {
+      "id": "mid",
+      "expr": "borrower.creditScore >= 700 and borrower.creditScore < 740"
+    }
+  ],
+  "cols": [
+    {
+      "id": "ltv80",
+      "expr": "loan.ltv <= 80"
+    },
+    {
+      "id": "ltv95",
+      "expr": "loan.ltv <= 95"
+    },
+    {
+      "id": "ltv97",
+      "expr": "loan.ltv <= 97"
+    }
+  ],
+  "cells": {
+    "hi:ltv80": 0.0,
+    "hi:ltv95": -0.125,
+    "hi:ltv97": -0.25,
+    "mid:ltv80": -0.125,
+    "mid:ltv95": -0.375,
+    "mid:ltv97": -0.5
+  },
+  "op": "sum"
+}$$, $${
+  "nodes": [
+    {
+      "id": "in",
+      "type": "inputNode",
+      "name": "Request"
+    },
+    {
+      "id": "mtx",
+      "type": "decisionTableNode",
+      "name": "Matrix",
+      "content": {
+        "hitPolicy": "first",
+        "inputs": [
+          {
+            "id": "i1",
+            "name": "cell",
+            "field": ""
+          }
+        ],
+        "outputs": [
+          {
+            "id": "o1",
+            "name": "adjustment",
+            "field": "adjustments[]"
+          }
+        ],
+        "rules": [
+          {
+            "_id": "hi:ltv80",
+            "i1": "(borrower.creditScore >= 740) and (loan.ltv <= 80)",
+            "o1": "0.0"
+          },
+          {
+            "_id": "hi:ltv95",
+            "i1": "(borrower.creditScore >= 740) and (loan.ltv <= 95)",
+            "o1": "-0.125"
+          },
+          {
+            "_id": "hi:ltv97",
+            "i1": "(borrower.creditScore >= 740) and (loan.ltv <= 97)",
+            "o1": "-0.25"
+          },
+          {
+            "_id": "mid:ltv80",
+            "i1": "(borrower.creditScore >= 700 and borrower.creditScore < 740) and (loan.ltv <= 80)",
+            "o1": "-0.125"
+          },
+          {
+            "_id": "mid:ltv95",
+            "i1": "(borrower.creditScore >= 700 and borrower.creditScore < 740) and (loan.ltv <= 95)",
+            "o1": "-0.375"
+          },
+          {
+            "_id": "mid:ltv97",
+            "i1": "(borrower.creditScore >= 700 and borrower.creditScore < 740) and (loan.ltv <= 97)",
+            "o1": "-0.5"
+          }
+        ]
+      }
+    },
+    {
+      "id": "agg",
+      "type": "expressionNode",
+      "name": "Aggregate",
+      "content": {
+        "expressions": [
+          {
+            "id": "e1",
+            "key": "adjustments",
+            "value": "adjustments ?? []"
+          },
+          {
+            "id": "e2",
+            "key": "value",
+            "value": "sum(adjustments ?? [])"
+          },
+          {
+            "id": "e3",
+            "key": "op",
+            "value": "'sum'"
+          }
+        ]
+      }
+    },
+    {
+      "id": "out",
+      "type": "outputNode",
+      "name": "Response"
+    }
+  ],
+  "edges": [
+    {
+      "id": "e1",
+      "sourceId": "in",
+      "targetId": "mtx"
+    },
+    {
+      "id": "e2",
+      "sourceId": "mtx",
+      "targetId": "agg"
+    },
+    {
+      "id": "e3",
+      "sourceId": "agg",
+      "targetId": "out"
+    }
+  ]
+}$$),
+('llpa.highBalance.adder', 'llpa', NULL, 'draft', $${
+  "rows": [
+    {
+      "id": "hi",
+      "expr": "borrower.creditScore >= 740"
+    },
+    {
+      "id": "mid",
+      "expr": "borrower.creditScore >= 700 and borrower.creditScore < 740"
+    }
+  ],
+  "cols": [
+    {
+      "id": "ltv80",
+      "expr": "loan.ltv <= 80"
+    },
+    {
+      "id": "ltv95",
+      "expr": "loan.ltv <= 95"
+    }
+  ],
+  "cells": {
+    "hi:ltv80": -0.25,
+    "hi:ltv95": -0.5,
+    "mid:ltv80": -0.75,
+    "mid:ltv95": -1.0
+  },
+  "op": "sum"
+}$$, $${
+  "nodes": [
+    {
+      "id": "in",
+      "type": "inputNode",
+      "name": "Request"
+    },
+    {
+      "id": "mtx",
+      "type": "decisionTableNode",
+      "name": "Matrix",
+      "content": {
+        "hitPolicy": "first",
+        "inputs": [
+          {
+            "id": "i1",
+            "name": "cell",
+            "field": ""
+          }
+        ],
+        "outputs": [
+          {
+            "id": "o1",
+            "name": "adjustment",
+            "field": "adjustments[]"
+          }
+        ],
+        "rules": [
+          {
+            "_id": "hi:ltv80",
+            "i1": "(borrower.creditScore >= 740) and (loan.ltv <= 80)",
+            "o1": "-0.25"
+          },
+          {
+            "_id": "hi:ltv95",
+            "i1": "(borrower.creditScore >= 740) and (loan.ltv <= 95)",
+            "o1": "-0.5"
+          },
+          {
+            "_id": "mid:ltv80",
+            "i1": "(borrower.creditScore >= 700 and borrower.creditScore < 740) and (loan.ltv <= 80)",
+            "o1": "-0.75"
+          },
+          {
+            "_id": "mid:ltv95",
+            "i1": "(borrower.creditScore >= 700 and borrower.creditScore < 740) and (loan.ltv <= 95)",
+            "o1": "-1.0"
+          }
+        ]
+      }
+    },
+    {
+      "id": "agg",
+      "type": "expressionNode",
+      "name": "Aggregate",
+      "content": {
+        "expressions": [
+          {
+            "id": "e1",
+            "key": "adjustments",
+            "value": "adjustments ?? []"
+          },
+          {
+            "id": "e2",
+            "key": "value",
+            "value": "sum(adjustments ?? [])"
+          },
+          {
+            "id": "e3",
+            "key": "op",
+            "value": "'sum'"
+          }
+        ]
+      }
+    },
+    {
+      "id": "out",
+      "type": "outputNode",
+      "name": "Response"
+    }
+  ],
+  "edges": [
+    {
+      "id": "e1",
+      "sourceId": "in",
+      "targetId": "mtx"
+    },
+    {
+      "id": "e2",
+      "sourceId": "mtx",
+      "targetId": "agg"
+    },
+    {
+      "id": "e3",
+      "sourceId": "agg",
+      "targetId": "out"
+    }
+  ]
+}$$)
+) AS v(key, kind, product_code, status, spec, jdm)
+WHERE NOT EXISTS (SELECT 1 FROM matrices WHERE matrices.key = v.key);

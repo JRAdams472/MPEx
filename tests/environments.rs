@@ -182,7 +182,14 @@ async fn promote_stamps_changed_artifacts_into_next_lane() {
         .execute(&pool)
         .await
         .unwrap();
-    for table in ["decisions", "expressions", "matrices", "rate_sheets"] {
+    for table in [
+        "overrides",
+        "decisions",
+        "expressions",
+        "matrices",
+        "rate_sheets",
+        "programs",
+    ] {
         sqlx::query(&format!(
             "DELETE FROM {table} WHERE publication_id IN
              (SELECT id FROM publications WHERE label LIKE 'env-test-%')"
@@ -380,7 +387,14 @@ async fn promote_stamps_changed_artifacts_into_next_lane() {
             .await
             .unwrap();
     }
-    for table in ["decisions", "expressions", "matrices", "rate_sheets"] {
+    for table in [
+        "overrides",
+        "decisions",
+        "expressions",
+        "matrices",
+        "rate_sheets",
+        "programs",
+    ] {
         sqlx::query(&format!(
             "DELETE FROM {table} WHERE publication_id IN
              (SELECT id FROM publications WHERE label LIKE 'env-test-%')"

@@ -24,6 +24,7 @@ pub struct Publication {
     pub matrices: Vec<String>,
     pub rate_sheets: Vec<String>,
     pub overrides: Vec<String>,
+    pub programs: Vec<String>,
 }
 
 /// Drafts become immutable published rows in a single transaction: insert the
@@ -172,11 +173,36 @@ pub async fn publish(
     .fetch_all(&mut *tx)
     .await?;
 
+    // Programs: spec is the whole content — change detection compares it
+    // alone (same shape as rate sheets).
+    let programs: Vec<String> = sqlx::query_scalar(
+        "WITH latest AS (
+           SELECT DISTINCT ON (key) key, spec
+           FROM programs WHERE status = 'published' AND env = 'dev'
+           ORDER BY key, published_at DESC
+         ), ins AS (
+           INSERT INTO programs
+             (key, status, published_at, publication_id, spec, env)
+           SELECT d.key, 'published', $1, $2, d.spec, d.env
+           FROM programs d
+           LEFT JOIN latest p ON p.key = d.key
+           WHERE d.status = 'draft' AND d.env = 'dev'
+             AND (p.key IS NULL OR p.spec IS DISTINCT FROM d.spec)
+           RETURNING key
+         )
+         SELECT key FROM ins ORDER BY key",
+    )
+    .bind(published_at)
+    .bind(id)
+    .fetch_all(&mut *tx)
+    .await?;
+
     if decisions.is_empty()
         && expressions.is_empty()
         && matrices.is_empty()
         && rate_sheets.is_empty()
         && overrides.is_empty()
+        && programs.is_empty()
     {
         // Rolling back drops the publication row too — no empty snapshots.
         return Err(AppError::Conflict("no draft changes to publish".into()));
@@ -198,6 +224,7 @@ pub async fn publish(
                 "matrixCount": matrices.len(),
                 "rateSheetCount": rate_sheets.len(),
                 "overrideCount": overrides.len(),
+                "programCount": programs.len(),
             }),
         },
     )
@@ -230,6 +257,7 @@ pub async fn publish(
         matrices,
         rate_sheets,
         overrides,
+        programs,
     })
 }
 
@@ -330,6 +358,7 @@ pub async fn publish_rate_sheets(
         matrices: vec![],
         rate_sheets,
         overrides: vec![],
+        programs: vec![],
     }))
 }
 
@@ -503,11 +532,35 @@ pub async fn promote(
     .fetch_all(&mut *tx)
     .await?;
 
+    let programs: Vec<String> = sqlx::query_scalar(
+        "WITH src AS (
+           SELECT DISTINCT ON (key) key, spec FROM programs
+           WHERE status = 'published' AND env = $3 ORDER BY key, published_at DESC
+         ), dst AS (
+           SELECT DISTINCT ON (key) key, spec FROM programs
+           WHERE status = 'published' AND env = $4 ORDER BY key, published_at DESC
+         ), ins AS (
+           INSERT INTO programs
+             (key, status, published_at, publication_id, spec, env)
+           SELECT s.key, 'published', $1, $2, s.spec, $4
+           FROM src s LEFT JOIN dst d ON d.key = s.key
+           WHERE d.key IS NULL OR d.spec IS DISTINCT FROM s.spec
+           RETURNING key
+         ) SELECT key FROM ins ORDER BY key",
+    )
+    .bind(published_at)
+    .bind(id)
+    .bind(from.as_str())
+    .bind(to.as_str())
+    .fetch_all(&mut *tx)
+    .await?;
+
     if decisions.is_empty()
         && expressions.is_empty()
         && matrices.is_empty()
         && rate_sheets.is_empty()
         && overrides.is_empty()
+        && programs.is_empty()
     {
         return Err(AppError::Conflict(format!(
             "nothing to promote: {0} and {1} already agree on every artifact",
@@ -532,6 +585,7 @@ pub async fn promote(
                 "matrixCount": matrices.len(),
                 "rateSheetCount": rate_sheets.len(),
                 "overrideCount": overrides.len(),
+                "programCount": programs.len(),
             }),
         },
     )
@@ -543,6 +597,7 @@ pub async fn promote(
         decisions = decisions.len(), expressions = expressions.len(),
         matrices = matrices.len(), rate_sheets = rate_sheets.len(),
         overrides = overrides.len(),
+        programs = programs.len(),
         "promoted"
     );
     Ok(Publication {
@@ -556,5 +611,6 @@ pub async fn promote(
         matrices,
         rate_sheets,
         overrides,
+        programs,
     })
 }

@@ -522,7 +522,11 @@ export default function SandboxPage() {
                 {elig.eligible.map((o) => (
                   <Chip
                     key={o.product.code}
-                    label={o.product.code}
+                    label={
+                      o.programs && o.programs.length > 0
+                        ? `${o.product.code} +${o.programs.map((p) => p.code).join("+")}`
+                        : o.product.code
+                    }
                     color="success"
                     variant={selected.includes(o.product.code) ? "filled" : "outlined"}
                     onClick={() => toggleProduct(o.product.code)}
@@ -541,7 +545,19 @@ export default function SandboxPage() {
                   <TableBody>
                     {elig.ineligible.map((o) => (
                       <TableRow key={o.product.code}>
-                        <TableCell>{o.product.code}</TableCell>
+                        <TableCell>
+                          {o.product.code}
+                          {o.programs?.map((p) => (
+                            <Chip
+                              key={p.code}
+                              label={`${p.code} · ${p.source}`}
+                              size="small"
+                              color="info"
+                              variant="outlined"
+                              sx={{ ml: 0.5, fontSize: "0.65rem" }}
+                            />
+                          ))}
+                        </TableCell>
                         <TableCell sx={{ fontSize: 12 }}>
                           {o.reasons
                             .map((r) => {
@@ -664,6 +680,15 @@ export default function SandboxPage() {
                                     variant="outlined"
                                     sx={{ ml: 1, fontSize: "0.65rem" }}
                                   />
+                                  {a.suppressedBy && (
+                                    <Typography
+                                      variant="caption"
+                                      color="text.secondary"
+                                      sx={{ display: "block" }}
+                                    >
+                                      waived by {a.suppressedBy}
+                                    </Typography>
+                                  )}
                                   {a.error && (
                                     <Typography
                                       variant="caption"

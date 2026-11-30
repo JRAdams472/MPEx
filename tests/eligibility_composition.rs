@@ -191,12 +191,15 @@ async fn golden_verdicts_survive_composition() {
     let v = verdicts(&report);
     assert!(verdict(&v, "FHA30").1, "FHA30 eligible");
     // FICO 600 passes FHA's 580 floor but fails conventional's 620 — the
-    // monolith collected both rows identically.
+    // monolith collected both rows identically. MPE-345: the conventional
+    // base cap tightened 97 -> 95 (standard conventional fixed caps at 95%
+    // in the real world; 97% is program territory — HomeReady relaxes it),
+    // so a 96% LTV now also fails ltv.max against conventional products.
     assert_eq!(
         verdict(&v, "CONV30").2,
-        vec!["loanType.mismatch", "fico.min"]
+        vec!["loanType.mismatch", "ltv.max", "fico.min"]
     );
-    assert_eq!(verdict(&v, "CONV30").3, vec!["base", "base"]);
+    assert_eq!(verdict(&v, "CONV30").3, vec!["base", "base", "base"]);
 
     // Scenario E — FHA non-primary occupancy fails the occupancy rule.
     let report = eval_eligibility(

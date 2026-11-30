@@ -117,11 +117,12 @@ async fn publish_lifecycle() {
         .await
         .unwrap();
     for table in [
+        "overrides",
         "decisions",
         "expressions",
         "matrices",
         "rate_sheets",
-        "overrides",
+        "programs",
     ] {
         sqlx::query(&format!(
             "DELETE FROM {table} WHERE publication_id IN
@@ -366,11 +367,12 @@ async fn publish_lifecycle() {
         .await
         .unwrap();
     for table in [
+        "overrides",
         "decisions",
         "expressions",
         "matrices",
         "rate_sheets",
-        "overrides",
+        "programs",
     ] {
         sqlx::query(&format!(
             "DELETE FROM {table} WHERE publication_id IN

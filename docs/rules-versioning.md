@@ -1,14 +1,14 @@
 # Rules versioning & publications
 
 MPEx stores rule artifacts (decisions, expressions, matrices, rate sheets,
-overrides) as **append-only rows keyed `(key, status, published_at)`**.
+overrides, programs) as **append-only rows keyed `(key, status, published_at)`**.
 Nothing published is ever updated — history accumulates and `asOf` resolves a
 point-in-time view over it.
 
 ## Lifecycle
 
 ```
- PUT /api/{decisions,expressions,matrices,rate-sheets,overrides}/{key}
+ PUT /api/{decisions,expressions,matrices,rate-sheets,overrides,programs}/{key}
                                            →  mutable draft (one per key, dev lane)
  POST /api/publications                   →  atomic publish of every *changed* draft
  POST /api/admin/promotions               →  copy changed artifacts one lane forward
@@ -76,6 +76,10 @@ scoped to one lane.
 | `GET /api/rate-sheets/{key}` | `{draft, published, history[]}` (`key` = product code) |
 | `PUT /api/rate-sheets/{key}` | Upsert draft (`{spec}`; spec validated) |
 | `DELETE /api/rate-sheets/{key}` | Delete draft only |
+| `GET /api/programs[?asOf=&env=]` | Draft list, or published snapshot at `asOf` |
+| `GET /api/programs/{key}` | Draft row, falling back to latest published |
+| `PUT /api/programs/{key}` | Upsert draft (`{spec}`; spec validated — code matches key, ZEN expressions compile) |
+| `DELETE /api/programs/{key}` | Delete draft only |
 | `GET /api/overrides[?asOf=&env=]` | Draft list, or published snapshot at `asOf` |
 | `GET /api/overrides/{key}` | `{draft, published, history[]}` |
 | `PUT /api/overrides/{key}` | Upsert draft (`{targetKind, targetKey, valuePath, value, description?}`; target + pointer + patched validity checked) |
@@ -86,6 +90,63 @@ scoped to one lane.
 | `GET /api/publications/{id}` | Publication detail + stamped keys + `env` |
 | `POST /api/publications` | `{label}` → atomic dev publish → `201` or `409` |
 | `POST /api/admin/promotions` | `{from, to, label}` → adjacent-lane promote → `201`/`400`/`409` |
+
+## Programs (MPE-345)
+
+`programs` are program/feature overlay specs — structured configuration, not
+JDM graphs. Composition happens in the eval pipeline, so suppression,
+relaxation, and provenance are uniform platform semantics rather than
+per-product graph logic.
+
+```jsonc
+// spec
+{
+  "code": "homeReady",              // must match the artifact key
+  "name": "Fannie Mae HomeReady",
+  "kind": "program",                // program | feature
+  "appliesTo": {                    // optional attachment filter
+    "loanTypes": ["conventional"],  //   matched against loan.type
+    "amortization": ["fixed"]       //   matched against the product (it IS the curve)
+  },
+  "attachment": {
+    "mode": "both",                 // manual | auto | both
+    "autoWhen": "borrower.amiRatio <= 80 and loan.purpose == 'purchase'"
+                                    // ZEN over loan + limits.conforming; required unless manual
+  },
+  "eligibility": {
+    "suppressReasons": ["ltv.max"], // base/product reason ids waived while attached
+    "relax": [                      // relaxed re-checks: fire only when the relaxed
+      {"reasonId": "ltv.max", "when": "loan.ltv > 97",   // threshold still fails;
+       "message": "ltv exceeds 97% (HomeReady cap)"}     // provenance, not silent skips
+    ],
+    "additionalRules": [            // overlay-specific fail conditions
+      {"when": "borrower.amiRatio > 80", "reasonId": "ami.max",
+       "message": "HomeReady requires AMI ≤ 80%"}
+    ]
+  },
+  "pricing": {
+    "suppressGroups": ["ficoLtv"],  // exclusion groups waived: matrices mark
+                                    // `suppressed` + `suppressedBy: program:<code>`
+    "matrices": ["llpa.homeReady.cap"]  // overlay-scoped matrices, active only attached
+  }
+}
+```
+
+- **Attachment** resolves per request: manual (`scenario.programs[]`) when the
+  mode allows, auto (`autoWhen`) otherwise — then `appliesTo` filters per
+  product. Pure function of snapshot + loan; every outcome carries
+  `programs[{code, source}]` provenance.
+- **`limits.conforming`**: the pipeline evaluates the `limits.conforming`
+  matrix once per request and injects it into the eval context, so overlay
+  expressions (and any decision) can key on it — the High Balance auto-attach
+  is `loan.amount > limits.conforming` with no platform constants.
+- **Eligibility deltas** apply after base+product composition: all
+  suppressions first (they never touch program-emitted reasons), then relax
+  re-checks and additional rules per program in key order. The verdict
+  re-derives from the surviving reasons — the same contract the decisions
+  themselves use.
+- Programs are override targets (`target_kind: 'program'` patches the spec)
+  and ride publish/promote/asOf exactly like every other kind.
 
 ## Matrices
 

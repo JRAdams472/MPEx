@@ -26,6 +26,12 @@ mortgage product eligibility and pricing. Rules are metadata-driven and executed
   base rate + per-product adjustment. Imports preview first, then write single-rate-at-par
   drafts and stamp a rate-sheets-only publication; a daily scheduler can run the same import
   (`RATE_INDEX_DAILY_AT`).
+- **Program/feature overlays** (HomeReady, High Balance…) are spec artifacts that attach
+  manually (`scenario.programs[]`) or automatically (`autoWhen` expressions, e.g. amount over
+  the conforming limit resolved from the `limits.conforming` matrix). Attached programs waive
+  eligibility reasons with relaxation re-checks, add program-specific rules, suppress LLPA
+  exclusion groups, and activate overlay-scoped matrices — all with waterfall/verdict
+  provenance (`suppressedBy: program:<code>`, per-reason `source`).
 - **Value overrides** patch one scalar leaf inside any artifact — a decision graph node, a
   matrix or rate-sheet cell, an expression body — via JSON Pointer, without republishing the
   whole artifact. They resolve through the same draft→publish→promote pipeline and `asOf`
