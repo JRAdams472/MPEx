@@ -131,7 +131,14 @@ async fn cleanup(pool: &PgPool) {
             .await
             .unwrap();
     }
-    for table in ["overrides", "decisions", "expressions", "matrices", "rate_sheets", "programs"] {
+    for table in [
+        "overrides",
+        "decisions",
+        "expressions",
+        "matrices",
+        "rate_sheets",
+        "programs",
+    ] {
         sqlx::query(&format!(
             "DELETE FROM {table} WHERE publication_id IN
              (SELECT id FROM publications WHERE label LIKE 'p8e-test-%')"

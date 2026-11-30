@@ -246,7 +246,14 @@ async fn matrix_publish_lifecycle() {
         .execute(&pool)
         .await
         .unwrap();
-    for table in ["overrides", "decisions", "expressions", "matrices", "rate_sheets", "programs"] {
+    for table in [
+        "overrides",
+        "decisions",
+        "expressions",
+        "matrices",
+        "rate_sheets",
+        "programs",
+    ] {
         sqlx::query(&format!(
             "DELETE FROM {table} WHERE publication_id IN
              (SELECT id FROM publications WHERE label LIKE 'p3-test-%')"
@@ -395,7 +402,14 @@ async fn matrix_publish_lifecycle() {
         .execute(&pool)
         .await
         .unwrap();
-    for table in ["overrides", "decisions", "expressions", "matrices", "rate_sheets", "programs"] {
+    for table in [
+        "overrides",
+        "decisions",
+        "expressions",
+        "matrices",
+        "rate_sheets",
+        "programs",
+    ] {
         sqlx::query(&format!(
             "DELETE FROM {table} WHERE publication_id IN
              (SELECT id FROM publications WHERE label LIKE 'p3-test-%')"
@@ -422,7 +436,14 @@ async fn patch_cleanup(pool: &PgPool) {
         .execute(pool)
         .await
         .unwrap();
-    for table in ["overrides", "decisions", "expressions", "matrices", "rate_sheets", "programs"] {
+    for table in [
+        "overrides",
+        "decisions",
+        "expressions",
+        "matrices",
+        "rate_sheets",
+        "programs",
+    ] {
         sqlx::query(&format!(
             "DELETE FROM {table} WHERE publication_id IN
              (SELECT id FROM publications WHERE label LIKE 'p3-patch-%')"
