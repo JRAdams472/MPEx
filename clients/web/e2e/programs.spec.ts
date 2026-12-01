@@ -3,7 +3,7 @@ import { test, expect } from "@playwright/test";
 test("programs list → editor loads the seeded overlay spec", async ({ page }) => {
   await page.goto("/programs");
   await expect(page.getByRole("heading", { name: "Programs" })).toBeVisible();
-  await page.getByRole("link", { name: "homeReady" }).click();
+  await page.getByRole("link", { name: "homeReady", exact: true }).click();
 
   await expect(page.getByRole("heading", { name: "homeReady" })).toBeVisible();
   await expect(page.getByLabel("Program name")).toHaveValue("Fannie Mae HomeReady", {
