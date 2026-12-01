@@ -32,7 +32,8 @@
           ]
         },
         "underwriting": {
-          "path": "du"
+          "path": "du",
+          "ausRecommendation": "approveEligible"
         }
       },
       "expect": {
@@ -80,7 +81,8 @@
           ]
         },
         "underwriting": {
-          "path": "du"
+          "path": "du",
+          "ausRecommendation": "approveEligible"
         }
       },
       "expect": {
@@ -131,7 +133,8 @@
           ]
         },
         "underwriting": {
-          "path": "du"
+          "path": "lpa",
+          "ausRecommendation": "accept"
         }
       },
       "expect": {
@@ -179,7 +182,8 @@
           ]
         },
         "underwriting": {
-          "path": "du"
+          "path": "du",
+          "ausRecommendation": "approveEligible"
         }
       },
       "expect": {
@@ -229,7 +233,8 @@
           "lockTermDays": 30
         },
         "underwriting": {
-          "path": "du"
+          "path": "du",
+          "ausRecommendation": "approveEligible"
         }
       },
       "expect": {
@@ -277,7 +282,8 @@
           ]
         },
         "underwriting": {
-          "path": "du"
+          "path": "du",
+          "ausRecommendation": "approveEligible"
         }
       },
       "expect": {
@@ -334,7 +340,8 @@
           ]
         },
         "underwriting": {
-          "path": "du"
+          "path": "du",
+          "ausRecommendation": "approveEligible"
         }
       },
       "expect": {
@@ -393,7 +400,8 @@
           "lockTermDays": 30
         },
         "underwriting": {
-          "path": "du"
+          "path": "du",
+          "ausRecommendation": "approveEligible"
         }
       },
       "expect": {
@@ -447,7 +455,8 @@
           ]
         },
         "underwriting": {
-          "path": "du"
+          "path": "du",
+          "ausRecommendation": "approveEligible"
         }
       },
       "expect": {
