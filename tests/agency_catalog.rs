@@ -185,6 +185,7 @@ async fn fha_streamline_suppresses_standard_fico_rule() {
     let app = app_with_seed(&pool).await;
     let mut l = loan("fha", "streamlineRefi");
     l["borrower"]["creditScore"] = json!(500);
+    l["existingLoan"] = json!({"agency": "fha", "monthsSeasoned": 12});
     let report = post(
         &app,
         "/api/evaluate/eligibility",
