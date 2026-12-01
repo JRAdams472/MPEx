@@ -1,0 +1,442 @@
+{
+  "version": 1,
+  "scenarios": [
+    {
+      "id": "tenant.strict_credit.boundary_pass",
+      "description": "Tenant Alpha strict-credit overlay attaches but passes exactly at its 700 floor.",
+      "endpoint": "eligibility",
+      "input": {
+        "loan": {
+          "type": "conventional",
+          "purpose": "purchase",
+          "amount": 300000,
+          "termMonths": 360,
+          "amortization": "fixed",
+          "ltv": 90,
+          "totalDti": 36,
+          "units": 1
+        },
+        "borrower": {
+          "creditScore": 700,
+          "amiRatio": 75
+        },
+        "property": {
+          "type": "sfr",
+          "occupancy": "primary",
+          "state": "TX"
+        },
+        "scenario": {
+          "lockTermDays": 30,
+          "programs": [
+            "tenantAlphaStrictCredit"
+          ]
+        }
+      },
+      "expect": {
+        "outcomes": {
+          "FNMA30": {
+            "bucket": "eligible",
+            "reasonIdsExclude": [
+              "tenant.fico.min"
+            ],
+            "programCodesInclude": [
+              "tenantAlphaStrictCredit"
+            ]
+          }
+        }
+      }
+    },
+    {
+      "id": "tenant.strict_credit.one_point_below_floor",
+      "description": "A 699 score passes the seeded 620 baseline but fails the tenant overlay with program provenance.",
+      "endpoint": "eligibility",
+      "input": {
+        "loan": {
+          "type": "conventional",
+          "purpose": "purchase",
+          "amount": 300000,
+          "termMonths": 360,
+          "amortization": "fixed",
+          "ltv": 90,
+          "totalDti": 36,
+          "units": 1
+        },
+        "borrower": {
+          "creditScore": 699,
+          "amiRatio": 75
+        },
+        "property": {
+          "type": "sfr",
+          "occupancy": "primary",
+          "state": "TX"
+        },
+        "scenario": {
+          "lockTermDays": 30,
+          "programs": [
+            "tenantAlphaStrictCredit"
+          ]
+        }
+      },
+      "expect": {
+        "outcomes": {
+          "FNMA30": {
+            "bucket": "ineligible",
+            "reasonIdsInclude": [
+              "tenant.fico.min"
+            ],
+            "reasonSources": {
+              "tenant.fico.min": "program:tenantAlphaStrictCredit"
+            },
+            "programCodesInclude": [
+              "tenantAlphaStrictCredit"
+            ]
+          }
+        }
+      }
+    },
+    {
+      "id": "tenant.strict_credit.wrong_agency_not_applied",
+      "description": "Manual tenant overlay resolution is still filtered by appliesTo: the FNMA-scoped overlay does not attach to FHLMC30.",
+      "endpoint": "eligibility",
+      "input": {
+        "loan": {
+          "type": "conventional",
+          "purpose": "purchase",
+          "amount": 300000,
+          "termMonths": 360,
+          "amortization": "fixed",
+          "ltv": 90,
+          "totalDti": 36,
+          "units": 1
+        },
+        "borrower": {
+          "creditScore": 699,
+          "amiRatio": 75
+        },
+        "property": {
+          "type": "sfr",
+          "occupancy": "primary",
+          "state": "TX"
+        },
+        "scenario": {
+          "lockTermDays": 30,
+          "programs": [
+            "tenantAlphaStrictCredit"
+          ]
+        }
+      },
+      "expect": {
+        "outcomes": {
+          "FHLMC30": {
+            "bucket": "eligible",
+            "reasonIdsExclude": [
+              "tenant.fico.min"
+            ],
+            "programCodesExclude": [
+              "tenantAlphaStrictCredit"
+            ]
+          }
+        }
+      }
+    },
+    {
+      "id": "tenant.state_property_exclusions",
+      "description": "One tenant overlay emits both the state and property-type exclusion reasons with tenant provenance.",
+      "endpoint": "eligibility",
+      "input": {
+        "loan": {
+          "type": "conventional",
+          "purpose": "purchase",
+          "amount": 300000,
+          "termMonths": 360,
+          "amortization": "fixed",
+          "ltv": 90,
+          "totalDti": 36,
+          "units": 1
+        },
+        "borrower": {
+          "creditScore": 720,
+          "amiRatio": 75
+        },
+        "property": {
+          "type": "condo",
+          "occupancy": "primary",
+          "state": "FL"
+        },
+        "scenario": {
+          "lockTermDays": 30,
+          "programs": [
+            "tenantAlphaStatePropertyExclusion"
+          ]
+        }
+      },
+      "expect": {
+        "outcomes": {
+          "FNMA30": {
+            "bucket": "ineligible",
+            "reasonIdsInclude": [
+              "tenant.state.excluded",
+              "tenant.property.type.excluded"
+            ],
+            "reasonSources": {
+              "tenant.state.excluded": "program:tenantAlphaStatePropertyExclusion",
+              "tenant.property.type.excluded": "program:tenantAlphaStatePropertyExclusion"
+            },
+            "programCodesInclude": [
+              "tenantAlphaStatePropertyExclusion"
+            ]
+          }
+        }
+      }
+    },
+    {
+      "id": "tenant.homeready.baseline_without_tenant_overlay",
+      "description": "Contrast case: without the tenant tightening overlay, the seeded HomeReady attachment accepts the representative 96 percent LTV scenario.",
+      "endpoint": "eligibility",
+      "input": {
+        "loan": {
+          "type": "conventional",
+          "purpose": "purchase",
+          "amount": 300000,
+          "termMonths": 360,
+          "amortization": "fixed",
+          "ltv": 96,
+          "totalDti": 36,
+          "units": 1
+        },
+        "borrower": {
+          "creditScore": 720,
+          "amiRatio": 75
+        },
+        "property": {
+          "type": "sfr",
+          "occupancy": "primary",
+          "state": "TX"
+        },
+        "scenario": {
+          "lockTermDays": 30
+        }
+      },
+      "expect": {
+        "outcomes": {
+          "FNMA30": {
+            "bucket": "eligible",
+            "programCodesInclude": [
+              "homeReady"
+            ],
+            "programCodesExclude": [
+              "tenantAlphaHomeReadyTightening"
+            ]
+          }
+        }
+      }
+    },
+    {
+      "id": "tenant.homeready.tightened_to_95",
+      "description": "The tenant overlay layers over HomeReady and re-tightens the representative 96 percent LTV scenario to the tenant's 95 percent cap.",
+      "endpoint": "eligibility",
+      "input": {
+        "loan": {
+          "type": "conventional",
+          "purpose": "purchase",
+          "amount": 300000,
+          "termMonths": 360,
+          "amortization": "fixed",
+          "ltv": 96,
+          "totalDti": 36,
+          "units": 1
+        },
+        "borrower": {
+          "creditScore": 720,
+          "amiRatio": 75
+        },
+        "property": {
+          "type": "sfr",
+          "occupancy": "primary",
+          "state": "TX"
+        },
+        "scenario": {
+          "lockTermDays": 30,
+          "programs": [
+            "tenantAlphaHomeReadyTightening"
+          ]
+        }
+      },
+      "expect": {
+        "outcomes": {
+          "FNMA30": {
+            "bucket": "ineligible",
+            "reasonIdsInclude": [
+              "tenant.homeready.ltv.max"
+            ],
+            "reasonSources": {
+              "tenant.homeready.ltv.max": "program:tenantAlphaHomeReadyTightening"
+            },
+            "programCodesInclude": [
+              "homeReady",
+              "tenantAlphaHomeReadyTightening"
+            ]
+          }
+        }
+      }
+    },
+    {
+      "id": "tenant.pricing_overlay.applied",
+      "description": "The overlay-scoped tenant matrix activates only while the manual pricing overlay is attached.",
+      "endpoint": "pricing",
+      "products": [
+        "FNMA30"
+      ],
+      "rate": 6.5,
+      "lockTermDays": 30,
+      "input": {
+        "loan": {
+          "type": "conventional",
+          "purpose": "purchase",
+          "amount": 300000,
+          "termMonths": 360,
+          "amortization": "fixed",
+          "ltv": 96,
+          "totalDti": 36,
+          "units": 1
+        },
+        "borrower": {
+          "creditScore": 620,
+          "amiRatio": 90
+        },
+        "property": {
+          "type": "sfr",
+          "occupancy": "primary",
+          "state": "TX"
+        },
+        "scenario": {
+          "lockTermDays": 30,
+          "programs": [
+            "tenantAlphaPricingOverlay"
+          ]
+        }
+      },
+      "expect": {
+        "pricing": {
+          "FNMA30": {
+            "bucket": "priced",
+            "lineCount": 1,
+            "line": {
+              "rate": 6.5,
+              "lockTermDays": 30
+            },
+            "adjustmentsInclude": [
+              {
+                "matrix": "llpa.tenantAlpha.priceOverlay",
+                "status": "applied",
+                "value": 0.375
+              }
+            ],
+            "programCodesInclude": [
+              "tenantAlphaPricingOverlay"
+            ]
+          }
+        }
+      }
+    },
+    {
+      "id": "tenant.pricing_overlay.inactive_when_unattached",
+      "description": "The tenant matrix is overlay-scoped and does not leak into ordinary pricing when the program is not requested.",
+      "endpoint": "pricing",
+      "products": [
+        "FNMA30"
+      ],
+      "rate": 6.5,
+      "lockTermDays": 30,
+      "input": {
+        "loan": {
+          "type": "conventional",
+          "purpose": "purchase",
+          "amount": 300000,
+          "termMonths": 360,
+          "amortization": "fixed",
+          "ltv": 96,
+          "totalDti": 36,
+          "units": 1
+        },
+        "borrower": {
+          "creditScore": 620,
+          "amiRatio": 90
+        },
+        "property": {
+          "type": "sfr",
+          "occupancy": "primary",
+          "state": "TX"
+        },
+        "scenario": {
+          "lockTermDays": 30
+        }
+      },
+      "expect": {
+        "pricing": {
+          "FNMA30": {
+            "bucket": "priced",
+            "lineCount": 1,
+            "adjustmentKeysAbsent": [
+              "llpa.tenantAlpha.priceOverlay"
+            ],
+            "programCodesExclude": [
+              "tenantAlphaPricingOverlay"
+            ]
+          }
+        }
+      }
+    },
+    {
+      "id": "tenant.pricing_overlay.wrong_agency_not_applied",
+      "description": "The FNMA-scoped pricing overlay does not attach or activate its matrix on FHLMC30.",
+      "endpoint": "pricing",
+      "products": [
+        "FHLMC30"
+      ],
+      "rate": 6.5,
+      "lockTermDays": 30,
+      "input": {
+        "loan": {
+          "type": "conventional",
+          "purpose": "purchase",
+          "amount": 300000,
+          "termMonths": 360,
+          "amortization": "fixed",
+          "ltv": 96,
+          "totalDti": 36,
+          "units": 1
+        },
+        "borrower": {
+          "creditScore": 620,
+          "amiRatio": 90
+        },
+        "property": {
+          "type": "sfr",
+          "occupancy": "primary",
+          "state": "TX"
+        },
+        "scenario": {
+          "lockTermDays": 30,
+          "programs": [
+            "tenantAlphaPricingOverlay"
+          ]
+        }
+      },
+      "expect": {
+        "pricing": {
+          "FHLMC30": {
+            "bucket": "priced",
+            "lineCount": 1,
+            "adjustmentKeysAbsent": [
+              "llpa.tenantAlpha.priceOverlay"
+            ],
+            "programCodesExclude": [
+              "tenantAlphaPricingOverlay"
+            ]
+          }
+        }
+      }
+    }
+  ]
+}
