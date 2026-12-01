@@ -30,6 +30,8 @@ test("products list renders the seeded catalog", async ({ page }) => {
   await expect(
     page.getByRole("columnheader", { name: "Bucket anchor (mo)" }),
   ).toBeVisible();
+  await expect(page.getByRole("columnheader", { name: "Agency" })).toBeVisible();
+  await expect(page.getByText("FHA30").first()).toBeVisible();
 });
 
 test("decisions list → detail loads the JDM editor", async ({ page }) => {

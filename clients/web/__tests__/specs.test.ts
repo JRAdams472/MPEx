@@ -152,7 +152,7 @@ describe("program spec round-trip (MPE-348)", () => {
       code: "homeReady",
       name: "Fannie Mae HomeReady",
       kind: "program" as const,
-      appliesTo: { loanTypes: ["conventional"], amortization: ["fixed"] },
+      appliesTo: { loanTypes: ["conventional"], amortization: ["fixed"], agencies: ["fnma"] },
       attachment: {
         mode: "both" as const,
         autoWhen: "borrower.amiRatio <= 80 and loan.purpose == 'purchase'",

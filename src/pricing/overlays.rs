@@ -87,6 +87,7 @@ pub fn for_product(
     attached: &[AttachedProgram],
     loan_ctx: &Value,
     product_amortization: &str,
+    product_agency: &str,
 ) -> Vec<AttachedProgram> {
     let loan_type = loan_ctx
         .get("loan")
@@ -94,7 +95,7 @@ pub fn for_product(
         .and_then(Value::as_str);
     attached
         .iter()
-        .filter(|p| applies_to(&p.spec, loan_type, product_amortization))
+        .filter(|p| applies_to(&p.spec, loan_type, product_amortization, product_agency))
         .cloned()
         .collect()
 }

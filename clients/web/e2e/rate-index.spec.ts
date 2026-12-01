@@ -38,7 +38,11 @@ test("products list and detail show rate source", async ({ page }) => {
   await expect(
     page.getByRole("columnheader", { name: "Rate source" }),
   ).toBeVisible();
-  await expect(page.getByText("index — 30 Yr. Fixed")).toBeVisible();
+  await expect(
+    page
+      .getByRole("row", { name: /CONV30/ })
+      .getByText("index — 30 Yr. Fixed"),
+  ).toBeVisible();
 
   await page.getByRole("link", { name: "CONV30" }).click();
   await expect(

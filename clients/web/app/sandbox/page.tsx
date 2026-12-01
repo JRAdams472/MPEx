@@ -50,7 +50,7 @@ const SAMPLE = {
 };
 
 const LOAN_TYPES = ["conventional", "fha", "va", "usda", "jumbo"];
-const PURPOSES = ["purchase", "rateTermRefi", "cashOutRefi"];
+const PURPOSES = ["purchase", "rateTermRefi", "streamlineRefi", "cashOutRefi"];
 const CREDIT_MODELS = ["FICO", "VantageScore", "F10T"];
 const PROPERTY_TYPES = [
   "sfr",

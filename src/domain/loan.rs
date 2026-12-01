@@ -118,6 +118,7 @@ pub enum CreditModel {
 pub enum LoanPurpose {
     Purchase,
     RateTermRefi,
+    StreamlineRefi,
     CashOutRefi,
 }
 

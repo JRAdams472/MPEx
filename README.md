@@ -38,6 +38,11 @@ mortgage product eligibility and pricing. Rules are metadata-driven and executed
   provenance (`suppressedBy: program:<code>`, per-reason `source`). The `/programs` admin
   surface authors every section as structured form controls, and the sandbox renders a
   loan-level attachment preview explaining manual requests and matched `autoWhen` rules.
+  Products carry an agency dimension (`fnma`, `fhlmc`, `gnma-fha`, `gnma-va`,
+  `gnma-usda`, `non-agency`) so same-loan overlays filter to their agency curves;
+  the seed catalog includes representative FNMA/FHLMC fixed+ARM curves, government
+  FHA/VA/USDA curves, and 20+ agency program overlays (structural examples, not
+  investor-confidential grids).
 - **Value overrides** patch one scalar leaf inside any artifact — a decision graph node, a
   matrix or rate-sheet cell, a program spec value, an expression body — via JSON Pointer, without republishing the
   whole artifact. They resolve through the same draft→publish→promote pipeline and `asOf`

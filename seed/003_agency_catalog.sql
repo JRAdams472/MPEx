@@ -1,0 +1,123 @@
+-- MPE-364: representative full agency catalog on the compositional machinery.
+-- Values demonstrate published program structure; they are not confidential
+-- investor pricing grids. Idempotent draft upserts keep reseeding safe.
+
+INSERT INTO products (code,name,loan_type,amortization,term_months,description,mnd_label,base_product_code,rate_adjustment,eligibility_base,agency) VALUES
+('FNMA30','Fannie Mae 30-Year Fixed','conventional','fixed',360,'FNMA conforming fixed, 21-30yr bucket','30 Yr. Fixed',NULL,0,'eligibility.base.conventionalFixed','fnma'),
+('FNMA20','Fannie Mae 20-Year Fixed','conventional','fixed',360,'FNMA 20-year fixed riding the 30yr bucket curve',NULL,'FNMA30',-0.125,'eligibility.base.conventionalFixed','fnma'),
+('FNMA15','Fannie Mae 15-Year Fixed','conventional','fixed',180,'FNMA conforming fixed, 10-15yr bucket','15 Yr. Fixed',NULL,0,'eligibility.base.conventionalFixed','fnma'),
+('FNMA10','Fannie Mae 10-Year Fixed','conventional','fixed',180,'FNMA 10-year fixed riding the 15yr bucket curve',NULL,'FNMA15',-0.125,'eligibility.base.conventionalFixed','fnma'),
+('FNMA5ARM','Fannie Mae 5/6mo SOFR ARM','conventional','arm',360,'FNMA 5/6mo SOFR ARM',NULL,'FNMA7ARM',-0.375,'eligibility.base.conventionalArm','fnma'),
+('FNMA7ARM','Fannie Mae 7/6mo SOFR ARM','conventional','arm',360,'FNMA 7/6mo SOFR ARM','7/6 SOFR ARM',NULL,0,'eligibility.base.conventionalArm','fnma'),
+('FNMA10ARM','Fannie Mae 10/6mo SOFR ARM','conventional','arm',360,'FNMA 10/6mo SOFR ARM',NULL,'FNMA7ARM',0.0,'eligibility.base.conventionalArm','fnma'),
+('FHLMC30','Freddie Mac 30-Year Fixed','conventional','fixed',360,'FHLMC conforming fixed, 21-30yr bucket','30 Yr. Fixed',NULL,0,'eligibility.base.conventionalFixed','fhlmc'),
+('FHLMC20','Freddie Mac 20-Year Fixed','conventional','fixed',360,'FHLMC 20-year fixed riding the 30yr bucket curve',NULL,'FHLMC30',-0.125,'eligibility.base.conventionalFixed','fhlmc'),
+('FHLMC15','Freddie Mac 15-Year Fixed','conventional','fixed',180,'FHLMC conforming fixed, 10-15yr bucket','15 Yr. Fixed',NULL,0,'eligibility.base.conventionalFixed','fhlmc'),
+('FHLMC10','Freddie Mac 10-Year Fixed','conventional','fixed',180,'FHLMC 10-year fixed riding the 15yr bucket curve',NULL,'FHLMC15',-0.125,'eligibility.base.conventionalFixed','fhlmc'),
+('FHLMC5ARM','Freddie Mac 5/6mo SOFR ARM','conventional','arm',360,'FHLMC 5/6mo SOFR ARM',NULL,'FHLMC7ARM',-0.375,'eligibility.base.conventionalArm','fhlmc'),
+('FHLMC7ARM','Freddie Mac 7/6mo SOFR ARM','conventional','arm',360,'FHLMC 7/6mo SOFR ARM','7/6 SOFR ARM',NULL,0,'eligibility.base.conventionalArm','fhlmc'),
+('FHLMC10ARM','Freddie Mac 10/6mo SOFR ARM','conventional','arm',360,'FHLMC 10/6mo SOFR ARM',NULL,'FHLMC7ARM',0.0,'eligibility.base.conventionalArm','fhlmc'),
+('FHA5ARM','FHA 5/1 ARM','fha','arm',360,'FHA 5/1 adjustable-rate representative GNMA ARM curve',NULL,'FHA30',-0.375,'eligibility.base.fha','gnma-fha'),
+('VA15','VA 15-Year Fixed','va','fixed',180,'VA-guaranteed fixed-rate, 15y — derived off VA30',NULL,'VA30',-0.25,'eligibility.base.va','gnma-va'),
+('VA5ARM','VA 5/1 ARM','va','arm',360,'VA 5/1 adjustable-rate representative GNMA ARM curve',NULL,'VA30',-0.375,'eligibility.base.va','gnma-va'),
+('USDA30','USDA 30-Year Fixed','usda','fixed',360,'USDA Section 502 Guaranteed fixed-rate, 30y','30 Yr. FHA',NULL,0,'eligibility.base.usda','gnma-usda')
+ON CONFLICT (code) DO UPDATE SET agency=EXCLUDED.agency, eligibility_base=EXCLUDED.eligibility_base, description=EXCLUDED.description;
+
+-- Seed-order normalization: migration 0017 runs before 001_demo.sql on fresh
+-- databases, so the original demo rows arrive with the column default. The
+-- legacy CONV/JUMBO rows remain non-agency regression fixtures; government
+-- rows are part of the real agency catalog.
+UPDATE products SET agency='non-agency' WHERE code IN ('CONV30','CONV15','CONV75ARM','JUMBO30');
+UPDATE products SET agency='gnma-fha' WHERE code IN ('FHA30','FHA15');
+UPDATE products SET agency='gnma-va' WHERE code='VA30';
+
+-- USDA base eligibility: 100% LTV ceiling, 580 floor, wide government 30yr
+-- bucket (16-30yr) and 10-15yr bucket. Product decisions stay thin-or-absent.
+INSERT INTO decisions (key,kind,product_code,status,jdm) VALUES
+('eligibility.base.usda','eligibility',NULL,'draft',$jdm${
+"nodes":[
+{"id":"in","type":"inputNode","name":"Request"},
+{"id":"termBucket","type":"expressionNode","name":"Term bucket","content":{"passThrough":true,"expressions":[{"id":"tb1","key":"termInBucket","value":"((product.termMonths == 360) and (loan.termMonths > 180) and (loan.termMonths <= 360)) or ((product.termMonths == 180) and (loan.termMonths > 120) and (loan.termMonths <= 180))"}]}},
+{"id":"tbl","type":"decisionTableNode","name":"Eligibility rules","content":{"hitPolicy":"first","inputs":[{"id":"i1","name":"Loan type","field":"loan.type"},{"id":"i2","name":"LTV","field":"loan.ltv"},{"id":"i3","name":"FICO","field":"borrower.creditScore"},{"id":"i5","name":"Units","field":"loan.units"},{"id":"i6","name":"Amortization","field":"loan.amortization"},{"id":"i7","name":"Term in bucket","field":"termInBucket"}],"outputs":[{"id":"o1","name":"reason","field":"reasons[]"}],"rules":[
+{"_id":"r1","i1":"!= 'usda'","o1":"{id: 'loanType.mismatch', message: 'loan type must be usda', source: 'base'}"},
+{"_id":"r2","i2":"> 100","o1":"{id: 'ltv.max', message: 'ltv exceeds 100%', source: 'base'}"},
+{"_id":"r3","i3":"< 580","o1":"{id: 'fico.min', message: 'creditScore below 580', source: 'base'}"},
+{"_id":"r5","i5":"> 1","o1":"{id: 'units.max', message: 'USDA requires a 1-unit property', source: 'base'}"},
+{"_id":"r6","i6":"'arm'","o1":"{id: 'amortization.mismatch', message: 'fixed rate only', source: 'base'}"},
+{"_id":"termBucket","i7":"false","o1":"{id: 'term.bucket', message: 'term outside the product term bucket', source: 'base'}"}]}},
+{"id":"fin","type":"expressionNode","name":"Verdict","content":{"expressions":[{"id":"e1","key":"eligible","value":"len(reasons ?? []) == 0"},{"id":"e2","key":"reasons","value":"reasons ?? []"}]}},
+{"id":"out","type":"outputNode","name":"Response"}],
+"edges":[{"id":"e1","sourceId":"in","targetId":"termBucket"},{"id":"e1b","sourceId":"termBucket","targetId":"tbl"},{"id":"e2","sourceId":"tbl","targetId":"fin"},{"id":"e3","sourceId":"fin","targetId":"out"}]
+}$jdm$)
+ON CONFLICT (key) WHERE status = 'draft' DO UPDATE SET jdm=EXCLUDED.jdm;
+
+-- ARM product thin decisions: fixed-period identity is product-specific.
+CREATE OR REPLACE FUNCTION pg_temp.seed_arm_decision(p_code text, p_months int) RETURNS void AS $fn$
+BEGIN
+  INSERT INTO decisions (key,kind,product_code,status,jdm) VALUES (
+    'eligibility.' || p_code,'eligibility',p_code,'draft',
+    jsonb_build_object('nodes',jsonb_build_array(
+      jsonb_build_object('id','in','type','inputNode','name','Request'),
+      jsonb_build_object('id','tbl','type','decisionTableNode','name','Eligibility rules','content',jsonb_build_object('hitPolicy','first','inputs',jsonb_build_array(jsonb_build_object('id','i8','name','ARM months','field','loan.arm.initialFixedMonths')),'outputs',jsonb_build_array(jsonb_build_object('id','o1','name','reason','field','reasons[]')),'rules',jsonb_build_array(jsonb_build_object('_id','r1','i8','!= ' || p_months,'o1','{id: ''arm.fixedMonths'', message: ''' || p_months || 'mo fixed period required'', source: ''product''}')))),
+      jsonb_build_object('id','fin','type','expressionNode','name','Verdict','content',jsonb_build_object('expressions',jsonb_build_array(jsonb_build_object('id','e1','key','eligible','value','len(reasons ?? []) == 0'),jsonb_build_object('id','e2','key','reasons','value','reasons ?? []')))),
+      jsonb_build_object('id','out','type','outputNode','name','Response')),
+    'edges',jsonb_build_array(jsonb_build_object('id','e1','sourceId','in','targetId','tbl'),jsonb_build_object('id','e2','sourceId','tbl','targetId','fin'),jsonb_build_object('id','e3','sourceId','fin','targetId','out')))
+  ) ON CONFLICT (key) WHERE status='draft' DO UPDATE SET jdm=EXCLUDED.jdm;
+END
+$fn$ LANGUAGE plpgsql;
+SELECT pg_temp.seed_arm_decision(code, CAST(regexp_replace(code,'^[^0-9]*([0-9]+)ARM$','\1') AS int) * 12)
+FROM products WHERE code IN ('FNMA5ARM','FNMA7ARM','FNMA10ARM','FHLMC5ARM','FHLMC7ARM','FHLMC10ARM','FHA5ARM','VA5ARM');
+
+INSERT INTO programs (key,status,spec) VALUES
+('homeReady','draft',$p${"code":"homeReady","name":"Fannie Mae HomeReady","kind":"program","appliesTo":{"loanTypes":["conventional"],"amortization":["fixed"],"agencies":["fnma"]},"attachment":{"mode":"both","autoWhen":"borrower.amiRatio <= 80 and loan.purpose == 'purchase'"},"eligibility":{"suppressReasons":["ltv.max"],"relax":[{"reasonId":"ltv.max","when":"loan.ltv > 97","message":"ltv exceeds 97% (HomeReady cap)"}],"additionalRules":[{"when":"borrower.amiRatio > 80","reasonId":"ami.max","message":"HomeReady requires AMI <= 80%"}]},"pricing":{"suppressGroups":["ficoLtv"],"matrices":["llpa.homeReady.cap"]}}$p$),
+('refiNow','draft',$p${"code":"refiNow","name":"Fannie Mae RefiNow","kind":"program","appliesTo":{"loanTypes":["conventional"],"amortization":["fixed"],"agencies":["fnma"]},"attachment":{"mode":"both","autoWhen":"borrower.amiRatio <= 100 and loan.purpose == 'rateTermRefi'"},"eligibility":{"additionalRules":[{"when":"borrower.amiRatio > 100","reasonId":"ami.max","message":"RefiNow requires AMI <= 100%"}]},"pricing":{"suppressGroups":["ficoLtv"]}}$p$),
+('homeStyleRenovation','draft',$p${"code":"homeStyleRenovation","name":"Fannie Mae HomeStyle Renovation","kind":"program","appliesTo":{"loanTypes":["conventional"],"agencies":["fnma"]},"attachment":{"mode":"manual"},"metadata":{"processOnly":["renovation escrow, draw, and completion documentation are operational requirements outside eligibility/pricing"]}}$p$),
+('homeStyleEnergy','draft',$p${"code":"homeStyleEnergy","name":"Fannie Mae HomeStyle Energy","kind":"program","appliesTo":{"loanTypes":["conventional"],"agencies":["fnma"]},"attachment":{"mode":"manual"}}$p$),
+('mhAdvantage','draft',$p${"code":"mhAdvantage","name":"Fannie Mae MH Advantage","kind":"program","appliesTo":{"loanTypes":["conventional"],"amortization":["fixed"],"agencies":["fnma"]},"attachment":{"mode":"both","autoWhen":"property.type == 'manufactured'"}}$p$),
+('fnmaHighBalance','draft',$p${"code":"fnmaHighBalance","name":"Fannie Mae High Balance","kind":"program","appliesTo":{"loanTypes":["conventional"],"agencies":["fnma"]},"attachment":{"mode":"auto","autoWhen":"loan.amount > limits.conforming"},"eligibility":{"additionalRules":[{"when":"loan.amount > limits.conforming * 1.5","reasonId":"amount.max","message":"amount exceeds FNMA high-cost ceiling"}]},"pricing":{"matrices":["llpa.highBalance.adder"]}}$p$),
+('homePossible','draft',$p${"code":"homePossible","name":"Freddie Mac HomePossible","kind":"program","appliesTo":{"loanTypes":["conventional"],"amortization":["fixed"],"agencies":["fhlmc"]},"attachment":{"mode":"both","autoWhen":"borrower.amiRatio <= 80 and loan.purpose == 'purchase'"},"eligibility":{"suppressReasons":["ltv.max"],"relax":[{"reasonId":"ltv.max","when":"loan.ltv > 97","message":"ltv exceeds 97% (HomePossible cap)"}],"additionalRules":[{"when":"borrower.amiRatio > 80","reasonId":"ami.max","message":"HomePossible requires AMI <= 80%"}]},"pricing":{"suppressGroups":["ficoLtv"],"matrices":["llpa.homePossible.cap"]}}$p$),
+('homeOne','draft',$p${"code":"homeOne","name":"Freddie Mac HomeOne","kind":"program","appliesTo":{"loanTypes":["conventional"],"amortization":["fixed"],"agencies":["fhlmc"]},"attachment":{"mode":"both","autoWhen":"loan.purpose == 'purchase'"},"eligibility":{"suppressReasons":["ltv.max"],"relax":[{"reasonId":"ltv.max","when":"loan.ltv > 97","message":"ltv exceeds 97% (HomeOne cap)"}]}}$p$),
+('refiPossible','draft',$p${"code":"refiPossible","name":"Freddie Mac RefiPossible","kind":"program","appliesTo":{"loanTypes":["conventional"],"amortization":["fixed"],"agencies":["fhlmc"]},"attachment":{"mode":"both","autoWhen":"borrower.amiRatio <= 100 and loan.purpose == 'rateTermRefi'"},"eligibility":{"additionalRules":[{"when":"borrower.amiRatio > 100","reasonId":"ami.max","message":"RefiPossible requires AMI <= 100%"}]},"pricing":{"suppressGroups":["ficoLtv"]}}$p$),
+('choiceRenovation','draft',$p${"code":"choiceRenovation","name":"Freddie Mac CHOICERenovation","kind":"program","appliesTo":{"loanTypes":["conventional"],"agencies":["fhlmc"]},"attachment":{"mode":"manual"}}$p$),
+('choiceHome','draft',$p${"code":"choiceHome","name":"Freddie Mac CHOICEHome","kind":"program","appliesTo":{"loanTypes":["conventional"],"amortization":["fixed"],"agencies":["fhlmc"]},"attachment":{"mode":"both","autoWhen":"property.type == 'manufactured'"}}$p$),
+('greenChoice','draft',$p${"code":"greenChoice","name":"Freddie Mac GreenCHOICE","kind":"program","appliesTo":{"loanTypes":["conventional"],"agencies":["fhlmc"]},"attachment":{"mode":"manual"}}$p$),
+('superConforming','draft',$p${"code":"superConforming","name":"Freddie Mac Super Conforming","kind":"program","appliesTo":{"loanTypes":["conventional"],"agencies":["fhlmc"]},"attachment":{"mode":"auto","autoWhen":"loan.amount > limits.conforming"},"eligibility":{"additionalRules":[{"when":"loan.amount > limits.conforming * 1.5","reasonId":"amount.max","message":"amount exceeds FHLMC high-cost ceiling"}]},"pricing":{"matrices":["llpa.highBalance.adder"]}}$p$),
+('fha203b','draft',$p${"code":"fha203b","name":"FHA 203(b) Standard","kind":"program","appliesTo":{"loanTypes":["fha"],"amortization":["fixed"],"agencies":["gnma-fha"]},"attachment":{"mode":"both","autoWhen":"loan.purpose == 'purchase'"}}$p$),
+('fhaStreamline','draft',$p${"code":"fhaStreamline","name":"FHA Streamline Refinance","kind":"program","appliesTo":{"loanTypes":["fha"],"agencies":["gnma-fha"]},"attachment":{"mode":"both","autoWhen":"loan.purpose == 'rateTermRefi' or loan.purpose == 'streamlineRefi'"},"metadata":{"processOnly":["representative appraisal and income documentation waivers"]},"eligibility":{"suppressReasons":["fico.min"],"additionalRules":[{"when":"loan.purpose != 'rateTermRefi' and loan.purpose != 'streamlineRefi'","reasonId":"purpose.streamline","message":"FHA streamline requires a streamline/rate-term refinance"}]}}$p$),
+('fha203k','draft',$p${"code":"fha203k","name":"FHA 203(k) Renovation","kind":"program","appliesTo":{"loanTypes":["fha"],"amortization":["fixed"],"agencies":["gnma-fha"]},"attachment":{"mode":"manual"},"metadata":{"processOnly":["limited/standard consultant and draw workflow are operational requirements outside eligibility/pricing"]}}$p$),
+('fha203h','draft',$p${"code":"fha203h","name":"FHA 203(h) Disaster Victim","kind":"program","appliesTo":{"loanTypes":["fha"],"amortization":["fixed"],"agencies":["gnma-fha"]},"attachment":{"mode":"manual"}}$p$),
+('fha247248','draft',$p${"code":"fha247248","name":"FHA Sections 247/248","kind":"program","appliesTo":{"loanTypes":["fha"],"amortization":["fixed"],"agencies":["gnma-fha"]},"attachment":{"mode":"manual"}}$p$),
+('vaStandard','draft',$p${"code":"vaStandard","name":"VA Standard Purchase/Cash-Out","kind":"program","appliesTo":{"loanTypes":["va"],"agencies":["gnma-va"]},"attachment":{"mode":"manual"}}$p$),
+('vaIrrrl','draft',$p${"code":"vaIrrrl","name":"VA IRRRL","kind":"program","appliesTo":{"loanTypes":["va"],"agencies":["gnma-va"]},"attachment":{"mode":"both","autoWhen":"loan.purpose == 'rateTermRefi' or loan.purpose == 'streamlineRefi'"},"metadata":{"processOnly":["representative appraisal and income documentation waivers","flat 0.50% funding-fee tier shape"]},"eligibility":{"suppressReasons":["fico.min"]},"pricing":{"matrices":["llpa.vaIrrrl.fundingFee"]}}$p$),
+('vaEem','draft',$p${"code":"vaEem","name":"VA Energy Efficient Mortgage","kind":"program","appliesTo":{"loanTypes":["va"],"agencies":["gnma-va"]},"attachment":{"mode":"manual"}}$p$),
+('usda502','draft',$p${"code":"usda502","name":"USDA Section 502 Guaranteed","kind":"program","appliesTo":{"loanTypes":["usda"],"amortization":["fixed"],"agencies":["gnma-usda"]},"attachment":{"mode":"both","autoWhen":"borrower.amiRatio <= 115 and loan.purpose == 'purchase'"},"eligibility":{"additionalRules":[{"when":"borrower.amiRatio > 115","reasonId":"ami.max","message":"USDA requires AMI <= 115%"}]},"pricing":{"matrices":["llpa.usda.guaranteeFee"]}}$p$),
+('usdaStreamline','draft',$p${"code":"usdaStreamline","name":"USDA Streamlined-Assist Refinance","kind":"program","appliesTo":{"loanTypes":["usda"],"amortization":["fixed"],"agencies":["gnma-usda"]},"attachment":{"mode":"both","autoWhen":"loan.purpose == 'rateTermRefi' or loan.purpose == 'streamlineRefi'"},"eligibility":{"suppressReasons":["fico.min"]}}$p$)
+ON CONFLICT (key) WHERE status='draft' DO UPDATE SET spec=EXCLUDED.spec;
+
+-- Simple representative overlay matrices. The helper writes spec + compiled
+-- JDM in the exact matrix-runtime shape.
+CREATE OR REPLACE FUNCTION pg_temp.seed_simple_matrix(p_key text,p_expr text,p_value numeric,p_priority int) RETURNS void AS $fn$
+DECLARE spec jsonb; jdm jsonb;
+BEGIN
+  spec := jsonb_build_object('rows',jsonb_build_array(jsonb_build_object('id','match','expr',p_expr)),'cols',jsonb_build_array(jsonb_build_object('id','all','expr','true')),'cells',jsonb_build_object('match:all',p_value),'op','sum','priority',p_priority);
+  jdm := jsonb_build_object('nodes',jsonb_build_array(
+    jsonb_build_object('id','in','type','inputNode','name','Request'),
+    jsonb_build_object('id','mtx','type','decisionTableNode','name','Matrix','content',jsonb_build_object('hitPolicy','first','inputs',jsonb_build_array(jsonb_build_object('id','i1','name','cell','field','')),'outputs',jsonb_build_array(jsonb_build_object('id','o1','name','adjustment','field','adjustments[]')),'rules',jsonb_build_array(jsonb_build_object('_id','match:all','i1','(' || p_expr || ') and (true)','o1',p_value::text)))),
+    jsonb_build_object('id','agg','type','expressionNode','name','Aggregate','content',jsonb_build_object('expressions',jsonb_build_array(jsonb_build_object('id','e1','key','adjustments','value','adjustments ?? []'),jsonb_build_object('id','e2','key','value','value','sum(adjustments ?? [])'),jsonb_build_object('id','e3','key','op','value','''sum''')))),
+    jsonb_build_object('id','out','type','outputNode','name','Response')),
+    'edges',jsonb_build_array(jsonb_build_object('id','e1','sourceId','in','targetId','mtx'),jsonb_build_object('id','e2','sourceId','mtx','targetId','agg'),jsonb_build_object('id','e3','sourceId','agg','targetId','out')));
+  INSERT INTO matrices (key,kind,product_code,status,spec,jdm) VALUES (p_key,'llpa',NULL,'draft',spec,jdm)
+  ON CONFLICT (key) WHERE status='draft' DO UPDATE SET spec=EXCLUDED.spec,jdm=EXCLUDED.jdm;
+END
+$fn$ LANGUAGE plpgsql;
+SELECT pg_temp.seed_simple_matrix('llpa.homeReady.cap','borrower.amiRatio <= 80',-0.25,60);
+SELECT pg_temp.seed_simple_matrix('llpa.homePossible.cap','borrower.amiRatio <= 80',-0.125,60);
+SELECT pg_temp.seed_simple_matrix('llpa.vaIrrrl.fundingFee','loan.purpose == ''streamlineRefi''',0.5,70);
+SELECT pg_temp.seed_simple_matrix('llpa.usda.guaranteeFee','true',1.0,70);
+
+-- Representative one-rate sheets make the catalog priceable on a fresh seed;
+-- the MND importer replaces them with live index-derived sheets when run.
+INSERT INTO rate_sheets (key,status,spec)
+SELECT code,'draft','{"rates":[6.5],"lockTerms":[30],"prices":{"6.5:30":100.0}}'::jsonb
+FROM products WHERE agency <> 'non-agency'
+ON CONFLICT (key) WHERE status='draft' DO UPDATE SET spec=EXCLUDED.spec;

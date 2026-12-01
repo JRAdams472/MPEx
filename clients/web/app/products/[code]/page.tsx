@@ -44,6 +44,7 @@ export default function ProductDetailPage() {
           <Box sx={{ display: "flex", gap: 3, flexWrap: "wrap" }}>
             <Field label="Code" value={product.code} />
             <Field label="Loan type" value={product.loanType} />
+            <Field label="Agency" value={product.agency ?? "—"} />
             <Field label="Amortization" value={product.amortization} />
             <Field label="Term bucket anchor" value={`${product.termMonths} mo`} />
             <Field

@@ -67,7 +67,8 @@ the pipeline additionally injects the product being evaluated:
     "code": "CONV30",
     "loanType": "conventional",
     "amortization": "fixed",
-    "termMonths": 360       // bucket anchor, not an exact-term constraint
+    "termMonths": 360,      // bucket anchor, not an exact-term constraint
+    "agency": "fnma"        // products.agency: fnma | fhlmc | gnma-fha | gnma-va | gnma-usda | non-agency
   }
 }
 ```
@@ -80,6 +81,13 @@ of living in global constants. In the demo catalog:
 - conventional/jumbo fixed 180 anchor: 121–180 months (10–15yr)
 - FHA/VA 360 anchor: 181–360 months (16–30yr)
 - FHA/VA 180 anchor: 121–180 months (10–15yr)
+
+The seeded agency catalog (MPE-364) splits conventional execution into FNMA
+and FHLMC products and adds government curves for FHA/VA/USDA. `agency` is
+product metadata and eval context; program overlays use it in `appliesTo` so
+HomeReady and HomePossible can attach to the same conventional loan but only
+to their respective agency curves. The legacy CONV/JUMBO seed rows remain
+`non-agency` regression fixtures.
 
 Out-of-bucket scenarios emit the structured reason id `term.bucket` with
 `source: "base"`. In-bucket scenarios share the anchor product's base rate

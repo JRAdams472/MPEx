@@ -13,6 +13,7 @@ pub fn inject_product(
     loan_type: &str,
     amortization: &str,
     term_months: i32,
+    agency: &str,
 ) -> serde_json::Value {
     let mut ctx = loan.clone();
     ctx["product"] = serde_json::json!({
@@ -20,6 +21,7 @@ pub fn inject_product(
         "loanType": loan_type,
         "amortization": amortization,
         "termMonths": term_months,
+        "agency": agency,
     });
     ctx
 }
