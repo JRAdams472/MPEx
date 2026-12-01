@@ -12,7 +12,7 @@ optional; unknown extension fields are preserved and visible to rules.
 ```jsonc
 {
   "loan": {
-    "purpose": "purchase",            // purchase | rateTermRefi | cashOutRefi
+    "purpose": "purchase",            // purchase | rateTermRefi | streamlineRefi | cashOutRefi
     "type": "conventional",           // conventional | fha | va | usda | jumbo
     "amount": 450000,
     "termMonths": 360,

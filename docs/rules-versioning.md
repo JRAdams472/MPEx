@@ -129,6 +129,9 @@ per-product graph logic.
     "suppressGroups": ["ficoLtv"],  // exclusion groups waived: matrices mark
                                     // `suppressed` + `suppressedBy: program:<code>`
     "matrices": ["llpa.homeReady.cap"]  // overlay-scoped matrices, active only attached
+  },
+  "metadata": {                     // optional descriptive, non-evaluated notes
+    "processOnly": ["representative appraisal and documentation waivers"]
   }
 }
 ```
@@ -207,11 +210,11 @@ the decision loader.
    key tiebreak); priority is pipeline-level metadata and never affects the
    compiled JDM.
 3. `price = basePrice + Σ matrix values`, with an `adjustments[]` waterfall
-   entry per matrix (`{matrix, priority, status, value, adjustments,
-   exclusionGroup?}`) in application order. `status` is `applied` (a cell
-   matched), `inactive` (nothing matched), or `error` — `suppressed` is
-   reserved for program overlays (phase 4) which waive matrices by their
-   spec `exclusionGroup` handle.
+   entry per matrix (`{matrix, priority, status, value?, adjustments,
+   exclusionGroup?, suppressedBy?}`) in application order. `status` is
+   `applied` (a cell matched), `inactive` (nothing matched), `error`, or
+   `suppressed` (waived by an attached program through the matrix spec's
+   `exclusionGroup` handle; `suppressedBy` carries `program:<code>`).
 
 Products without a sheet (or an offered rate/term) land in `unpriced[]` with a
 reason. Responses memoize on `(snapshot fingerprint, loan, products, rate,
