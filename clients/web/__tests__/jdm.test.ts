@@ -1,6 +1,6 @@
 import type { DecisionGraphType, DecisionTableType } from "@gorules/jdm-editor";
 
-import { findSimpleTable, patchTableContent, stableStringify } from "@/lib/jdm";
+import { findSimpleTable, normalizeTableForCompare, patchTableContent, stableStringify } from "@/lib/jdm";
 
 const TABLE: DecisionTableType = {
   hitPolicy: "first",
@@ -85,5 +85,24 @@ describe("stableStringify", () => {
   it("distinguishes real changes", () => {
     expect(stableStringify({ a: 1 })).not.toBe(stableStringify({ a: 2 }));
     expect(stableStringify({ a: [1, 2] })).not.toBe(stableStringify({ a: [2, 1] }));
+  });
+});
+
+describe("normalizeTableForCompare", () => {
+  it("treats editor mount defaults as unchanged content", () => {
+    const authored = {
+      hitPolicy: "first",
+      inputs: [{ id: "i1", name: "LTV", field: "loan.ltv" }],
+      outputs: [{ id: "o1", name: "reason", field: "reasons[]" }],
+      rules: [{ _id: "r1", i1: "> 97" }],
+    } as Parameters<typeof normalizeTableForCompare>[0];
+    const emitted = {
+      ...authored,
+      passThrough: false,
+      executionMode: "single",
+    } as Parameters<typeof normalizeTableForCompare>[0];
+    expect(stableStringify(normalizeTableForCompare(authored))).toBe(
+      stableStringify(normalizeTableForCompare(emitted)),
+    );
   });
 });

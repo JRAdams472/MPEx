@@ -55,7 +55,8 @@ Use the existing compositional architecture instead of copying monolithic logic:
 - **Thin product decisions** (`eligibility.<PRODUCT_CODE>`) contain only genuinely product-specific constraints, such as ARM fixed-period identity. They may be absent when the base is sufficient.
 - **Program specs** (`programs`) represent named agency programs/features and overlays: attachment, `appliesTo`, eligibility suppress/relax/additional rules, pricing matrix declarations, and metadata.
 - **Matrix specs** (`llpa.*`) represent pricing/fee adjustments. Keep pricing out of eligibility decisions unless the agency requirement is itself eligibility-dispositive.
-- **Seeds** belong in append-only seed/migration style used by the repo. Draft rows may be idempotently upserted for seed repeatability; published rows stay immutable.
+- **Runtime curation uses the rule APIs.** A worker operating against a running MPEx environment must create/edit drafts, validate, publish, and promote through the admin/rule API surface so validation, audit attribution, publication semantics, cache invalidation, and environment lanes all apply. Never mutate a running environment with ad hoc SQL.
+- **Seeds/migrations are the only direct-datastore path.** Repo-reviewed bootstrap or regression catalog content may use the append-only seed/migration style used by the repo. Draft rows may be idempotently upserted for seed repeatability; published rows stay immutable. Treat seed SQL as source-controlled content for fresh/reset environments, not as the worker's live-update mechanism.
 - **Rust changes** are limited to contract transport/validation, pipeline mechanics, API shape, tests, and documentation. A red flag is any Rust condition resembling `if agency == ...` or encoding an agency eligibility outcome.
 
 ### Decision-table shape
