@@ -1,5 +1,7 @@
 import { test, expect } from "@playwright/test";
 
+import { runSandboxEligibility } from "./helpers";
+
 // Matrix editor priority/exclusion-group fields (MPE-342). The CI seed tags
 // llpa.fico-ltv with priority 50 + exclusionGroup ficoLtv, so the editor
 // should load those values back from the spec.
@@ -22,7 +24,7 @@ test("matrix editor loads and edits priority/exclusion group", async ({
 // Sandbox waterfall surfaces per-matrix provenance statuses (MPE-342).
 test("sandbox waterfall shows matrix status chips", async ({ page }) => {
   await page.goto("/sandbox");
-  await page.getByRole("button", { name: /run eligibility/i }).click();
+  await runSandboxEligibility(page);
   const priceBtn = page.getByRole("button", { name: /price \d+ product/i });
   await expect(priceBtn).toBeVisible({ timeout: 30_000 });
   await priceBtn.click();

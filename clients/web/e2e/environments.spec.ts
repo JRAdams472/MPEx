@@ -1,5 +1,7 @@
 import { test, expect } from "@playwright/test";
 
+import { runSandboxEligibility } from "./helpers";
+
 async function selectEnvironment(
   page: import("@playwright/test").Page,
   name: "dev" | "qa" | "uat" | "prod",
@@ -23,10 +25,7 @@ test("environments: promote dev→qa via UI, sandbox resolves the qa lane", asyn
   // 1. prod is an empty lane: eligibility runs but nothing is eligible.
   await page.goto("/sandbox");
   await selectEnvironment(page, "prod");
-  await page.getByRole("button", { name: /run eligibility/i }).click();
-  await expect(page.getByText(/Eligibility — revision/).first()).toBeVisible({
-    timeout: 30_000,
-  });
+  await runSandboxEligibility(page);
   await expect(page.getByText(/env prod/).first()).toBeVisible();
   await expect(
     page.getByRole("button", { name: "Price 0 products" }),
@@ -69,10 +68,7 @@ test("environments: promote dev→qa via UI, sandbox resolves the qa lane", asyn
   //    (same keys as dev, different lane).
   await page.goto("/sandbox");
   await selectEnvironment(page, "qa");
-  await page.getByRole("button", { name: /run eligibility/i }).click();
-  await expect(page.getByText(/Eligibility — revision/).first()).toBeVisible({
-    timeout: 30_000,
-  });
+  await runSandboxEligibility(page);
   await expect(page.getByText(/env qa/).first()).toBeVisible();
   await expect(
     page.getByRole("button", { name: /price [1-9]\d* product/i }),

@@ -1,5 +1,7 @@
 import { test, expect } from "@playwright/test";
 
+import { runSandboxEligibility } from "./helpers";
+
 // Full sandbox flow against the seeded dev catalog: edit the loan scenario,
 // run eligibility, price the eligible products, and inspect the waterfall.
 test("sandbox: scenario → eligibility → pricing waterfall", async ({
@@ -9,10 +11,7 @@ test("sandbox: scenario → eligibility → pricing waterfall", async ({
 
   // Sample scenario is conventional/purchase/FICO 760 — eligible products
   // should appear as selectable chips after the run.
-  await page.getByRole("button", { name: /run eligibility/i }).click();
-  await expect(page.getByText(/Eligibility — revision/).first()).toBeVisible({
-    timeout: 30_000,
-  });
+  await runSandboxEligibility(page);
   await expect(page.getByRole("button", { name: /price \d+ product/i })).toBeVisible();
 
   await page.getByRole("button", { name: /price \d+ product/i }).click();
@@ -29,7 +28,7 @@ test("sandbox: deterministic repeat — same request twice, same prices", async 
   page,
 }) => {
   await page.goto("/sandbox");
-  await page.getByRole("button", { name: /run eligibility/i }).click();
+  await runSandboxEligibility(page);
   const priceBtn = page.getByRole("button", { name: /price \d+ product/i });
   await expect(priceBtn).toBeVisible({ timeout: 30_000 });
 

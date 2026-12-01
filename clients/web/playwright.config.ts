@@ -7,6 +7,7 @@ export default defineConfig({
   testDir: "./e2e",
   timeout: 60_000,
   retries: 0,
+  workers: 1,
   // github = CI annotations; html = artifact uploaded on failure.
   reporter: process.env.CI ? [["github"], ["html", { open: "never" }]] : "list",
   use: {
