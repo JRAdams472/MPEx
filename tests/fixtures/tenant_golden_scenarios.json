@@ -30,6 +30,9 @@
           "programs": [
             "tenantAlphaStrictCredit"
           ]
+        },
+        "underwriting": {
+          "path": "du"
         }
       },
       "expect": {
@@ -75,6 +78,9 @@
           "programs": [
             "tenantAlphaStrictCredit"
           ]
+        },
+        "underwriting": {
+          "path": "du"
         }
       },
       "expect": {
@@ -123,6 +129,9 @@
           "programs": [
             "tenantAlphaStrictCredit"
           ]
+        },
+        "underwriting": {
+          "path": "du"
         }
       },
       "expect": {
@@ -168,6 +177,9 @@
           "programs": [
             "tenantAlphaStatePropertyExclusion"
           ]
+        },
+        "underwriting": {
+          "path": "du"
         }
       },
       "expect": {
@@ -215,6 +227,9 @@
         },
         "scenario": {
           "lockTermDays": 30
+        },
+        "underwriting": {
+          "path": "du"
         }
       },
       "expect": {
@@ -260,6 +275,9 @@
           "programs": [
             "tenantAlphaHomeReadyTightening"
           ]
+        },
+        "underwriting": {
+          "path": "du"
         }
       },
       "expect": {
@@ -314,6 +332,9 @@
           "programs": [
             "tenantAlphaPricingOverlay"
           ]
+        },
+        "underwriting": {
+          "path": "du"
         }
       },
       "expect": {
@@ -370,6 +391,9 @@
         },
         "scenario": {
           "lockTermDays": 30
+        },
+        "underwriting": {
+          "path": "du"
         }
       },
       "expect": {
@@ -421,6 +445,9 @@
           "programs": [
             "tenantAlphaPricingOverlay"
           ]
+        },
+        "underwriting": {
+          "path": "du"
         }
       },
       "expect": {
