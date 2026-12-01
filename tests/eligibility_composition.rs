@@ -33,7 +33,15 @@ async fn app_with_seed(pool: &PgPool) -> axum::Router {
     })
 }
 
-async fn eval_eligibility(app: &axum::Router, loan: Value) -> Value {
+async fn eval_eligibility_request(
+    app: &axum::Router,
+    loan: Value,
+    include_ineligible: Option<bool>,
+) -> Value {
+    let mut body = json!({ "loan": loan, "asOf": "draft" });
+    if let Some(include) = include_ineligible {
+        body["includeIneligible"] = json!(include);
+    }
     let res = app
         .clone()
         .oneshot(
@@ -45,15 +53,17 @@ async fn eval_eligibility(app: &axum::Router, loan: Value) -> Value {
                     "authorization",
                     format!("Bearer {}", testkit::admin_token()),
                 )
-                .body(Body::from(
-                    serde_json::to_vec(&json!({ "loan": loan, "asOf": "draft" })).unwrap(),
-                ))
+                .body(Body::from(serde_json::to_vec(&body).unwrap()))
                 .unwrap(),
         )
         .await
         .unwrap();
     let bytes = to_bytes(res.into_body(), usize::MAX).await.unwrap();
     serde_json::from_slice(&bytes).unwrap()
+}
+
+async fn eval_eligibility(app: &axum::Router, loan: Value) -> Value {
+    eval_eligibility_request(app, loan, None).await
 }
 
 /// product -> (eligible, ordered reason ids, ordered reason sources)
@@ -102,6 +112,47 @@ fn loan(overrides: Value) -> Value {
         }
     }
     base
+}
+
+#[tokio::test]
+async fn include_ineligible_controls_bucket_and_true_keeps_all_reasons() {
+    let Ok(url) = std::env::var("DATABASE_URL") else {
+        eprintln!("DATABASE_URL unset - skipping includeIneligible test");
+        return;
+    };
+    let pool = PgPool::connect(&url).await.unwrap();
+    let app = app_with_seed(&pool).await;
+    let scenario = loan(json!({
+        "loan": {"ltv": 98.0, "units": 5, "termMonths": 300},
+        "borrower": {"creditScore": 600}
+    }));
+
+    let included = eval_eligibility_request(&app, scenario.clone(), Some(true)).await;
+    let ineligible = included["ineligible"].as_array().unwrap();
+    assert!(
+        !ineligible.is_empty(),
+        "true must include ineligible products"
+    );
+    let conv30 = ineligible
+        .iter()
+        .find(|p| p["product"]["code"] == "CONV30")
+        .unwrap_or_else(|| panic!("CONV30 missing: {included}"));
+    let ids: Vec<_> = conv30["reasons"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|r| r["id"].as_str())
+        .collect();
+    assert_eq!(ids, vec!["ltv.max", "fico.min", "units.max"]);
+
+    // Omitted preserves the legacy response shape: the ineligible bucket was
+    // always present before the explicit control existed.
+    let legacy = eval_eligibility_request(&app, scenario.clone(), None).await;
+    assert!(!legacy["ineligible"].as_array().unwrap().is_empty());
+
+    let suppressed = eval_eligibility_request(&app, scenario, Some(false)).await;
+    assert!(!suppressed["eligible"].as_array().unwrap().is_empty());
+    assert_eq!(suppressed["ineligible"], json!([]));
 }
 
 #[tokio::test]

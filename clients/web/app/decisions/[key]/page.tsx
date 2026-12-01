@@ -102,7 +102,7 @@ export default function DecisionDetailPage() {
     mutationFn: async () => {
       const loan = JSON.parse(loanJson);
       // "draft" revision — the saved draft is what the user is editing.
-      const res = await endpoints.evaluateEligibility(loan, { asOf: "draft" });
+      const res = await endpoints.evaluateEligibility(loan, { asOf: "draft", includeIneligible: true });
       if (res.status >= 400) throw new Error(`evaluate failed: HTTP ${res.status}`);
       return res.data;
     },
