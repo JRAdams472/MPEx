@@ -184,7 +184,7 @@ async fn golden_verdicts_survive_composition() {
         vec!["amortization.mismatch", "arm.fixedMonths"]
     );
     assert_eq!(verdict(&v, "CONV75ARM").3, vec!["base", "product"]);
-    assert_eq!(verdict(&v, "FHA30").2, vec!["loanType.mismatch"]);
+    assert_eq!(verdict(&v, "FHA30").2, vec!["loantype.mismatch"]);
     assert_eq!(verdict(&v, "FHA30").3, vec!["base"]);
     // JUMBO30: type mismatch AND amount under the conforming floor both
     // collect (multi-reason behavior is pre-restructure — preserved).
