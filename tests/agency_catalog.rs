@@ -168,7 +168,7 @@ async fn homeready_and_homepossible_price_through_respective_agency_curves() {
 
     let fnma_price = fnma["lines"][0]["price"].as_f64().unwrap();
     let fhlmc_price = fhlmc["lines"][0]["price"].as_f64().unwrap();
-    assert_eq!(fnma_price, 99.75, "FNMA HomeReady cap pricing: {fnma}");
+    assert_eq!(fnma_price, 100.0, "FNMA HomeReady waives modeled LLPAs without an extra credit: {fnma}");
     assert_eq!(
         fhlmc_price, 99.875,
         "FHLMC HomePossible cap pricing: {fhlmc}"
