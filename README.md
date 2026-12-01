@@ -25,7 +25,7 @@ mortgage product eligibility and pricing. Rules are metadata-driven and executed
   exact-term constraint: in-bucket terms share the curve and exact-term deltas (20/25yr off
   the 30yr curve) price through term-adjustment matrices keyed on `loan.termMonths`.
 - **Daily rate index**: admins can load today's index rates from MND's Daily Mortgage Rate
-  Index. Six base products take the index rate directly; every other product derives as a
+  Index. Products mapped to an index label take that rate directly; derived products use a
   base rate + per-product adjustment. Term bucketing does not change those labels or import
   math — bucket anchors share the same index curves and term LLPAs apply downstream. Imports
   preview first, then write single-rate-at-par drafts and stamp a rate-sheets-only publication;
