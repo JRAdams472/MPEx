@@ -1,0 +1,93 @@
+{
+  "loan": {
+    "purpose": "purchase",
+    "type": "conventional",
+    "amount": 450000,
+    "termMonths": 360,
+    "amortization": "fixed",
+    "interestOnly": false,
+    "ltv": 80,
+    "cltv": 85,
+    "hcltv": 85,
+    "tltv": 85,
+    "dti": 36,
+    "totalDti": 36,
+    "housingExpenseRatio": 24,
+    "residualIncome": 2450,
+    "units": 1
+  },
+  "property": {
+    "type": "manufactured",
+    "occupancy": "primary",
+    "state": "TX",
+    "county": "Travis",
+    "appraisedValue": 562500,
+    "purchasePrice": 562500,
+    "ruralEligible": true,
+    "projectApprovalStatus": "notRequired",
+    "projectApprovalSource": "lender",
+    "manufacturedHomeClass": "multiWide",
+    "aduCount": 1,
+    "leasehold": false,
+    "declaredDisasterArea": true,
+    "disasterType": "femaMajor"
+  },
+  "borrower": {
+    "creditScore": 740,
+    "creditModel": "FICO",
+    "minimumDecisionCreditScore": 720,
+    "creditScoreSource": "triMerge",
+    "householdIncome": 118000,
+    "amiRatio": 82,
+    "firstTimeBuyer": true,
+    "selfEmployed": false,
+    "reservesMonths": 8,
+    "escrowWaiver": false,
+    "homeownershipEducationComplete": true,
+    "housingCounselingComplete": false,
+    "va": {
+      "entitlementAmount": 766550,
+      "entitlementUsed": 0,
+      "coeStatus": "confirmed",
+      "fundingFeeExempt": false
+    }
+  },
+  "scenario": {
+    "lockTermDays": 30,
+    "programs": ["homeReady"]
+  },
+  "underwriting": {
+    "path": "du",
+    "ausRecommendation": "approveEligible",
+    "identityOfInterest": false,
+    "tenantLandlordRelationship": false
+  },
+  "transaction": {
+    "temporaryBuydown": {
+      "type": "2-1",
+      "termMonths": 24,
+      "fundingSource": "seller"
+    },
+    "renovationCost": 28000,
+    "renovationType": "standard",
+    "energyImprovementCost": 6500,
+    "refinanceBenefit": {
+      "rateReductionPercent": 0.75,
+      "paymentReductionAmount": 224.75,
+      "paymentReductionPercent": 10.7
+    }
+  },
+  "existingLoan": {
+    "agency": "fnma",
+    "type": "conventional",
+    "monthsSeasoned": 18,
+    "paymentHistory": {
+      "latePayments12Months": 0,
+      "latePayments24Months": 1,
+      "monthsSinceLastLatePayment": 14,
+      "current": true
+    },
+    "currentPayment": 2100.25,
+    "proposedPayment": 1875.5
+  }
+}

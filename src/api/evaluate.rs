@@ -52,6 +52,10 @@ pub struct EvaluateRequest {
     pub env: Option<String>,
     #[serde(default)]
     pub trace: bool,
+    /// Response shaping: omitted preserves the legacy behavior and includes
+    /// the ineligible bucket; false returns only eligible products. When the
+    /// bucket is included, each row carries every collected fail reason.
+    pub include_ineligible: Option<bool>,
 }
 
 pub async fn eligibility(
@@ -88,6 +92,7 @@ pub async fn eligibility(
         &req.loan,
         revision,
         req.trace,
+        req.include_ineligible.unwrap_or(true),
     )
     .await?;
     Ok(Json(serde_json::to_value(report).unwrap_or_default()))

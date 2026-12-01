@@ -13,7 +13,7 @@ import ToggleButtonGroup from "@mui/material/ToggleButtonGroup";
 import type { DecisionGraphType, DecisionTableType } from "@gorules/jdm-editor";
 import { useParams } from "next/navigation";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
-import { useState } from "react";
+import { useRef, useState } from "react";
 
 import {
   endpoints,
@@ -26,7 +26,7 @@ import {
 import DecisionEditor from "@/components/DecisionEditor";
 import DecisionTableEditor from "@/components/DecisionTableEditor";
 import StatusChip from "@/components/StatusChip";
-import { findSimpleTable, patchTableContent, stableStringify } from "@/lib/jdm";
+import { findSimpleTable, normalizeTableForCompare, patchTableContent, stableStringify } from "@/lib/jdm";
 import { useMe } from "@/lib/me";
 
 const SAMPLE_LOAN = `{
@@ -68,17 +68,27 @@ export default function DecisionDetailPage() {
     // The editor emits on mount with the normalized table — only treat an
     // actual content change as a user edit.
     const current = (graph.nodes ?? []).find((n) => n.id === simple.nodeId)?.content;
-    if (stableStringify(table) === stableStringify(current)) return;
+    if (
+      stableStringify(normalizeTableForCompare(table)) ===
+      stableStringify(normalizeTableForCompare(current as DecisionTableType | undefined))
+    )
+      return;
     setEdited(patchTableContent(graph, simple.nodeId, table));
   };
 
+  const graphRef = useRef<DecisionGraphType | null>(null);
+  graphRef.current = graph;
+
   const save = useMutation({
-    mutationFn: () =>
-      endpoints.saveDecision(key, {
+    mutationFn: () => {
+      const currentGraph = graphRef.current;
+      if (!currentGraph) throw new Error("no decision graph to save");
+      return endpoints.saveDecision(key, {
         kind: data?.draft?.kind ?? data?.published?.kind ?? "shared",
         productCode: data?.draft?.productCode ?? data?.published?.productCode ?? null,
-        jdm: graph,
-      }),
+        jdm: currentGraph,
+      });
+    },
     onSuccess: async (res) => {
       if (res.status >= 400) return;
       setEdited(null);
@@ -102,7 +112,7 @@ export default function DecisionDetailPage() {
     mutationFn: async () => {
       const loan = JSON.parse(loanJson);
       // "draft" revision — the saved draft is what the user is editing.
-      const res = await endpoints.evaluateEligibility(loan, { asOf: "draft" });
+      const res = await endpoints.evaluateEligibility(loan, { asOf: "draft", includeIneligible: true });
       if (res.status >= 400) throw new Error(`evaluate failed: HTTP ${res.status}`);
       return res.data;
     },

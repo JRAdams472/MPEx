@@ -52,7 +52,8 @@ mortgage product eligibility and pricing. Rules are metadata-driven and executed
   and rate-sheet grid editors.
 - **Idempotent evaluation**: `POST /api/evaluate/eligibility` and `POST /api/evaluate/pricing`
   take the full loan model in the request body and need no external data beyond the resolved
-  publication snapshot.
+  publication snapshot. Eligibility returns eligible products plus the complete ineligible
+  reason bucket by default; `includeIneligible: false` shapes an eligible-only response.
 - **Environment lanes**: artifacts and publications carry `env` (`dev`/`qa`/`uat`/`prod`).
   Drafts and publishes stay in `dev`; `POST /api/admin/promotions` copies changed artifacts
   one lane forward (`dev→qa→uat→prod`, audited, atomic). Eval requests select a lane with

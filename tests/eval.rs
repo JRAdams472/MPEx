@@ -71,6 +71,92 @@ async fn eligibility_collects_fail_reasons() {
 }
 
 #[tokio::test]
+async fn first_hit_collect_outputs_gather_all_matching_fail_rows() {
+    let loader = MemoryLoader::default();
+    let mut jdm = eligibility_jdm(
+        "> 80",
+        "{id: 'ltv.max', message: 'ltv exceeds 80%', source: 'product'}",
+    );
+    jdm.pointer_mut("/nodes/1/content/rules")
+        .and_then(|rules| rules.as_array_mut())
+        .unwrap()
+        .push(json!({
+            "_id": "r2",
+            "i1": "< 95",
+            "o1": "{id: 'ltv.highbalance', message: 'ltv requires high-balance review', source: 'product'}"
+        }));
+    loader.add(
+        "eligibility.TEST",
+        DecisionContent::from(
+            serde_json::from_value::<zen_engine::model::GraphContent>(jdm).unwrap(),
+        ),
+    );
+    let engine = DecisionEngine::default().with_loader(std::sync::Arc::new(loader));
+
+    let res = engine
+        .evaluate_serialized(
+            "eligibility.TEST",
+            json!({ "loan": { "ltv": 90 } }).into(),
+            Default::default(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res["result"]["eligible"], json!(false));
+    assert_eq!(
+        res["result"]["reasons"],
+        json!([
+            {"id": "ltv.max", "message": "ltv exceeds 80%", "source": "product"},
+            {"id": "ltv.highbalance", "message": "ltv requires high-balance review", "source": "product"}
+        ])
+    );
+}
+
+#[tokio::test]
+async fn canonical_agency_inputs_are_visible_to_rules() {
+    let loader = MemoryLoader::default();
+    let jdm = json!({
+        "nodes": [
+            {"id": "in", "type": "inputNode", "name": "Request"},
+            {"id": "fin", "type": "expressionNode", "name": "Echo",
+             "content": {"expressions": [
+                {"id": "e1", "key": "eligible", "value": "true"},
+                {"id": "e2", "key": "reasons", "value": "[]"},
+                {"id": "e3", "key": "minimumDecisionCreditScore", "value": "borrower.minimumDecisionCreditScore"},
+                {"id": "e4", "key": "residualIncome", "value": "loan.residualIncome"},
+                {"id": "e5", "key": "underwritingPath", "value": "underwriting.path"},
+                {"id": "e6", "key": "monthsSeasoned", "value": "existingLoan.monthsSeasoned"},
+                {"id": "e7", "key": "ruralEligible", "value": "property.ruralEligible"},
+                {"id": "e8", "key": "vaCoeStatus", "value": "borrower.va.coeStatus"}
+             ]}},
+            {"id": "out", "type": "outputNode", "name": "Response"}
+        ],
+        "edges": [
+            {"id": "e1", "sourceId": "in", "targetId": "fin"},
+            {"id": "e2", "sourceId": "fin", "targetId": "out"}
+        ]
+    });
+    loader.add(
+        "eligibility.AGENCY_INPUTS",
+        DecisionContent::from(
+            serde_json::from_value::<zen_engine::model::GraphContent>(jdm).unwrap(),
+        ),
+    );
+    let engine = DecisionEngine::default().with_loader(std::sync::Arc::new(loader));
+    let loan: serde_json::Value =
+        serde_json::from_str(include_str!("fixtures/canonical_agency_loan.json")).unwrap();
+    let res = engine
+        .evaluate_serialized("eligibility.AGENCY_INPUTS", loan.into(), Default::default())
+        .await
+        .unwrap();
+    assert_eq!(res["result"]["minimumDecisionCreditScore"], json!(720));
+    assert_eq!(res["result"]["residualIncome"], json!(2450));
+    assert_eq!(res["result"]["underwritingPath"], json!("du"));
+    assert_eq!(res["result"]["monthsSeasoned"], json!(18));
+    assert_eq!(res["result"]["ruralEligible"], json!(true));
+    assert_eq!(res["result"]["vaCoeStatus"], json!("confirmed"));
+}
+
+#[tokio::test]
 async fn trace_is_returned_when_requested() {
     let loader = MemoryLoader::default();
     let jdm = eligibility_jdm("> 80", "'ltv exceeds 80%'");

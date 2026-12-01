@@ -89,11 +89,20 @@ test("simple mode: table view, advanced toggle, save preserves graph", async ({
     await expect(
       page.getByRole("button", { name: "Save draft" }),
     ).toBeDisabled();
+    const tableRows = page.locator(".grl-dt tr");
+    const rowsBeforeAdd = await tableRows.count();
     await page.getByRole("button", { name: "Add row" }).click();
+    await expect(tableRows).toHaveCount(rowsBeforeAdd + 1);
     await expect(
       page.getByRole("button", { name: "Save draft" }),
     ).toBeEnabled();
+    const saved = page.waitForResponse(
+      (res) =>
+        res.request().method() === "PUT" &&
+        res.url().includes(`/bff/api/decisions/${KEY}`),
+    );
     await page.getByRole("button", { name: "Save draft" }).click();
+    expect((await saved).status()).toBe(200);
     await expect(
       page.getByRole("button", { name: "Save draft" }),
     ).toBeDisabled();

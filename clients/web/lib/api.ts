@@ -1,3 +1,5 @@
+import type { LoanScenario } from "./loan-model";
+
 // Same-origin BFF — the access token lives in an httpOnly cookie and the
 // /bff route attaches it server-side. A 401 means the session is gone:
 // bounce through the login flow rather than surfacing a raw error.
@@ -508,6 +510,8 @@ export interface EvalOptions {
   asOf?: string;
   env?: Env;
   trace?: boolean;
+  /** false suppresses the ineligible bucket; omitted/true preserves the legacy full bucket. */
+  includeIneligible?: boolean;
 }
 
 export const endpoints = {
@@ -634,14 +638,15 @@ export const endpoints = {
       `/api/admin/products/${encodeURIComponent(code)}/rate-config`,
       body,
     ),
-  evaluateEligibility: (loan: unknown, opts?: EvalOptions) =>
+  evaluateEligibility: (loan: LoanScenario, opts?: EvalOptions) =>
     apiPost<EligibilityReport>("/api/evaluate/eligibility", {
       loan,
       asOf: opts?.asOf,
       env: opts?.env,
       trace: opts?.trace,
+      includeIneligible: opts?.includeIneligible,
     }),
-  evaluatePricing: (loan: unknown, products: string[], opts?: PricingOptions) =>
+  evaluatePricing: (loan: LoanScenario, products: string[], opts?: PricingOptions) =>
     apiPost<PricingReport>("/api/evaluate/pricing", {
       loan,
       products,

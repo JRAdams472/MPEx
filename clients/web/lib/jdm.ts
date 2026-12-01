@@ -28,6 +28,18 @@ export function patchTableContent(
   };
 }
 
+export function normalizeTableForCompare(
+  table: DecisionTableType | undefined,
+): DecisionTableType | undefined {
+  if (!table) return table;
+  return {
+    ...table,
+    hitPolicy: table.hitPolicy ?? "first",
+    passThrough: table.passThrough ?? false,
+    executionMode: table.executionMode ?? "single",
+  };
+}
+
 /** Key-order-insensitive stringify — the JDM editor emits normalized
  *  documents, so identity checks for "did the user change anything" need
  *  stable ordering rather than JSON.stringify. */

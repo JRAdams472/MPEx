@@ -49,6 +49,35 @@ const SAMPLE = {
   scenario: { lockTermDays: 30 },
 };
 
+const SAMPLE_EXTRAS = {
+  loan: {
+    cltv: 78,
+    hcltv: 78,
+    tltv: 78,
+    totalDti: 34,
+    housingExpenseRatio: 23,
+    residualIncome: 2600,
+  },
+  property: {
+    ruralEligible: false,
+    projectApprovalStatus: "notRequired",
+    leasehold: false,
+    aduCount: 0,
+  },
+  borrower: {
+    minimumDecisionCreditScore: 760,
+    creditScoreSource: "triMerge",
+    householdIncome: 118000,
+  },
+  underwriting: {
+    path: "du",
+    ausRecommendation: "approveEligible",
+    identityOfInterest: false,
+    tenantLandlordRelationship: false,
+  },
+};
+const SAMPLE_EXTRAS_JSON = JSON.stringify(SAMPLE_EXTRAS, null, 2);
+
 const LOAN_TYPES = ["conventional", "fha", "va", "usda", "jumbo"];
 const PURPOSES = ["purchase", "rateTermRefi", "streamlineRefi", "cashOutRefi"];
 const CREDIT_MODELS = ["FICO", "VantageScore", "F10T"];
@@ -173,7 +202,7 @@ function TraceView({ trace }: { trace: unknown }) {
 
 export default function SandboxPage() {
   const [fields, setFields] = useState<Fields>(() => toFields(SAMPLE));
-  const [extrasJson, setExtrasJson] = useState("{}");
+  const [extrasJson, setExtrasJson] = useState(SAMPLE_EXTRAS_JSON);
   const [extrasError, setExtrasError] = useState<string | null>(null);
   const [asOf, setAsOf] = useState("");
   // dev = the working lane; qa/uat/prod only see promoted artifacts (MPE-153).
@@ -210,6 +239,7 @@ export default function SandboxPage() {
         asOf: asOf || undefined,
         env,
         trace,
+        includeIneligible: true,
       });
       if (res.status >= 400)
         throw new Error(
@@ -410,7 +440,7 @@ export default function SandboxPage() {
 
           <TextField
             size="small"
-            label='Extra fields (JSON, merged over sections)'
+            label='Canonical/agency extra fields (JSON, merged over sections)'
             value={extrasJson}
             onChange={(e) => setExtrasJson(e.target.value)}
             error={!!extrasError}
@@ -494,7 +524,7 @@ export default function SandboxPage() {
               variant="outlined"
               onClick={() => {
                 setFields(toFields(SAMPLE));
-                setExtrasJson("{}");
+                setExtrasJson(SAMPLE_EXTRAS_JSON);
               }}
             >
               Load sample

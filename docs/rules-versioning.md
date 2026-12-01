@@ -84,7 +84,7 @@ scoped to one lane.
 | `GET /api/overrides/{key}` | `{draft, published, history[]}` |
 | `PUT /api/overrides/{key}` | Upsert draft (`{targetKind, targetKey, valuePath, value, description?}`; target + pointer + patched validity checked) |
 | `DELETE /api/overrides/{key}` | Delete draft only |
-| `POST /api/evaluate/eligibility` | `{loan, env?, asOf?, trace?}` → per-product `eligible`/`reasons` buckets |
+| `POST /api/evaluate/eligibility` | `{loan, env?, asOf?, trace?, includeIneligible?}` → per-product `eligible`/`reasons` buckets |
 | `POST /api/evaluate/pricing` | `{loan, products[], rate?, lockTermDays?, asOf?, env?, trace?}` → per-rate lines + LLPA waterfall |
 | `GET /api/publications` | Publications with artifact counts + `env` |
 | `GET /api/publications/{id}` | Publication detail + stamped keys + `env` |
@@ -314,3 +314,13 @@ config error. Traces nest per layer under `{base, product}`.
 (with draft fallback for keys never published — dev-lane ergonomics),
 `"draft"` = dev drafts only (editor preview), RFC3339 = historic published
 snapshot within the request's `env` lane.
+
+Eligibility responses always include the eligible product bucket. The legacy
+behavior also includes every ineligible product with its complete collected
+fail-reason set; pass `includeIneligible: false` to suppress that bucket for
+smaller eligible-only responses. Passing `includeIneligible: true` (or omitting
+it) returns both buckets. Eligibility decisions use structured `reasons[]`
+collect outputs; under Zen's current first-hit-collect semantics those outputs
+collect every matching fail rule the engine evaluates. Do not add extra eval
+passes just to force more failures. Overlays may add, relax, or suppress
+reasons after the decision result is collected.

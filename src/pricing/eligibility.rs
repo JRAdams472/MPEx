@@ -120,6 +120,7 @@ pub async fn evaluate_eligibility(
     loan: &Value,
     revision: EvalRevision,
     trace: bool,
+    include_ineligible: bool,
 ) -> Result<EligibilityReport, AppError> {
     let started = std::time::Instant::now();
     let products: Vec<ProductEligibilityRow> = sqlx::query_as(
@@ -398,7 +399,11 @@ pub async fn evaluate_eligibility(
             EvalRevision::AsOf(ts) => ts.to_rfc3339(),
         },
         eligible,
-        ineligible,
+        ineligible: if include_ineligible {
+            ineligible
+        } else {
+            Vec::new()
+        },
         program_attachments,
         elapsed_ms,
     })

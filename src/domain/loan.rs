@@ -16,6 +16,12 @@ pub struct LoanScenario {
     pub borrower: BorrowerSection,
     #[serde(default)]
     pub scenario: ScenarioSection,
+    #[serde(default)]
+    pub underwriting: UnderwritingSection,
+    #[serde(default)]
+    pub transaction: TransactionSection,
+    #[serde(default)]
+    pub existing_loan: ExistingLoanSection,
     #[serde(flatten)]
     pub extra: Map<String, Value>,
 }
@@ -40,7 +46,15 @@ pub struct LoanSection {
     pub interest_only: Option<bool>,
     pub ltv: Option<f64>,
     pub cltv: Option<f64>,
+    pub hcltv: Option<f64>,
+    pub tltv: Option<f64>,
+    /// Legacy total-DTI field retained for backwards compatibility. New rules
+    /// should prefer `totalDti`; both are transport inputs and neither is
+    /// derived by the eval pipeline.
     pub dti: Option<f64>,
+    pub total_dti: Option<f64>,
+    pub housing_expense_ratio: Option<f64>,
+    pub residual_income: Option<f64>,
     pub units: Option<u32>,
     #[serde(flatten)]
     pub extra: Map<String, Value>,
@@ -67,6 +81,20 @@ pub struct PropertySection {
     pub county: Option<String>,
     pub appraised_value: Option<f64>,
     pub purchase_price: Option<f64>,
+    pub rural_eligible: Option<bool>,
+    pub project_approval_status: Option<ProjectApprovalStatus>,
+    /// Source/system that supplied the project approval classification
+    /// (for example fnma, fha, va, hud, lender, or a future source string).
+    pub project_approval_source: Option<String>,
+    /// Source-supplied manufactured-home classification. Canonical examples:
+    /// singleWide, multiWide, modular; source-specific classes pass through.
+    pub manufactured_home_class: Option<String>,
+    pub adu_count: Option<u32>,
+    pub leasehold: Option<bool>,
+    pub declared_disaster_area: Option<bool>,
+    /// Disaster classification supplied by the source data (for example
+    /// femaMajor, femaEmergency, state, local, or a future source string).
+    pub disaster_type: Option<String>,
     #[serde(flatten)]
     pub extra: Map<String, Value>,
 }
@@ -74,8 +102,14 @@ pub struct PropertySection {
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct BorrowerSection {
+    /// Representative credit score. Kept flat for backwards compatibility;
+    /// agency rules that need the decision-score variant use
+    /// `minimumDecisionCreditScore` instead.
     pub credit_score: Option<u32>,
     pub credit_model: Option<CreditModel>,
+    pub minimum_decision_credit_score: Option<u32>,
+    pub credit_score_source: Option<CreditScoreSource>,
+    pub household_income: Option<f64>,
     /// Area median income ratio (percent) — drives program overlays
     /// (HomeReady/HomePossible attachment and eligibility).
     pub ami_ratio: Option<f64>,
@@ -83,6 +117,9 @@ pub struct BorrowerSection {
     pub self_employed: Option<bool>,
     pub reserves_months: Option<f64>,
     pub escrow_waiver: Option<bool>,
+    pub homeownership_education_complete: Option<bool>,
+    pub housing_counseling_complete: Option<bool>,
+    pub va: Option<VaBorrowerFacts>,
     #[serde(flatten)]
     pub extra: Map<String, Value>,
 }
@@ -98,6 +135,90 @@ pub struct ScenarioSection {
     pub extra: Map<String, Value>,
 }
 
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UnderwritingSection {
+    pub path: Option<UnderwritingPath>,
+    pub aus_recommendation: Option<AusRecommendation>,
+    pub identity_of_interest: Option<bool>,
+    pub tenant_landlord_relationship: Option<bool>,
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TransactionSection {
+    pub temporary_buydown: Option<TemporaryBuydown>,
+    pub renovation_cost: Option<f64>,
+    /// Renovation classification supplied by the caller/source system. Use a
+    /// stable source taxonomy (for example standard, limited, structural,
+    /// nonStructural); unknown future strings pass through as data.
+    pub renovation_type: Option<String>,
+    pub energy_improvement_cost: Option<f64>,
+    pub refinance_benefit: Option<RefinanceBenefitInputs>,
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TemporaryBuydown {
+    pub r#type: Option<TemporaryBuydownType>,
+    pub term_months: Option<u32>,
+    /// Party/source funding the buydown (seller, lender, borrower, builder,
+    /// or a future source string).
+    pub funding_source: Option<String>,
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RefinanceBenefitInputs {
+    pub rate_reduction_percent: Option<f64>,
+    pub payment_reduction_amount: Option<f64>,
+    pub payment_reduction_percent: Option<f64>,
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ExistingLoanSection {
+    pub agency: Option<ExistingLoanAgency>,
+    pub r#type: Option<LoanType>,
+    pub months_seasoned: Option<u32>,
+    pub payment_history: Option<PaymentHistory>,
+    pub current_payment: Option<f64>,
+    pub proposed_payment: Option<f64>,
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PaymentHistory {
+    pub late_payments_12_months: Option<u32>,
+    pub late_payments_24_months: Option<u32>,
+    pub months_since_last_late_payment: Option<u32>,
+    /// Whether the existing loan is current as of the evaluation input.
+    pub current: Option<bool>,
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct VaBorrowerFacts {
+    pub entitlement_amount: Option<f64>,
+    pub entitlement_used: Option<f64>,
+    pub coe_status: Option<VaCoeStatus>,
+    pub funding_fee_exempt: Option<bool>,
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
 /// Which credit-scoring model produced `credit_score`. Known models are
 /// typed; `Other` passes any future/unknown model string through so new
 /// models don't need a schema change (it re-serializes to the original
@@ -109,6 +230,95 @@ pub enum CreditModel {
     VantageScore,
     #[serde(rename = "F10T")]
     Fico10T,
+    #[serde(untagged)]
+    Other(String),
+}
+
+/// Source/collateral method behind the credit scores. Known values are
+/// canonical; `Other` keeps future bureau/source labels additive.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum CreditScoreSource {
+    TriMerge,
+    SingleBureau,
+    JointMerged,
+    #[serde(untagged)]
+    Other(String),
+}
+
+/// Canonical underwriting path. `du` and `lpa` are normalized system labels;
+/// `streamline` covers agency streamline/non-credit-qualifying paths.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum UnderwritingPath {
+    Manual,
+    Du,
+    Lpa,
+    Streamline,
+    #[serde(untagged)]
+    Other(String),
+}
+
+/// Normalized AUS recommendation labels across DU/LPA and future systems.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum AusRecommendation {
+    ApproveEligible,
+    ApproveIneligible,
+    Accept,
+    Caution,
+    Refer,
+    ReferWithCaution,
+    Ineligible,
+    OutOfScope,
+    #[serde(untagged)]
+    Other(String),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum ProjectApprovalStatus {
+    Approved,
+    ConditionallyApproved,
+    NotApproved,
+    NotRequired,
+    #[serde(untagged)]
+    Other(String),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum TemporaryBuydownType {
+    #[serde(rename = "1-0")]
+    OneZero,
+    #[serde(rename = "2-1")]
+    TwoOne,
+    #[serde(rename = "3-2-1")]
+    ThreeTwoOne,
+    #[serde(untagged)]
+    Other(String),
+}
+
+/// Agency/investor associated with the borrower's existing loan. These are
+/// input facts, distinct from evaluated product metadata.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum ExistingLoanAgency {
+    Fnma,
+    Fhlmc,
+    Fha,
+    Va,
+    Usda,
+    NonAgency,
+    #[serde(untagged)]
+    Other(String),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum VaCoeStatus {
+    Confirmed,
+    NotConfirmed,
+    NotRequired,
     #[serde(untagged)]
     Other(String),
 }
@@ -230,5 +440,113 @@ mod tests {
     fn non_string_model_rejected() {
         assert!(serde_json::from_str::<CreditModel>("123").is_err());
         assert!(serde_json::from_str::<CreditModel>("true").is_err());
+    }
+    #[test]
+    fn canonical_agency_fixture_parses() {
+        let raw = include_str!("../../tests/fixtures/canonical_agency_loan.json");
+        let value: Value = serde_json::from_str(raw).unwrap();
+        let s = LoanScenario::parse(&value).unwrap();
+
+        assert_eq!(s.loan.hcltv, Some(85.0));
+        assert_eq!(s.loan.tltv, Some(85.0));
+        assert_eq!(s.loan.total_dti, Some(36.0));
+        assert_eq!(s.loan.housing_expense_ratio, Some(24.0));
+        assert_eq!(s.loan.residual_income, Some(2450.0));
+        assert_eq!(s.borrower.minimum_decision_credit_score, Some(720));
+        assert_eq!(
+            s.borrower.credit_score_source,
+            Some(CreditScoreSource::TriMerge)
+        );
+        assert_eq!(s.borrower.household_income, Some(118000.0));
+        assert_eq!(
+            s.borrower.va.as_ref().and_then(|v| v.coe_status.clone()),
+            Some(VaCoeStatus::Confirmed)
+        );
+        assert_eq!(s.property.rural_eligible, Some(true));
+        assert_eq!(
+            s.property.project_approval_status,
+            Some(ProjectApprovalStatus::NotRequired)
+        );
+        assert_eq!(s.property.adu_count, Some(1));
+        assert_eq!(s.underwriting.path, Some(UnderwritingPath::Du));
+        assert_eq!(
+            s.underwriting.aus_recommendation,
+            Some(AusRecommendation::ApproveEligible)
+        );
+        assert_eq!(
+            s.transaction
+                .temporary_buydown
+                .as_ref()
+                .and_then(|b| b.r#type.clone()),
+            Some(TemporaryBuydownType::TwoOne)
+        );
+        assert_eq!(s.transaction.renovation_cost, Some(28000.0));
+        assert_eq!(s.transaction.energy_improvement_cost, Some(6500.0));
+        assert_eq!(s.existing_loan.agency, Some(ExistingLoanAgency::Fnma));
+        assert_eq!(s.existing_loan.months_seasoned, Some(18));
+        assert_eq!(
+            s.existing_loan
+                .payment_history
+                .as_ref()
+                .and_then(|p| p.late_payments_12_months),
+            Some(0)
+        );
+    }
+
+    #[test]
+    fn canonical_agency_fields_default_absent() {
+        let s: LoanScenario = serde_json::from_str("{}").unwrap();
+        assert_eq!(s.loan.hcltv, None);
+        assert_eq!(s.borrower.minimum_decision_credit_score, None);
+        assert_eq!(s.underwriting.path, None);
+        assert_eq!(s.transaction.renovation_cost, None);
+        assert_eq!(s.existing_loan.months_seasoned, None);
+    }
+
+    #[test]
+    fn canonical_agency_fields_validate_types() {
+        for raw in [
+            r#"{"borrower":{"minimumDecisionCreditScore":"720"}}"#,
+            r#"{"underwriting":{"identityOfInterest":"no"}}"#,
+            r#"{"transaction":{"temporaryBuydown":{"termMonths":"24"}}}"#,
+            r#"{"existingLoan":{"paymentHistory":{"current":"yes"}}}"#,
+            r#"{"property":{"ruralEligible":"yes"}}"#,
+        ] {
+            assert!(
+                serde_json::from_str::<LoanScenario>(raw).is_err(),
+                "wrong typed field must reject: {raw}"
+            );
+        }
+    }
+
+    #[test]
+    fn future_canonical_enum_values_pass_through() {
+        let s: LoanScenario = serde_json::from_str(
+            r#"{
+                "underwriting": {"path": "futureAUS", "ausRecommendation": "futureRecommendation"},
+                "existingLoan": {"agency": "futureAgency"},
+                "transaction": {"temporaryBuydown": {"type": "1.5-1"}}
+            }"#,
+        )
+        .unwrap();
+        assert_eq!(
+            s.underwriting.path,
+            Some(UnderwritingPath::Other("futureAUS".into()))
+        );
+        assert_eq!(
+            s.underwriting.aus_recommendation,
+            Some(AusRecommendation::Other("futureRecommendation".into()))
+        );
+        assert_eq!(
+            s.existing_loan.agency,
+            Some(ExistingLoanAgency::Other("futureAgency".into()))
+        );
+        assert_eq!(
+            s.transaction
+                .temporary_buydown
+                .as_ref()
+                .and_then(|b| b.r#type.clone()),
+            Some(TemporaryBuydownType::Other("1.5-1".into()))
+        );
     }
 }

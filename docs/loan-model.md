@@ -7,7 +7,12 @@ idempotent: the response depends only on this payload plus the resolved rule
 revision (`asOf`).
 
 Submitted as `loan` in `POST /api/evaluate/*` request bodies. All fields are
-optional; unknown extension fields are preserved and visible to rules.
+optional and backwards compatible; unknown extension fields are preserved and
+visible to rules. The API validates the shape of typed fields (number, boolean,
+object, or enum-like string) but does not derive missing facts or encode
+agency-specific outcomes in Rust.
+
+## Canonical shape
 
 ```jsonc
 {
@@ -25,36 +30,130 @@ optional; unknown extension fields are preserved and visible to rules.
     "interestOnly": false,
     "ltv": 80.0,
     "cltv": 80.0,
-    "dti": 36.0,
+    "hcltv": 80.0,
+    "tltv": 80.0,
+    "dti": 36.0,                      // legacy total-DTI alias; prefer totalDti in new rules
+    "totalDti": 36.0,
+    "housingExpenseRatio": 24.0,
+    "residualIncome": 2450,
     "units": 1
   },
   "property": {
     "type": "sfr",                    // sfr | condo | townhouse | multiUnit2_4 | manufactured | pud
     "occupancy": "primary",           // primary | secondHome | investment
     "state": "TX",
-    "county": "Travis",             // schema placeholder for future county-level loan limits
+    "county": "Travis",               // input for county-level loan-limit rules
     "appraisedValue": 562500,
-    "purchasePrice": 562500
+    "purchasePrice": 562500,
+    "ruralEligible": false,
+    "projectApprovalStatus": "notRequired", // approved | conditionallyApproved | notApproved | notRequired
+    "projectApprovalSource": "lender",
+    "manufacturedHomeClass": "multiWide",
+    "aduCount": 0,
+    "leasehold": false,
+    "declaredDisasterArea": false,
+    "disasterType": "femaMajor"
   },
   "borrower": {
-    "creditScore": 740,
-    "creditModel": "FICO",          // FICO | VantageScore | F10T | other string
-    "amiRatio": 75.0,               // area median income ratio, percent — drives program overlays
+    "creditScore": 740,               // representative credit score
+    "creditModel": "FICO",            // FICO | VantageScore | F10T | future string
+    "minimumDecisionCreditScore": 720,
+    "creditScoreSource": "triMerge",  // triMerge | singleBureau | jointMerged | future string
+    "householdIncome": 118000,
+    "amiRatio": 75.0,                 // area median income ratio, percent
     "firstTimeBuyer": false,
     "selfEmployed": false,
     "reservesMonths": 6,
-    "escrowWaiver": false
+    "escrowWaiver": false,
+    "homeownershipEducationComplete": false,
+    "housingCounselingComplete": false,
+    "va": {
+      "entitlementAmount": 766550,
+      "entitlementUsed": 0,
+      "coeStatus": "confirmed",       // confirmed | notConfirmed | notRequired | future string
+      "fundingFeeExempt": false
+    }
   },
   "scenario": {
     "lockTermDays": 30,
-    "programs": ["homeReady"]       // explicit program/feature overlay requests (manual attachment)
+    "programs": ["homeReady"]         // explicit program/feature overlay requests (manual attachment)
+  },
+  "underwriting": {
+    "path": "du",                     // manual | du | lpa | streamline | future string
+    "ausRecommendation": "approveEligible", // normalized AUS result; future strings pass through
+    "identityOfInterest": false,
+    "tenantLandlordRelationship": false
+  },
+  "transaction": {
+    "temporaryBuydown": {
+      "type": "2-1",                  // 1-0 | 2-1 | 3-2-1 | future string
+      "termMonths": 24,
+      "fundingSource": "seller"
+    },
+    "renovationCost": 28000,
+    "renovationType": "standard",
+    "energyImprovementCost": 6500,
+    "refinanceBenefit": {
+      "rateReductionPercent": 0.75,
+      "paymentReductionAmount": 224.75,
+      "paymentReductionPercent": 10.7
+    }
+  },
+  "existingLoan": {
+    "agency": "fnma",                 // fnma | fhlmc | fha | va | usda | nonAgency | future string
+    "type": "conventional",
+    "monthsSeasoned": 18,
+    "paymentHistory": {
+      "latePayments12Months": 0,
+      "latePayments24Months": 1,
+      "monthsSinceLastLatePayment": 14,
+      "current": true
+    },
+    "currentPayment": 2100.25,
+    "proposedPayment": 1875.50
   }
 }
 ```
 
-Rules reference paths like `loan.ltv`, `property.occupancy`, `borrower.creditScore`
-directly in ZEN expressions — e.g. `loan.ltv > 80`, `borrower.creditScore >= 700`,
-`loan.purpose == 'cashOutRefi'`.
+Rules reference paths like `loan.ltv`, `property.occupancy`,
+`borrower.creditScore`, `borrower.minimumDecisionCreditScore`,
+`underwriting.path`, `transaction.temporaryBuydown.type`, and
+`existingLoan.monthsSeasoned` directly in ZEN expressions.
+
+## Contract notes
+
+- **Credit variants** — `borrower.creditScore` remains the representative-score
+  field used by existing rules. `borrower.minimumDecisionCreditScore` is the
+  agency decision-score variant (MDCS-style input). `creditModel` and
+  `creditScoreSource` describe the score input; they are facts, not eligibility
+  outcomes.
+- **Ratio variants** — `ltv`, `cltv`, `hcltv`, and `tltv` are independent
+  caller-supplied ratio facts. `dti` is the legacy total-DTI alias; new rules
+  should use `totalDti`. `housingExpenseRatio` and `residualIncome` are separate
+  inputs. The pipeline does not calculate one ratio from another.
+- **Underwriting** — `underwriting.path` normalizes manual, DU, LPA, and
+  streamline paths. `ausRecommendation` uses normalized labels such as
+  `approveEligible`, `approveIneligible`, `accept`, `caution`, `refer`,
+  `referWithCaution`, `ineligible`, or `outOfScope`; future/source-specific
+  strings pass through so the contract remains additive.
+- **Transactions and refinance** — temporary-buydown, renovation, energy, and
+  payment/rate-reduction inputs are facts only. Streamline/net-tangible-benefit
+  decisions belong in rules content.
+- **Existing loan** — seasoning, payment-history, agency/type, and current vs
+  proposed payment support IRRRL/streamline-style rules without storing note
+  dates, loan numbers, or other identifiers.
+- **Property/project** — rural eligibility, project approval, manufactured-home
+  class, ADU count, leasehold, and disaster classifications are caller/source
+  supplied facts. Geocoding, county-limit lookup, residual-income calculation,
+  AUS interpretation, and other derivation remain explicit follow-up automation,
+  not hidden eval-time behavior.
+- **Enum-like strings** — documented values are the canonical vocabulary. Where
+  the Rust type has an `Other` string variant, unknown future strings validate
+  and pass through unchanged; finite enums such as `loan.purpose`, `loan.type`,
+  `property.type`, and `property.occupancy` still reject unknown values.
+- **Golden fixture** — `tests/fixtures/canonical_agency_loan.json` is a maximal
+  schema-coverage fixture, not a realistic borrower scenario. It proves parse,
+  type-validation, and ZEN visibility for the canonical facts.
 
 ## Evaluation-injected product context and term bucketing
 
