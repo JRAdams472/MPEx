@@ -325,7 +325,7 @@ async fn previously_undecided_products_now_compose() {
         &app,
         loan(json!({
             "loan": {"type": "va", "termMonths": 360, "ltv": 95.0},
-            "borrower": {"creditScore": 640}
+            "borrower": {"creditScore": 640, "va": {"coeStatus": "confirmed", "entitlementAmount": 36000, "entitlementUsed": 0}}
         })),
     )
     .await;
