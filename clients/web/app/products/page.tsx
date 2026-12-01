@@ -44,6 +44,7 @@ export default function ProductsPage() {
               <TableCell>Code</TableCell>
               <TableCell>Name</TableCell>
               <TableCell>Loan type</TableCell>
+              <TableCell>Agency</TableCell>
               <TableCell>Amortization</TableCell>
               <TableCell align="right">Bucket anchor (mo)</TableCell>
               <TableCell>Rate source</TableCell>
@@ -68,6 +69,7 @@ export default function ProductsPage() {
                 </TableCell>
                 <TableCell>{p.name}</TableCell>
                 <TableCell>{p.loanType}</TableCell>
+                <TableCell>{p.agency ?? "—"}</TableCell>
                 <TableCell>{p.amortization}</TableCell>
                 <TableCell align="right">{p.termMonths}</TableCell>
                 <TableCell>

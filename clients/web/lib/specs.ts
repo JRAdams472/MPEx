@@ -212,6 +212,7 @@ export interface ProgramDraft {
   kind: "program" | "feature";
   loanTypes: string[];
   amortization: string[];
+  agencies: string[];
   attachmentMode: "manual" | "auto" | "both";
   autoWhen: string;
   suppressReasons: string;
@@ -219,6 +220,7 @@ export interface ProgramDraft {
   additionalRules: ProgramRuleDraft[];
   suppressGroups: string;
   matrices: string;
+  metadata?: unknown;
 }
 
 function csvList(raw: string): string[] {
@@ -232,6 +234,7 @@ export function specToProgramDraft(spec: ProgramSpec): ProgramDraft {
     kind: spec.kind ?? "program",
     loanTypes: spec.appliesTo?.loanTypes ?? [],
     amortization: spec.appliesTo?.amortization ?? [],
+    agencies: spec.appliesTo?.agencies ?? [],
     attachmentMode: spec.attachment.mode,
     autoWhen: spec.attachment.autoWhen ?? "",
     suppressReasons: (spec.eligibility?.suppressReasons ?? []).join(", "),
@@ -249,6 +252,7 @@ export function specToProgramDraft(spec: ProgramSpec): ProgramDraft {
     })),
     suppressGroups: (spec.pricing?.suppressGroups ?? []).join(", "),
     matrices: (spec.pricing?.matrices ?? []).join(", "),
+    metadata: spec.metadata,
   };
 }
 
@@ -325,10 +329,11 @@ export function programDraftToSpec(draft: ProgramDraft): {
   const matrices = csvList(draft.matrices);
 
   const appliesTo =
-    draft.loanTypes.length > 0 || draft.amortization.length > 0
+    draft.loanTypes.length > 0 || draft.amortization.length > 0 || draft.agencies.length > 0
       ? {
           ...(draft.loanTypes.length > 0 ? { loanTypes: draft.loanTypes } : {}),
           ...(draft.amortization.length > 0 ? { amortization: draft.amortization } : {}),
+          ...(draft.agencies.length > 0 ? { agencies: draft.agencies } : {}),
         }
       : undefined;
   const eligibility =
@@ -360,6 +365,7 @@ export function programDraftToSpec(draft: ProgramDraft): {
       },
       ...(eligibility ? { eligibility } : {}),
       ...(pricing ? { pricing } : {}),
+      ...(draft.metadata !== undefined ? { metadata: draft.metadata } : {}),
     },
     errors: [],
   };

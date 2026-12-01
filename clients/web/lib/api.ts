@@ -79,6 +79,7 @@ export interface Product {
   loanType: string;
   amortization: string;
   termMonths: number;
+  agency?: string;
   description: string;
   active: boolean;
   /** MND index label when this is a base product; null otherwise. */
@@ -357,6 +358,7 @@ export interface ProgramSpec {
   appliesTo?: {
     loanTypes?: string[];
     amortization?: string[];
+    agencies?: string[];
   };
   attachment: {
     mode: "manual" | "auto" | "both";
@@ -371,6 +373,7 @@ export interface ProgramSpec {
     suppressGroups?: string[];
     matrices?: string[];
   };
+  metadata?: unknown;
 }
 
 export interface RateSheetSpec {

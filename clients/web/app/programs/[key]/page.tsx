@@ -43,6 +43,7 @@ import { useMe } from "@/lib/me";
 
 const LOAN_TYPES = ["conventional", "fha", "va", "usda", "jumbo"];
 const AMORTIZATION = ["fixed", "arm"];
+const AGENCIES = ["fnma", "fhlmc", "gnma-fha", "gnma-va", "gnma-usda", "non-agency"];
 const ATTACHMENT_MODES = ["manual", "auto", "both"] as const;
 
 function emptyDraft(code: string): ProgramDraft {
@@ -52,6 +53,7 @@ function emptyDraft(code: string): ProgramDraft {
     kind: "program",
     loanTypes: [],
     amortization: [],
+    agencies: [],
     attachmentMode: "manual",
     autoWhen: "",
     suppressReasons: "",
@@ -116,7 +118,7 @@ export default function ProgramDetailPage() {
     onSuccess: () => queryClient.invalidateQueries(),
   });
 
-  const toggleInList = (field: "loanTypes" | "amortization", value: string) => {
+  const toggleInList = (field: "loanTypes" | "amortization" | "agencies", value: string) => {
     const current = form[field];
     update({
       [field]: current.includes(value)
@@ -243,6 +245,24 @@ export default function ProgramDetailPage() {
                       size="small"
                       checked={form.amortization.includes(t)}
                       onChange={() => toggleInList("amortization", t)}
+                    />
+                  }
+                  label={t}
+                />
+              ))}
+            </FormGroup>
+          </Box>
+          <Box>
+            <FormLabel component="legend">Agencies</FormLabel>
+            <FormGroup row>
+              {AGENCIES.map((t) => (
+                <FormControlLabel
+                  key={t}
+                  control={
+                    <Checkbox
+                      size="small"
+                      checked={form.agencies.includes(t)}
+                      onChange={() => toggleInList("agencies", t)}
                     />
                   }
                   label={t}

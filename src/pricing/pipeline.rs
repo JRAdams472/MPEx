@@ -125,8 +125,8 @@ pub async fn evaluate_pricing(
 ) -> Result<PricingReport, AppError> {
     let started = std::time::Instant::now();
 
-    let known: Vec<(String, String, String, String, i32)> = sqlx::query_as(
-        "SELECT code, name, amortization, loan_type, term_months
+    let known: Vec<(String, String, String, String, i32, String)> = sqlx::query_as(
+        "SELECT code, name, amortization, loan_type, term_months, agency
          FROM products WHERE code = ANY($1) ORDER BY code",
     )
     .bind(params.products)
@@ -135,7 +135,7 @@ pub async fn evaluate_pricing(
     let mut unpriced: Vec<UnpricedProduct> = params
         .products
         .iter()
-        .filter(|c| !known.iter().any(|(k, _, _, _, _)| k == *c))
+        .filter(|c| !known.iter().any(|(k, _, _, _, _, _)| k == *c))
         .map(|c| UnpricedProduct {
             product: ProductRef {
                 code: c.clone(),
@@ -186,13 +186,14 @@ pub async fn evaluate_pricing(
     let overlay_keys = crate::pricing::overlays::overlay_matrix_keys(&snapshot.programs);
 
     let mut jobs = Vec::new();
-    for (code, name, amortization, loan_type, term_months) in known {
+    for (code, name, amortization, loan_type, term_months, agency) in known {
         let product_ctx = crate::pricing::inject_product(
             &loan_ctx,
             &code,
             &loan_type,
             &amortization,
             term_months,
+            &agency,
         );
         let product = ProductRef { code, name };
         let overlays = OverlayCtx {
@@ -349,7 +350,13 @@ fn build_job(
     }
     // Per-product overlay filtering (MPE-345): appliesTo matches the loan
     // type and this product's amortization.
-    let attached = crate::pricing::overlays::for_product(loan_attached, product_ctx, amortization);
+    let agency = product_ctx
+        .get("product")
+        .and_then(|p| p.get("agency"))
+        .and_then(Value::as_str)
+        .unwrap_or("non-agency");
+    let attached =
+        crate::pricing::overlays::for_product(loan_attached, product_ctx, amortization, agency);
     let suppressed_groups = crate::pricing::overlays::suppressed_groups(&attached);
     // Overlay-scoped matrices activate only when their declaring program is
     // attached to this product; every other matrix is always-on.

@@ -106,7 +106,8 @@ per-product graph logic.
   "kind": "program",                // program | feature
   "appliesTo": {                    // optional attachment filter
     "loanTypes": ["conventional"],  //   matched against loan.type
-    "amortization": ["fixed"]       //   matched against the product (it IS the curve)
+    "amortization": ["fixed"],      //   matched against the product (it IS the curve)
+    "agencies": ["fnma"]            //   matched against products.agency (MPE-364)
   },
   "attachment": {
     "mode": "both",                 // manual | auto | both
@@ -134,7 +135,7 @@ per-product graph logic.
 
 - **Attachment** resolves per request: manual (`scenario.programs[]`) when the
   mode allows, auto (`autoWhen`) otherwise — then `appliesTo` filters per
-  product. Pure function of snapshot + loan; every outcome carries
+  product (including agency). Pure function of snapshot + loan; every outcome carries
   `programs[{code, source}]` provenance, and the eligibility report carries
   loan-level `programAttachments[{code, source, reason}]` for sandbox preview.
   `/programs` + `/programs/{code}` author the spec as structured form sections

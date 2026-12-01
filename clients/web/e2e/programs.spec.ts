@@ -15,6 +15,8 @@ test("programs list → editor loads the seeded overlay spec", async ({ page }) 
   await expect(page.getByLabel("Suppress reason ids")).toHaveValue("ltv.max");
   await expect(page.getByLabel("Suppress exclusion groups")).toHaveValue("ficoLtv");
   await expect(page.getByLabel("Overlay-scoped matrices")).toHaveValue("llpa.homeReady.cap");
+  await expect(page.getByLabel("fnma")).toBeChecked();
+  await expect(page.getByLabel("fhlmc")).not.toBeChecked();
 
   await page.getByLabel("Program name").fill("Fannie Mae HomeReady — edited");
   await expect(page.getByRole("button", { name: "Save draft" })).toBeEnabled();

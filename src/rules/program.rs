@@ -24,6 +24,12 @@ pub struct ProgramSpec {
     pub eligibility: Option<EligibilityDelta>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pricing: Option<PricingDelta>,
+    /// Descriptive, non-evaluated program metadata (process-only effects
+    /// such as appraisal/documentation requirements). Never interpreted by
+    /// the pipeline; carried so catalog authors can keep fidelity notes with
+    /// the artifact (MPE-364).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub metadata: Option<Value>,
 }
 
 fn default_kind() -> String {
@@ -40,6 +46,10 @@ pub struct AppliesTo {
     /// against the product's amortization, since the product IS the curve.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub amortization: Option<Vec<String>>,
+    /// Agencies the overlay applies to — matched against the product's
+    /// agency metadata (MPE-364).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agencies: Option<Vec<String>>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -158,9 +168,13 @@ impl ProgramSpec {
             }
         }
         if let Some(applies) = &self.applies_to {
-            for list in [applies.loan_types.as_ref(), applies.amortization.as_ref()]
-                .into_iter()
-                .flatten()
+            for list in [
+                applies.loan_types.as_ref(),
+                applies.amortization.as_ref(),
+                applies.agencies.as_ref(),
+            ]
+            .into_iter()
+            .flatten()
             {
                 if list.is_empty() {
                     return Err("appliesTo lists must be non-empty when present".into());
@@ -171,6 +185,23 @@ impl ProgramSpec {
                     if a != "fixed" && a != "arm" {
                         return Err(format!(
                             "appliesTo.amortization entries must be fixed|arm, got {a:?}"
+                        ));
+                    }
+                }
+            }
+            const AGENCIES: [&str; 6] = [
+                "fnma",
+                "fhlmc",
+                "gnma-fha",
+                "gnma-va",
+                "gnma-usda",
+                "non-agency",
+            ];
+            if let Some(agencies) = &applies.agencies {
+                for agency in agencies {
+                    if !AGENCIES.contains(&agency.as_str()) {
+                        return Err(format!(
+                            "appliesTo.agencies entries must be one of {AGENCIES:?}, got {agency:?}"
                         ));
                     }
                 }
@@ -254,7 +285,12 @@ fn validate_reason_id(id: &str) -> Result<(), String> {
 /// True when this program may attach to a loan/product pair — loan types
 /// match the loan, amortization matches the product (the product is the
 /// curve, so amortization is its attribute).
-pub fn applies_to(spec: &ProgramSpec, loan_type: Option<&str>, product_amortization: &str) -> bool {
+pub fn applies_to(
+    spec: &ProgramSpec,
+    loan_type: Option<&str>,
+    product_amortization: &str,
+    product_agency: &str,
+) -> bool {
     let Some(applies) = &spec.applies_to else {
         return true;
     };
@@ -266,6 +302,11 @@ pub fn applies_to(spec: &ProgramSpec, loan_type: Option<&str>, product_amortizat
     }
     if let Some(amort) = &applies.amortization {
         if !amort.iter().any(|a| a == product_amortization) {
+            return false;
+        }
+    }
+    if let Some(agencies) = &applies.agencies {
+        if !agencies.iter().any(|a| a == product_agency) {
             return false;
         }
     }
@@ -360,9 +401,9 @@ mod tests {
     #[test]
     fn applies_to_matches_loan_type_and_amortization() {
         let spec = ProgramSpec::parse(&valid_spec(), "homeReady").unwrap();
-        assert!(applies_to(&spec, Some("conventional"), "fixed"));
-        assert!(!applies_to(&spec, Some("fha"), "fixed"));
-        assert!(!applies_to(&spec, Some("conventional"), "arm"));
-        assert!(!applies_to(&spec, None, "fixed"));
+        assert!(applies_to(&spec, Some("conventional"), "fixed", "fnma"));
+        assert!(!applies_to(&spec, Some("fha"), "fixed", "fnma"));
+        assert!(!applies_to(&spec, Some("conventional"), "arm", "fnma"));
+        assert!(!applies_to(&spec, None, "fixed", "fnma"));
     }
 }
