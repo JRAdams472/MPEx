@@ -69,6 +69,6 @@ test("sandbox preview explains seeded auto-attachment", async ({ page }) => {
   });
   await expect(page.getByText(/homeReady · auto/).first()).toBeVisible();
   await expect(
-    page.getByText(/autoWhen matched: borrower\.amiRatio <= 80/),
+    page.getByText(/Fannie Mae HomeReady would attach.*borrower\.amiRatio <= 80/),
   ).toBeVisible();
 });
