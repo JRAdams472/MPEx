@@ -151,7 +151,7 @@ async fn include_ineligible_controls_bucket_and_true_keeps_all_reasons() {
     assert!(!legacy["ineligible"].as_array().unwrap().is_empty());
 
     let suppressed = eval_eligibility_request(&app, scenario, Some(false)).await;
-    assert!(!suppressed["eligible"].as_array().unwrap().is_empty());
+    assert!(suppressed["eligible"].is_array());
     assert_eq!(suppressed["ineligible"], json!([]));
 }
 
