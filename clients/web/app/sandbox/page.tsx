@@ -404,6 +404,7 @@ export default function SandboxPage() {
               label="Programs (comma-sep)"
               value={fields.programs}
               onChange={set("programs")}
+              helperText="Manual overlay codes"
             />
           </Box>
 
@@ -513,6 +514,28 @@ export default function SandboxPage() {
                 Eligibility — revision {elig.revision} ·{" "}
                 {elig.elapsedMs.toFixed(1)} ms · env {env}
               </Typography>
+              {elig.programAttachments && elig.programAttachments.length > 0 && (
+                <Box sx={{ mb: 2, p: 1.5, border: 1, borderColor: "divider", borderRadius: 1 }}>
+                  <Typography variant="subtitle2" gutterBottom>
+                    Program attachment preview
+                  </Typography>
+                  <Stack spacing={0.75}>
+                    {elig.programAttachments.map((p) => (
+                      <Box key={p.code} sx={{ display: "flex", alignItems: "center", gap: 1 }}>
+                        <Chip
+                          label={`${p.code} · ${p.source}`}
+                          size="small"
+                          color={p.source === "auto" ? "info" : "secondary"}
+                          variant="outlined"
+                        />
+                        <Typography variant="body2">
+                          {p.name} would attach to this loan — {p.reason}
+                        </Typography>
+                      </Box>
+                    ))}
+                  </Stack>
+                </Box>
+              )}
               <Stack
                 direction="row"
                 spacing={1}

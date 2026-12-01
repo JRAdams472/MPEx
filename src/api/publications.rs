@@ -23,13 +23,15 @@ pub async fn list(State(state): State<AppState>) -> Result<Json<Value>, AppError
             i64,
             i64,
             i64,
+            i64,
         ),
     >(
         "SELECT p.id, p.label, p.status, p.published_at, p.env,
                 (SELECT count(*) FROM decisions d WHERE d.publication_id = p.id),
                 (SELECT count(*) FROM expressions e WHERE e.publication_id = p.id),
                 (SELECT count(*) FROM matrices m WHERE m.publication_id = p.id),
-                (SELECT count(*) FROM rate_sheets s WHERE s.publication_id = p.id)
+                (SELECT count(*) FROM rate_sheets s WHERE s.publication_id = p.id),
+                (SELECT count(*) FROM programs pr WHERE pr.publication_id = p.id)
          FROM publications p ORDER BY p.published_at DESC",
     )
     .fetch_all(&state.pool)
@@ -47,6 +49,7 @@ pub async fn list(State(state): State<AppState>) -> Result<Json<Value>, AppError
                 expression_count,
                 matrix_count,
                 rate_sheet_count,
+                program_count,
             )| {
                 json!({
                     "id": id,
@@ -58,6 +61,7 @@ pub async fn list(State(state): State<AppState>) -> Result<Json<Value>, AppError
                     "expressionCount": expression_count,
                     "matrixCount": matrix_count,
                     "rateSheetCount": rate_sheet_count,
+                    "programCount": program_count,
                 })
             },
         )
@@ -99,6 +103,11 @@ pub async fn get(
             .bind(id)
             .fetch_all(&state.pool)
             .await?;
+    let programs: Vec<String> =
+        sqlx::query_scalar("SELECT key FROM programs WHERE publication_id = $1 ORDER BY key")
+            .bind(id)
+            .fetch_all(&state.pool)
+            .await?;
 
     // The stamped key set is also the diff vs the prior publication — publish
     // only stamps drafts whose content changed.
@@ -112,6 +121,7 @@ pub async fn get(
         "expressions": expressions,
         "matrices": matrices,
         "rateSheets": rate_sheets,
+        "programs": programs,
     })))
 }
 

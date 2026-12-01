@@ -65,10 +65,24 @@ pub struct EligibilityOutcome {
 
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
+pub struct ProgramAttachmentPreview {
+    pub code: String,
+    pub name: String,
+    /// manual = requested in scenario.programs; auto = autoWhen matched.
+    pub source: String,
+    /// Human-readable attachment cause for the sandbox preview.
+    pub reason: String,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct EligibilityReport {
     pub revision: String,
     pub eligible: Vec<EligibilityOutcome>,
     pub ineligible: Vec<EligibilityOutcome>,
+    /// Loan-level overlay attachment preview, before per-product appliesTo
+    /// filtering (MPE-348).
+    pub program_attachments: Vec<ProgramAttachmentPreview>,
     pub elapsed_ms: f64,
 }
 
@@ -154,6 +168,10 @@ pub async fn evaluate_eligibility(
     };
     let loan_ctx = crate::pricing::overlays::inject_limits(loan, conforming);
     let snapshot_programs = snapshot.programs.as_slice();
+    // Attachment itself is product-neutral and identical for every product:
+    // resolve once, then let each product apply its own appliesTo filter.
+    let loan_attachments =
+        crate::pricing::overlays::resolve_attachments(&loan_ctx, snapshot_programs);
 
     // zen Variable is Rc-based (!Send), so each evaluation runs on a
     // spawn_blocking thread with its own current-thread runtime — products
@@ -175,7 +193,7 @@ pub async fn evaluate_eligibility(
             // the blocking task so the eval stays under the request trace.
             let parent = tracing::Span::current();
             let loan_ctx = loan_ctx.clone();
-            let programs: Vec<crate::rules::snapshot::ProgramMeta> = snapshot_programs.to_vec();
+            let loan_attachments = loan_attachments.clone();
             tokio::task::spawn_blocking(move || {
                 let span = tracing::info_span!(
                     parent: &parent,
@@ -199,7 +217,7 @@ pub async fn evaluate_eligibility(
                     term_months,
                 );
                 let attached = crate::pricing::overlays::for_product(
-                    &crate::pricing::overlays::resolve_attachments(&loan_ctx, &programs),
+                    &loan_attachments,
                     &product_ctx,
                     &amortization,
                 );
@@ -347,6 +365,22 @@ pub async fn evaluate_eligibility(
         .record("eligible", eligible.len())
         .record("ineligible", ineligible.len())
         .record("elapsed_ms", elapsed_ms);
+    let program_attachments = loan_attachments
+        .iter()
+        .map(|p| ProgramAttachmentPreview {
+            code: p.key.clone(),
+            name: p.spec.name.clone(),
+            source: p.source.to_string(),
+            reason: if p.source == "manual" {
+                "requested in scenario.programs".to_string()
+            } else {
+                format!(
+                    "autoWhen matched: {}",
+                    p.spec.attachment.auto_when.as_deref().unwrap_or("")
+                )
+            },
+        })
+        .collect();
     Ok(EligibilityReport {
         revision: match revision {
             EvalRevision::Latest => "latest".to_string(),
@@ -355,6 +389,7 @@ pub async fn evaluate_eligibility(
         },
         eligible,
         ineligible,
+        program_attachments,
         elapsed_ms,
     })
 }

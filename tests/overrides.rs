@@ -26,6 +26,7 @@ const PRODUCT: &str = "OVRTEST";
 const DECISION_KEY: &str = "eligibility.OVRTEST";
 const EXPR_KEY: &str = "expr.ovr.ok";
 const MATRIX_KEY: &str = "llpa.ovr.test";
+const PROG_KEY: &str = "ovrProgram";
 const OVR_KEY: &str = "ovr.test.flip";
 
 fn make_app(pool: &PgPool) -> (Router, Arc<SnapshotStore>) {
@@ -187,6 +188,7 @@ async fn cleanup(pool: &PgPool) {
         ("decisions", DECISION_KEY),
         ("expressions", EXPR_KEY),
         ("matrices", MATRIX_KEY),
+        ("programs", PROG_KEY),
     ] {
         sqlx::query(&format!("DELETE FROM {table} WHERE key = $1"))
             .bind(key)
@@ -302,6 +304,36 @@ async fn put_validates_target_and_pointer() {
         json!("((("),
     )
     .await;
+    assert_eq!(s, StatusCode::BAD_REQUEST, "{b}");
+
+    // Programs are override targets too (MPE-348): scalar patches validate
+    // against the patched ProgramSpec, including the key/code invariant.
+    let (s, b) = call(
+        &app,
+        "PUT",
+        &format!("/api/programs/{PROG_KEY}"),
+        Some(json!({
+            "spec": {
+                "code": PROG_KEY,
+                "name": "Override Program",
+                "kind": "program",
+                "attachment": {"mode": "manual"}
+            }
+        })),
+    )
+    .await;
+    assert_eq!(s, StatusCode::OK, "{b}");
+    let (s, b) = put_override(
+        &app,
+        OVR_KEY,
+        "program",
+        PROG_KEY,
+        "/name",
+        json!("Patched"),
+    )
+    .await;
+    assert_eq!(s, StatusCode::OK, "{b}");
+    let (s, b) = put_override(&app, OVR_KEY, "program", PROG_KEY, "/code", json!("wrong")).await;
     assert_eq!(s, StatusCode::BAD_REQUEST, "{b}");
 }
 

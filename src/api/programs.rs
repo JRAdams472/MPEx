@@ -26,29 +26,56 @@ pub async fn list(
     let env = super::parse_env(q.env.as_deref())?;
     let programs = match super::parse_admin_as_of(q.as_of.as_deref())? {
         None => {
-            let rows = sqlx::query_as::<_, (String, DateTime<Utc>, bool)>(
+            let rows = sqlx::query_as::<
+                _,
+                (
+                    String,
+                    DateTime<Utc>,
+                    bool,
+                    Option<String>,
+                    Option<String>,
+                    Option<String>,
+                ),
+            >(
                 "SELECT p.key, p.updated_at,
                         EXISTS (SELECT 1 FROM programs pub
                                 WHERE pub.key = p.key AND pub.status = 'published'
-                                  AND pub.env = 'dev')
+                                  AND pub.env = 'dev'),
+                        p.spec->>'name', p.spec->>'kind', p.spec->'attachment'->>'mode'
                  FROM programs p WHERE p.status = 'draft' ORDER BY p.key",
             )
             .fetch_all(&state.pool)
             .await?;
             rows.into_iter()
-                .map(|(key, updated_at, has_published)| {
-                    json!({
-                        "key": key,
-                        "status": "draft",
-                        "updatedAt": updated_at,
-                        "hasPublished": has_published,
-                    })
-                })
+                .map(
+                    |(key, updated_at, has_published, name, kind, attachment_mode)| {
+                        json!({
+                            "key": key,
+                            "status": "draft",
+                            "updatedAt": updated_at,
+                            "hasPublished": has_published,
+                            "name": name,
+                            "kind": kind,
+                            "attachmentMode": attachment_mode,
+                        })
+                    },
+                )
                 .collect::<Vec<_>>()
         }
         Some(ts) => {
-            let rows = sqlx::query_as::<_, (String, Option<DateTime<Utc>>, Option<Uuid>)>(
-                "SELECT DISTINCT ON (key) key, published_at, publication_id
+            let rows = sqlx::query_as::<
+                _,
+                (
+                    String,
+                    Option<DateTime<Utc>>,
+                    Option<Uuid>,
+                    Option<String>,
+                    Option<String>,
+                    Option<String>,
+                ),
+            >(
+                "SELECT DISTINCT ON (key) key, published_at, publication_id,
+                        spec->>'name', spec->>'kind', spec->'attachment'->>'mode'
                  FROM programs
                  WHERE status = 'published' AND published_at <= $1 AND env = $2
                  ORDER BY key, published_at DESC",
@@ -58,14 +85,19 @@ pub async fn list(
             .fetch_all(&state.pool)
             .await?;
             rows.into_iter()
-                .map(|(key, published_at, publication_id)| {
-                    json!({
-                        "key": key,
-                        "status": "published",
-                        "publishedAt": published_at,
-                        "publicationId": publication_id,
-                    })
-                })
+                .map(
+                    |(key, published_at, publication_id, name, kind, attachment_mode)| {
+                        json!({
+                            "key": key,
+                            "status": "published",
+                            "publishedAt": published_at,
+                            "publicationId": publication_id,
+                            "name": name,
+                            "kind": kind,
+                            "attachmentMode": attachment_mode,
+                        })
+                    },
+                )
                 .collect()
         }
     };
@@ -106,22 +138,51 @@ pub async fn get(
     Path(key): Path<String>,
 ) -> Result<Json<Value>, AppError> {
     super::validate::validate_key(&key)?;
-    // The draft is the working document; fall back to the latest published
-    // row so a never-drafted published program is still viewable.
-    let row = sqlx::query_as::<_, ProgramRow>(&format!(
-        "SELECT {ROW_COLS} FROM programs
-         WHERE key = $1 AND (status = 'draft' OR status = 'published')
-         ORDER BY CASE status WHEN 'draft' THEN 0 ELSE 1 END,
-                  published_at DESC NULLS LAST
-         LIMIT 1"
+    let draft = sqlx::query_as::<_, ProgramRow>(&format!(
+        "SELECT {ROW_COLS} FROM programs WHERE key = $1 AND status = 'draft'"
     ))
     .bind(&key)
     .fetch_optional(&state.pool)
     .await?;
-    match row {
-        Some(row) => Ok(Json(row_json(row))),
-        None => Err(AppError::NotFound(format!("program {key} not found"))),
+    let published = sqlx::query_as::<_, ProgramRow>(&format!(
+        "SELECT {ROW_COLS} FROM programs
+             WHERE key = $1 AND status = 'published' AND env = 'dev'
+             ORDER BY published_at DESC LIMIT 1"
+    ))
+    .bind(&key)
+    .fetch_optional(&state.pool)
+    .await?;
+    if draft.is_none() && published.is_none() {
+        return Err(AppError::NotFound(format!("program {key}")));
     }
+
+    let history =
+        sqlx::query_as::<_, (Option<DateTime<Utc>>, Option<Uuid>, Option<String>, String)>(
+            "SELECT pr.published_at, pr.publication_id, p.label, pr.env
+         FROM programs pr LEFT JOIN publications p ON p.id = pr.publication_id
+         WHERE pr.key = $1 AND pr.status = 'published'
+         ORDER BY pr.published_at DESC",
+        )
+        .bind(&key)
+        .fetch_all(&state.pool)
+        .await?
+        .into_iter()
+        .map(|(published_at, publication_id, label, env)| {
+            json!({
+                "publishedAt": published_at,
+                "publicationId": publication_id,
+                "publicationLabel": label,
+                "env": env,
+            })
+        })
+        .collect::<Vec<_>>();
+
+    Ok(Json(json!({
+        "key": key,
+        "draft": draft.map(row_json),
+        "published": published.map(row_json),
+        "history": history,
+    })))
 }
 
 #[derive(Debug, Deserialize)]

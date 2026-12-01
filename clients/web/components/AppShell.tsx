@@ -13,6 +13,7 @@ import Divider from "@mui/material/Divider";
 import Button from "@mui/material/Button";
 import DashboardIcon from "@mui/icons-material/Dashboard";
 import InventoryIcon from "@mui/icons-material/Inventory2";
+import WorkspacePremiumIcon from "@mui/icons-material/WorkspacePremium";
 import AccountTreeIcon from "@mui/icons-material/AccountTree";
 import FunctionsIcon from "@mui/icons-material/Functions";
 import GridOnIcon from "@mui/icons-material/GridOn";
@@ -39,6 +40,7 @@ const DRAWER_WIDTH = 232;
 const NAV = [
   { href: "/", label: "Dashboard", icon: <DashboardIcon /> },
   { href: "/products", label: "Products", icon: <InventoryIcon /> },
+  { href: "/programs", label: "Programs", icon: <WorkspacePremiumIcon /> },
   { href: "/decisions", label: "Decisions", icon: <AccountTreeIcon /> },
   { href: "/expressions", label: "Expressions", icon: <FunctionsIcon /> },
   { href: "/matrices", label: "Matrices", icon: <GridOnIcon /> },

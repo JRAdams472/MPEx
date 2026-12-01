@@ -54,6 +54,7 @@ export default function PublishDialog({
         ["expressions", result.expressions?.length ?? result.expressionCount ?? 0],
         ["matrices", result.matrices?.length ?? 0],
         ["rate sheets", result.rateSheets?.length ?? 0],
+        ["programs", result.programs?.length ?? result.programCount ?? 0],
       ]
     : [];
 

@@ -77,7 +77,7 @@ scoped to one lane.
 | `PUT /api/rate-sheets/{key}` | Upsert draft (`{spec}`; spec validated) |
 | `DELETE /api/rate-sheets/{key}` | Delete draft only |
 | `GET /api/programs[?asOf=&env=]` | Draft list, or published snapshot at `asOf` |
-| `GET /api/programs/{key}` | Draft row, falling back to latest published |
+| `GET /api/programs/{key}` | `{draft, published, history[]}` |
 | `PUT /api/programs/{key}` | Upsert draft (`{spec}`; spec validated — code matches key, ZEN expressions compile) |
 | `DELETE /api/programs/{key}` | Delete draft only |
 | `GET /api/overrides[?asOf=&env=]` | Draft list, or published snapshot at `asOf` |
@@ -135,7 +135,10 @@ per-product graph logic.
 - **Attachment** resolves per request: manual (`scenario.programs[]`) when the
   mode allows, auto (`autoWhen`) otherwise — then `appliesTo` filters per
   product. Pure function of snapshot + loan; every outcome carries
-  `programs[{code, source}]` provenance.
+  `programs[{code, source}]` provenance, and the eligibility report carries
+  loan-level `programAttachments[{code, source, reason}]` for sandbox preview.
+  `/programs` + `/programs/{code}` author the spec as structured form sections
+  (identity/scope, attachment, eligibility deltas, pricing declarations).
 - **`limits.conforming`**: the pipeline evaluates the `limits.conforming`
   matrix once per request and injects it into the eval context, so overlay
   expressions (and any decision) can key on it — the High Balance auto-attach

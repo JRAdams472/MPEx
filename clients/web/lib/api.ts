@@ -146,6 +146,8 @@ export interface ArtifactListItem {
   kind?: string;
   productCode?: string | null;
   description?: string;
+  name?: string;
+  attachmentMode?: string;
   status: "draft" | "published";
   updatedAt?: string;
   publishedAt?: string | null;
@@ -188,7 +190,8 @@ export type OverrideTargetKind =
   | "decision"
   | "expression"
   | "matrix"
-  | "rate_sheet";
+  | "rate_sheet"
+  | "program";
 
 export interface OverrideListItem extends ArtifactListItem {
   targetKind: OverrideTargetKind;
@@ -278,6 +281,7 @@ export const AUDIT_TABLES = [
   "expressions",
   "matrices",
   "rate_sheets",
+  "programs",
   "publications",
   "role_grants",
   "products",
@@ -318,10 +322,12 @@ export interface Publication {
   expressionCount?: number;
   matrixCount?: number;
   rateSheetCount?: number;
+  programCount?: number;
   decisions?: string[];
   expressions?: string[];
   matrices?: string[];
   rateSheets?: string[];
+  programs?: string[];
   overrideCount?: number;
   overrides?: string[];
 }
@@ -342,6 +348,29 @@ export interface MatrixSpec {
   priority?: number;
   /** camelCase group handle a program overlay can suppress by (MPE-342). */
   exclusionGroup?: string;
+}
+
+export interface ProgramSpec {
+  code: string;
+  name: string;
+  kind?: "program" | "feature";
+  appliesTo?: {
+    loanTypes?: string[];
+    amortization?: string[];
+  };
+  attachment: {
+    mode: "manual" | "auto" | "both";
+    autoWhen?: string;
+  };
+  eligibility?: {
+    suppressReasons?: string[];
+    relax?: Array<{ reasonId: string; when: string; message: string }>;
+    additionalRules?: Array<{ when: string; reasonId: string; message: string }>;
+  };
+  pricing?: {
+    suppressGroups?: string[];
+    matrices?: string[];
+  };
 }
 
 export interface RateSheetSpec {
@@ -397,6 +426,10 @@ export interface ProgramAttachment {
   source: string;
 }
 
+export interface ProgramAttachmentPreview extends ProgramAttachment {
+  reason: string;
+}
+
 export interface EligibilityOutcome {
   product: { code: string; name: string };
   eligible: boolean;
@@ -412,6 +445,7 @@ export interface EligibilityReport {
   revision: string;
   eligible: EligibilityOutcome[];
   ineligible: EligibilityOutcome[];
+  programAttachments?: ProgramAttachmentPreview[];
   elapsedMs: number;
 }
 
@@ -475,6 +509,16 @@ export interface EvalOptions {
 
 export const endpoints = {
   products: () => apiGet<{ products: Product[] }>("/api/products"),
+  programs: (asOf?: string, env?: Env) =>
+    apiGet<{ programs: ArtifactListItem[] }>(
+      `/api/programs${listQuery(asOf, env)}`,
+    ),
+  program: (key: string) =>
+    apiGet<ArtifactDetail>(`/api/programs/${encodeURIComponent(key)}`),
+  saveProgram: (key: string, body: unknown) =>
+    apiPut<ArtifactRow>(`/api/programs/${encodeURIComponent(key)}`, body),
+  deleteProgram: (key: string) =>
+    apiDelete(`/api/programs/${encodeURIComponent(key)}`),
   decisions: (asOf?: string, env?: Env) =>
     apiGet<{ decisions: ArtifactListItem[] }>(
       `/api/decisions${listQuery(asOf, env)}`,
