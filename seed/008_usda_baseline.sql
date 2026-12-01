@@ -32,7 +32,7 @@ INSERT INTO decisions (key,kind,product_code,status,jdm) VALUES
 "nodes":[
 {"id":"in","type":"inputNode","name":"Request"},
 {"id":"derived","type":"expressionNode","name":"Derived facts","content":{"passThrough":true,"expressions":[
-{"id":"d1","key":"termInBucket","value":"((product.termMonths == 360) and (loan.termMonths > 180) and (loan.termMonths <= 360)) or ((product.termMonths == 180) and (loan.termMonths > 120) and (loan.termMonths <= 180))"},
+{"id":"d1","key":"termInBucket","value":"((product.termMonths == 360) and (loan.termMonths > 180) and (loan.termMonths <= 360)) or ((product.termMonths == 180) and (loan.termMonths >= 120) and (loan.termMonths <= 180))"},
 {"id":"d2","key":"ruralOk","value":"(property.ruralEligible == true) or ((loan.purpose != 'purchase') and (existingLoan.agency == 'usda'))"},
 {"id":"d3","key":"cashOut","value":"loan.purpose == 'cashOutRefi'"},
 {"id":"d4","key":"ltvBreach","value":"(loan.ltv ?? 0) > 101"},
