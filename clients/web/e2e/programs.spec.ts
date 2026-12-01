@@ -10,7 +10,7 @@ test("programs list → editor loads the seeded overlay spec", async ({ page }) 
     timeout: 30_000,
   });
   await expect(page.getByLabel("autoWhen expression")).toHaveValue(
-    "borrower.amiRatio <= 80 and loan.purpose == 'purchase'",
+    "borrower.amiRatio <= 80 and (loan.purpose == 'purchase' or loan.purpose == 'rateTermRefi')",
   );
   await expect(page.getByLabel("Suppress reason ids")).toHaveValue("ltv.max");
   await expect(page.getByLabel("Suppress exclusion groups")).toHaveValue("ficoLtv");
