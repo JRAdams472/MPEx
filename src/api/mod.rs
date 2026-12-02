@@ -6,6 +6,7 @@ mod expressions;
 mod grants;
 mod matrices;
 mod overrides;
+mod pricing_settings;
 mod products;
 mod programs;
 mod publications;
@@ -173,6 +174,14 @@ pub fn router(state: AppState) -> Router {
         .route("/api/admin/grants/{id}", delete(grants::revoke))
         .route("/api/admin/promotions", post(publications::promote))
         .route("/api/admin/rate-index/preview", post(rate_index::preview))
+        .route(
+            "/api/admin/pricing-settings",
+            get(pricing_settings::get).put(pricing_settings::put),
+        )
+        .route(
+            "/api/admin/products/{code}/margin",
+            put(pricing_settings::put_product_margin),
+        )
         .route("/api/admin/rate-index/import", post(rate_index::import))
         .route(
             "/api/admin/products/{code}/rate-config",
