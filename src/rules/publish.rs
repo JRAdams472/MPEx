@@ -291,8 +291,8 @@ async fn stamp_rate_sheet_drafts(
     keys: &[String],
 ) -> Result<(), AppError> {
     sqlx::query(
-        "INSERT INTO rate_sheets (key, status, published_at, publication_id, spec, generated_spec, env)
-         SELECT d.key, 'published', $1, $2, d.spec, d.generated_spec, d.env
+        "INSERT INTO rate_sheets (key, status, published_at, publication_id, spec, generated_spec, generated_meta, env)
+         SELECT d.key, 'published', $1, $2, d.spec, d.generated_spec, d.generated_meta, d.env
          FROM rate_sheets d
          WHERE d.status = 'draft' AND d.env = 'dev' AND d.key = ANY($3)",
     )
@@ -481,15 +481,15 @@ pub async fn promote(
 
     let rate_sheets: Vec<String> = sqlx::query_scalar(
         "WITH src AS (
-           SELECT DISTINCT ON (key) key, spec FROM rate_sheets
+           SELECT DISTINCT ON (key) key, spec, generated_spec, generated_meta FROM rate_sheets
            WHERE status = 'published' AND env = $3 ORDER BY key, published_at DESC
          ), dst AS (
            SELECT DISTINCT ON (key) key, spec FROM rate_sheets
            WHERE status = 'published' AND env = $4 ORDER BY key, published_at DESC
          ), ins AS (
            INSERT INTO rate_sheets
-             (key, status, published_at, publication_id, spec, env)
-           SELECT s.key, 'published', $1, $2, s.spec, $4
+             (key, status, published_at, publication_id, spec, generated_spec, generated_meta, env)
+           SELECT s.key, 'published', $1, $2, s.spec, s.generated_spec, s.generated_meta, $4
            FROM src s LEFT JOIN dst d ON d.key = s.key
            WHERE d.key IS NULL OR d.spec IS DISTINCT FROM s.spec
            RETURNING key

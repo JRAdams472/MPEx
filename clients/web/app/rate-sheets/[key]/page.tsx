@@ -21,13 +21,18 @@ import { useParams } from "next/navigation";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useRef, useState } from "react";
 
-import { endpoints, mutationError, type RateSheetSpec } from "@/lib/api";
+import {
+  endpoints,
+  mutationError,
+  type RateSheetSpec,
+} from "@/lib/api";
 import {
   nextUid,
   rateSheetDraftToSpec,
   specToRateSheetDraft,
   type GridValue,
 } from "@/lib/specs";
+import GeneratedMetaPanel from "@/components/GeneratedMetaPanel";
 import StatusChip from "@/components/StatusChip";
 import { useMe } from "@/lib/me";
 
@@ -158,6 +163,8 @@ export default function RateSheetDetailPage() {
   if (error) return <Alert severity="error">{`${error}`}</Alert>;
   if (!data) return null;
 
+  const sheetRow = data.draft ?? data.published;
+  const generatedMeta = sheetRow?.generatedMeta ?? null;
   const pricedCells = lockTerms.reduce(
     (n, t) =>
       n +
@@ -216,6 +223,7 @@ export default function RateSheetDetailPage() {
           {saveError}
         </Alert>
       )}
+      <GeneratedMetaPanel meta={generatedMeta} />
       <Typography variant="body2" color="text.secondary" sx={{ mb: 2 }}>
         Rows are offered note rates; columns are lock terms in days. Prices are
         par-adjusted (100 = par); blank cells are not offered. {pricedCells} of{" "}

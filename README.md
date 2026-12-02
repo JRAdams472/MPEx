@@ -28,8 +28,14 @@ mortgage product eligibility and pricing. Rules are metadata-driven and executed
   Index. Products mapped to an index label take that rate directly; derived products use a
   base rate + per-product adjustment. Term bucketing does not change those labels or import
   math — bucket anchors share the same index curves and term LLPAs apply downstream. Imports
-  preview first, then write single-rate-at-par drafts and stamp a rate-sheets-only publication;
-  a daily scheduler can run the same import (`RATE_INDEX_DAILY_AT`).
+  preview ladder dimensions and margins first, then write full market-anchored rate × lock-term
+  ladder drafts and stamp a rate-sheets-only publication. Generated sheets keep their pure curve
+  plus sparse manual cell-edit deltas; edits that survive the next ladder's rate window are
+  re-applied, and edits that fall out are dropped with audit provenance. Lender margin is
+  configured globally in `/settings` (`GET`/`PUT /api/admin/pricing-settings`) and overridden
+  per product (`PUT /api/admin/products/{code}/margin`); at the baseline lock term the par
+  anchor prices at `100 − margin` before LLPAs. A daily scheduler can run the same import
+  (`RATE_INDEX_DAILY_AT`).
 - **Program/feature overlays** (HomeReady, High Balance…) are spec artifacts that attach
   manually (`scenario.programs[]`) or automatically (`autoWhen` expressions, e.g. amount over
   the conforming limit resolved from the `limits.conforming` matrix). Attached programs waive
@@ -110,11 +116,15 @@ Web UI: http://localhost:3000 · API: http://localhost:8080 (`/healthz`, `/api/h
   `?full=true` walks everything).
 - **Rate-index import**: `POST /api/admin/rate-index/preview` and
   `/import` fetch the MND daily index server-side (configurable via
-  `RATE_INDEX_URL`), write single-rate-at-par sheets, and stamp a
+  `RATE_INDEX_URL`), write full market-anchored ladder sheets, and stamp a
   rate-sheets-scoped publication — atomic on any fetch/parse failure, and
   unrelated drafts are never swept into the import's publication. Product
   rate sources are managed via `PUT /api/admin/products/{code}/rate-config`
-  (`mndLabel` base | `baseProductCode` + `rateAdjustment` derived | manual).
+  (`mndLabel` base | `baseProductCode` + `rateAdjustment` derived | manual);
+  margins are managed globally via `GET`/`PUT /api/admin/pricing-settings`
+  and per product via `PUT /api/admin/products/{code}/margin`. Sparse manual
+  cell edits use `PATCH /api/rate-sheets/{key}/cells` and are preserved as
+  deltas across regeneration while their rate remains in the shifted ladder.
   `GET /api/rate-index` (viewer+) lists the index labels and import
   provenance. `RATE_INDEX_DAILY_AT=HH:MM` enables a daily scheduled import
   audited under the `rate-index-scheduler` actor.

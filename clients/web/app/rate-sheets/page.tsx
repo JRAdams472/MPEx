@@ -303,8 +303,8 @@ function LastImportPanel({ row }: { row: RateIndexImportRow | null }) {
 }
 
 /// Preview → apply the daily MND rate-index import. Admin-only (the parent
-/// mounts this only behind `canPublish`). Apply writes single-rate-at-par
-/// drafts and stamps a rate-sheets-only publication.
+/// mounts this only behind `canPublish`). Apply writes full market-anchored
+/// ladder drafts and stamps a rate-sheets-only publication.
 function LoadRatesDialog({
   open,
   onClose,
@@ -392,6 +392,11 @@ function LoadRatesDialog({
             <Typography variant="subtitle2" gutterBottom>
               Sheets this will write ({preview.data.sheets.length})
             </Typography>
+            <Typography variant="body2" color="text.secondary" sx={{ mb: 1 }}>
+              Each import writes a full rate × lock-term ladder. Margin is
+              baked into generated cells, so the par-anchor price is 100 −
+              margin at the baseline lock term before LLPAs.
+            </Typography>
             <Table size="small" sx={{ mb: 2 }}>
               <TableHead>
                 <TableRow>
@@ -399,6 +404,7 @@ function LoadRatesDialog({
                   <TableCell align="right">Par</TableCell>
                   <TableCell>Ladder</TableCell>
                   <TableCell align="right">Margin</TableCell>
+                  <TableCell align="right">Par cell</TableCell>
                   <TableCell>Source</TableCell>
                 </TableRow>
               </TableHead>
@@ -416,6 +422,9 @@ function LoadRatesDialog({
                     </TableCell>
                     <TableCell align="right" sx={{ fontFamily: "monospace" }}>
                       {s.margin.toFixed(3)}
+                    </TableCell>
+                    <TableCell align="right" sx={{ fontFamily: "monospace" }}>
+                      {(100 - s.margin).toFixed(3)}
                     </TableCell>
                     <TableCell>
                       {s.source.startsWith("base:")

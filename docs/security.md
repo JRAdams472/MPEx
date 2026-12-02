@@ -110,15 +110,19 @@ matching to the `mtg-rates` table, requires bare `<th>label</th><td>rate%`
 rows for all six allowlisted labels, bounds rates to (0.5, 25), and fails
 **all-or-nothing** — markup drift writes nothing. Fetch has a bounded
 timeout (`RATE_INDEX_TIMEOUT_SECS`) and upstream failures map to 502, never
-500. The import itself is one transaction: draft upserts → a
+500. The import itself is one transaction: full-ladder draft upserts → a
 rate-sheets-**scoped** publication (an unattended import can never sweep
 unrelated decision/matrix drafts live) → `rate_index_imports` provenance
 (source URL, sha256 content hash, rates, actor, publication) → a
-`rate_index.import` audit row. `product.rate_config.put` rows audit
-per-product rate-source changes. The daily scheduler
-(`RATE_INDEX_DAILY_AT=HH:MM` UTC, unset = off) runs the same path under the
-`rate-index-scheduler` synthetic actor — scheduled failures log and never
-crash the API.
+`rate_index.import` audit row. Manual rate-sheet cell edits are sparse
+draft-only writes through `PATCH /api/rate-sheets/{key}/cells`; generated
+sheets retain them as deltas and the import audit records any deltas dropped
+because they fell outside the shifted ladder. `product.rate_config.put` rows
+audit per-product rate-source changes, while `pricing_settings.put` and
+`product.margin.put` audit global/per-product lender-margin changes. The
+daily scheduler (`RATE_INDEX_DAILY_AT=HH:MM` UTC, unset = off) runs the same
+path under the `rate-index-scheduler` synthetic actor — scheduled failures
+log and never crash the API.
 
 ## PII guard
 

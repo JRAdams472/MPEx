@@ -268,17 +268,32 @@ pub async fn import(
                 "delta": d.delta,
             })
         }));
+        let baseline_lock_term = curve
+            .lock_terms
+            .iter()
+            .find(|t| t.spread == 0.0)
+            .map(|t| t.days)
+            .unwrap_or(30);
+        let generated_meta = json!({
+            "parRate": sheet.rate,
+            "margin": sheet.margin,
+            "source": sheet.source,
+            "adjustment": sheet.adjustment,
+            "baselineLockTermDays": baseline_lock_term,
+        });
         sqlx::query(
-            "INSERT INTO rate_sheets (key, status, spec, generated_spec)
-             VALUES ($1, 'draft', $2, $3)
+            "INSERT INTO rate_sheets (key, status, spec, generated_spec, generated_meta)
+             VALUES ($1, 'draft', $2, $3, $4)
              ON CONFLICT (key) WHERE status = 'draft'
              DO UPDATE SET spec = EXCLUDED.spec,
                            generated_spec = EXCLUDED.generated_spec,
+                           generated_meta = EXCLUDED.generated_meta,
                            updated_at = now()",
         )
         .bind(&sheet.product_code)
         .bind(&spec)
         .bind(&generated)
+        .bind(&generated_meta)
         .execute(&mut *tx)
         .await?;
     }

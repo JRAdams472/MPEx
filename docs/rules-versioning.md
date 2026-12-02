@@ -75,7 +75,15 @@ scoped to one lane.
 | `GET /api/rate-sheets[?asOf=&env=]` | Draft list, or published snapshot at `asOf` |
 | `GET /api/rate-sheets/{key}` | `{draft, published, history[]}` (`key` = product code) |
 | `PUT /api/rate-sheets/{key}` | Upsert draft (`{spec}`; spec validated) |
+| `PATCH /api/rate-sheets/{key}/cells` | Sparse cell edits on generated/manual grids (`{cells}`); generated sheets store deltas off `generated_spec` |
 | `DELETE /api/rate-sheets/{key}` | Delete draft only |
+| `GET /api/rate-index` | Index labels + rate-index import provenance |
+| `POST /api/admin/rate-index/preview` | Resolve current index + product rate sources into ladder preview without writes |
+| `POST /api/admin/rate-index/import` | Regenerate ladder drafts, reapply surviving cell overrides, scoped publish |
+| `GET /api/admin/pricing-settings` | Global lender margin |
+| `PUT /api/admin/pricing-settings` | Set global lender margin (`{lenderMargin}`) |
+| `PUT /api/admin/products/{code}/margin` | Set or clear product lender-margin override (`{margin}`; null inherits global) |
+| `PUT /api/admin/products/{code}/rate-config` | Configure product rate source (`mndLabel` base, `baseProductCode` + `rateAdjustment` derived, or manual) |
 | `GET /api/programs[?asOf=&env=]` | Draft list, or published snapshot at `asOf` |
 | `GET /api/programs/{key}` | `{draft, published, history[]}` |
 | `PUT /api/programs/{key}` | Upsert draft (`{spec}`; spec validated — code matches key, ZEN expressions compile) |
@@ -197,6 +205,20 @@ product has exactly one sheet. The spec is a rate × lock-term price grid:
 Missing cells mean the combo isn't offered. They version and publish like
 every other artifact, but ship no JDM — snapshots resolve their `spec` beside
 the decision loader.
+
+Rate-index imports write full market-anchored ladders rather than a single
+par row. `generated_spec` is the pure regenerated curve; `spec` is that curve
+plus any sparse manual deltas in `rate_sheet_cell_overrides`, so
+`PATCH /api/rate-sheets/{key}/cells` can edit individual cells without
+flattening the whole artifact. Setting a cell back to its curve price clears
+the delta. On the next import, deltas whose rates remain in the shifted
+ladder are re-applied; deltas outside it are dropped and recorded in the
+import audit detail. Index-generated rows also carry `generatedMeta`
+(`parRate`, `margin`, `source`, `adjustment`, `baselineLockTermDays`) so the
+UI can explain the sheet exactly as generated even after pricing settings or
+product rate sources change. Margin is subtracted from every generated cell:
+the exact par anchor prices at `100 − margin` before LLPAs at the baseline
+lock term.
 
 `POST /api/evaluate/pricing` prices the listed `products` in parallel:
 

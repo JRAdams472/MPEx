@@ -4,6 +4,7 @@ import Typography from "@mui/material/Typography";
 import Paper from "@mui/material/Paper";
 import Alert from "@mui/material/Alert";
 import Chip from "@mui/material/Chip";
+import Divider from "@mui/material/Divider";
 import Box from "@mui/material/Box";
 import Button from "@mui/material/Button";
 import TextField from "@mui/material/TextField";
@@ -14,6 +15,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 
 import { endpoints, mutationError, type Product } from "@/lib/api";
+import { parseMarginInput } from "@/lib/margin";
 import StatusChip from "@/components/StatusChip";
 import { useMe } from "@/lib/me";
 
@@ -124,6 +126,11 @@ function RateSourceCard({
   const queryClient = useQueryClient();
   const { canPublish } = useMe();
   const index = useQuery({ queryKey: ["rateIndex"], queryFn: endpoints.rateIndex });
+  const pricingSettings = useQuery({
+    queryKey: ["pricingSettings"],
+    queryFn: endpoints.pricingSettings,
+    enabled: canPublish,
+  });
 
   const initial: SourceMode = product.mndLabel
     ? "index"
@@ -135,6 +142,11 @@ function RateSourceCard({
   const [base, setBase] = useState(product.baseProductCode ?? "");
   const [adj, setAdj] = useState(String(product.rateAdjustment));
   const [dirty, setDirty] = useState(false);
+  const [margin, setMargin] = useState(
+    product.margin === null ? "" : product.margin.toFixed(3),
+  );
+  const [marginDirty, setMarginDirty] = useState(false);
+  const [savedMargin, setSavedMargin] = useState<number | null | undefined>();
 
   const save = useMutation({
     mutationFn: () =>
@@ -149,7 +161,26 @@ function RateSourceCard({
       await queryClient.invalidateQueries({ queryKey: ["products"] });
     },
   });
+  const saveMargin = useMutation({
+    mutationFn: () => {
+      const parsed = parseMarginInput(margin, { allowBlank: true });
+      if (!parsed.ok) throw new Error("invalid margin");
+      return endpoints.saveProductMargin(product.code, parsed.margin);
+    },
+    onSuccess: async ({ status, data }) => {
+      if (status >= 400) return;
+      setMarginDirty(false);
+      setSavedMargin(data.margin);
+      await queryClient.invalidateQueries({ queryKey: ["products"] });
+    },
+  });
   const saveError = mutationError(save);
+  const marginError = mutationError(saveMargin);
+  const parsedMargin = parseMarginInput(margin, { allowBlank: true });
+  const marginValidationError = parsedMargin.ok
+    ? null
+    : "Blank inherits the global default; otherwise enter a finite margin within ±5 points.";
+  const globalMargin = pricingSettings.data?.lenderMargin;
   const baseOptions = products.filter((p) => p.mndLabel && p.code !== product.code);
   const canSave =
     dirty &&
@@ -258,6 +289,75 @@ function RateSourceCard({
           </Button>
         )}
       </Box>
+
+      <Divider sx={{ my: 2 }} />
+      <Typography variant="subtitle2" gutterBottom>
+        Lender margin
+      </Typography>
+      <Typography variant="body2" color="text.secondary" sx={{ mb: 1.5, maxWidth: "68ch" }}>
+        Override the global margin for this product&rsquo;s generated ladder.
+        Leave blank to inherit{globalMargin !== undefined ? ` the global default (${globalMargin.toFixed(3)} pts)` : " the global default"}.
+        Changes apply to the next rate-index import, not retroactively.
+      </Typography>
+      <Box sx={{ display: "flex", gap: 2, flexWrap: "wrap", alignItems: "center" }}>
+        <TextField
+          label="Product margin override"
+          size="small"
+          value={margin}
+          placeholder="inherit"
+          error={marginValidationError !== null}
+          helperText={marginValidationError ?? "Blank = inherit the global default"}
+          disabled={!canPublish}
+          onChange={(e) => {
+            setMargin(e.target.value);
+            setMarginDirty(true);
+            setSavedMargin(undefined);
+          }}
+          slotProps={{
+            input: {
+              sx: { fontFamily: "monospace", fontSize: 13 },
+              endAdornment: (
+                <Typography variant="caption" color="text.secondary">
+                  pts
+                </Typography>
+              ),
+            },
+          }}
+          sx={{ width: 220 }}
+        />
+        <Chip
+          size="small"
+          variant="outlined"
+          color={product.margin === null ? "default" : "warning"}
+          label={
+            product.margin === null
+              ? `saved: inherits global${globalMargin !== undefined ? ` (${globalMargin.toFixed(3)} pts)` : ""}`
+              : `saved override: ${product.margin.toFixed(3)} pts`
+          }
+        />
+        {canPublish && (
+          <Button
+            variant="outlined"
+            size="small"
+            disabled={!marginDirty || !parsedMargin.ok || saveMargin.isPending}
+            onClick={() => saveMargin.mutate()}
+          >
+            Save margin
+          </Button>
+        )}
+      </Box>
+      {marginError && (
+        <Alert severity="error" sx={{ mt: 2 }}>
+          {marginError}
+        </Alert>
+      )}
+      {savedMargin !== undefined && !marginError && (
+        <Alert severity="success" sx={{ mt: 2 }}>
+          {savedMargin === null
+            ? "Product margin override cleared — this product inherits the global default."
+            : `Product margin override saved at ${savedMargin.toFixed(3)} points.`}
+        </Alert>
+      )}
       {saveError && (
         <Alert severity="error" sx={{ mt: 2 }}>
           {saveError}
