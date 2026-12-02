@@ -6,9 +6,10 @@
 //! `pricing_settings.lenderMargin` row, else [`DEFAULT_MARGIN`]. Tenancy
 //! is not a platform primitive, so margins are global + per-product only.
 
-use sqlx::PgPool;
+use sqlx::{Executor, PgPool, Postgres};
 
 use crate::error::AppError;
+use crate::pricing::curve::CurveConfig;
 
 /// Fallback when no settings row exists (fresh databases before
 /// migration-seeded rows, or a deleted key).
@@ -28,10 +29,13 @@ pub fn validate_margin(margin: f64) -> Result<(), AppError> {
 /// The global default margin from `pricing_settings.lenderMargin`,
 /// falling back to [`DEFAULT_MARGIN`] when the row is missing or
 /// malformed (never fails the eval path over config drift).
-pub async fn global_margin(pool: &PgPool) -> Result<f64, AppError> {
+pub async fn global_margin<'e, E>(ex: E) -> Result<f64, AppError>
+where
+    E: Executor<'e, Database = Postgres>,
+{
     let value: Option<serde_json::Value> =
         sqlx::query_scalar("SELECT value FROM pricing_settings WHERE key = 'lenderMargin'")
-            .fetch_optional(pool)
+            .fetch_optional(ex)
             .await?;
     Ok(value
         .and_then(|v| v.as_f64())
@@ -51,5 +55,25 @@ pub async fn margin_for(pool: &PgPool, product_code: &str) -> Result<f64, AppErr
     match override_margin {
         Some(m) => Ok(m),
         None => global_margin(pool).await,
+    }
+}
+
+/// The curve configuration from `pricing_settings.curveConfig`, falling
+/// back to the compiled-in default when the row is missing, malformed, or
+/// fails validation — a bad settings write must never break generation.
+pub async fn curve_config<'e, E>(ex: E) -> Result<CurveConfig, AppError>
+where
+    E: Executor<'e, Database = Postgres>,
+{
+    let value: Option<serde_json::Value> =
+        sqlx::query_scalar("SELECT value FROM pricing_settings WHERE key = 'curveConfig'")
+            .fetch_optional(ex)
+            .await?;
+    let Some(v) = value else {
+        return Ok(CurveConfig::default());
+    };
+    match serde_json::from_value::<CurveConfig>(v) {
+        Ok(c) if c.validate().is_ok() => Ok(c),
+        _ => Ok(CurveConfig::default()),
     }
 }

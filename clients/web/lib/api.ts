@@ -102,10 +102,21 @@ export interface IndexRate {
 
 export interface ResolvedSheet {
   productCode: string;
+  /** Par rate anchoring the generated ladder. */
   rate: number;
   /** "index:<label>" or "base:<code>". */
   source: string;
   adjustment: number;
+  /** Effective lender margin subtracted from every cell. */
+  margin: number;
+  /** Present in preview responses: shape of the ladder this would write. */
+  ladder?: {
+    rateCount: number;
+    minRate: number;
+    maxRate: number;
+    lockTerms: number[];
+    cellCount: number;
+  };
 }
 
 export interface RateIndexPreview {

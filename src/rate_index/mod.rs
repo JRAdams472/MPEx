@@ -13,11 +13,13 @@ use chrono::{DateTime, NaiveTime, Utc};
 use serde::Serialize;
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
-use sqlx::{Executor, PgPool, Postgres};
+use sqlx::PgPool;
 use uuid::Uuid;
 
 use crate::audit::{self, Actor};
 use crate::error::AppError;
+use crate::pricing::curve::{generate_ladder, CurveConfig};
+use crate::pricing::settings as pricing_settings;
 use crate::rules::publish::{self, Publication};
 
 /// Default index page — overridable via `RATE_INDEX_URL` (tests point it
@@ -30,9 +32,6 @@ pub const SCHEDULER_SUB: &str = "rate-index-scheduler";
 const USER_AGENT: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) \
     AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36";
 
-/// Lock term every imported sheet offers — MND quotes its index on a
-/// 30-day basis.
-const IMPORT_LOCK_TERM_DAYS: u32 = 30;
 /// Sanity bound for an imported or derived rate.
 const MAX_RESOLVED_RATE: f64 = 25.0;
 
@@ -48,12 +47,15 @@ pub struct IndexSettings {
 #[serde(rename_all = "camelCase")]
 pub struct ResolvedSheet {
     pub product_code: String,
-    /// Final note rate written to the sheet.
+    /// Final note rate anchoring the sheet's ladder (the par rate).
     pub rate: f64,
     /// `index:<label>` for base products; `base:<code>` for derived ones.
     pub source: String,
     /// The adjustment applied for derived products (0 for base products).
     pub adjustment: f64,
+    /// Effective lender margin in points subtracted from every generated
+    /// cell — the product's override when set, else the global default.
+    pub margin: f64,
 }
 
 /// What `resolve` made of the catalog for one fetched index.
@@ -72,24 +74,23 @@ pub struct ResolveOutcome {
 /// rate + `rate_adjustment`. A derived product pointing at a non-index
 /// base is a config error (the rate-config endpoint can't create one, but
 /// direct SQL can) — it fails the resolve rather than silently skip.
-pub async fn resolve<'e, E>(
-    ex: E,
+pub async fn resolve(
+    ex: &mut sqlx::PgConnection,
     rates: &BTreeMap<String, f64>,
-) -> Result<ResolveOutcome, AppError>
-where
-    E: Executor<'e, Database = Postgres>,
-{
-    let products = sqlx::query_as::<_, (String, Option<String>, Option<String>, f64)>(
-        "SELECT code, mnd_label, base_product_code, rate_adjustment
+) -> Result<ResolveOutcome, AppError> {
+    let products = sqlx::query_as::<_, (String, Option<String>, Option<String>, f64, Option<f64>)>(
+        "SELECT code, mnd_label, base_product_code, rate_adjustment, margin
          FROM products WHERE active ORDER BY code",
     )
-    .fetch_all(ex)
+    .fetch_all(&mut *ex)
     .await?;
+    let global_margin = pricing_settings::global_margin(&mut *ex).await?;
+    let effective_margin = |override_margin: Option<f64>| override_margin.unwrap_or(global_margin);
 
     // Pass 1: base products anchor to their index label.
     let mut base_rates: HashMap<String, f64> = HashMap::new();
     let mut mapped: HashSet<String> = HashSet::new();
-    for (code, mnd_label, _, _) in &products {
+    for (code, mnd_label, _, _, _) in &products {
         if let Some(label) = mnd_label {
             let rate = *rates.get(label.as_str()).ok_or_else(|| {
                 AppError::BadGateway(format!(
@@ -105,13 +106,14 @@ where
     // skipped.
     let mut sheets = Vec::new();
     let mut skipped = Vec::new();
-    for (code, mnd_label, base, adjustment) in products {
+    for (code, mnd_label, base, adjustment, margin) in products {
         if let Some(label) = mnd_label {
             sheets.push(ResolvedSheet {
                 rate: rates[label.as_str()],
                 product_code: code,
                 source: format!("index:{label}"),
                 adjustment: 0.0,
+                margin: effective_margin(margin),
             });
         } else if let Some(base) = base {
             let rate = base_rates.get(&base).copied().ok_or_else(|| {
@@ -129,6 +131,7 @@ where
                 rate,
                 source: format!("base:{base}"),
                 adjustment,
+                margin: effective_margin(margin),
             });
         } else {
             skipped.push(code);
@@ -188,12 +191,35 @@ pub async fn fetch_index(settings: &IndexSettings) -> Result<Fetched, AppError> 
     })
 }
 
-/// The single-rate-at-par sheet spec an import writes.
-fn sheet_spec(rate: f64) -> Value {
+/// The sheet spec an import writes: a full market-anchored ladder off the
+/// product's par rate with the lender margin subtracted from every cell.
+/// Replaces the MPE-137 single-rate-at-par sheet (MPE-399).
+pub fn sheet_ladder_spec(
+    par_rate: f64,
+    margin: f64,
+    curve: &CurveConfig,
+) -> Result<Value, AppError> {
+    generate_ladder(par_rate, margin, curve).map_err(AppError::Conflict)
+}
+
+/// Compact summary of a generated ladder for the import preview — enough
+/// to sanity-check the day''s sheets without shipping 100 cells per product.
+pub fn ladder_summary(spec: &Value) -> Value {
+    let rates = spec["rates"].as_array();
+    let (min, max, count) = match rates {
+        Some(rs) if !rs.is_empty() => (
+            rs.first().cloned().unwrap_or(Value::Null),
+            rs.last().cloned().unwrap_or(Value::Null),
+            rs.len(),
+        ),
+        _ => (Value::Null, Value::Null, 0),
+    };
     json!({
-        "rates": [rate],
-        "lockTerms": [IMPORT_LOCK_TERM_DAYS],
-        "prices": { format!("{rate}:{IMPORT_LOCK_TERM_DAYS}"): 100.0 },
+        "rateCount": count,
+        "minRate": min,
+        "maxRate": max,
+        "lockTerms": spec["lockTerms"],
+        "cellCount": spec["prices"].as_object().map(|p| p.len()).unwrap_or(0),
     })
 }
 
@@ -214,7 +240,7 @@ pub async fn import(
     let rates = parser::parse_index(&fetched.html).map_err(AppError::BadGateway)?;
 
     let mut tx = pool.begin().await?;
-    let outcome = resolve(&mut *tx, &rates).await?;
+    let outcome = resolve(&mut tx, &rates).await?;
     if outcome.sheets.is_empty() {
         return Err(AppError::Conflict(
             "no products resolve against the index — configure mnd_label or base_product_code"
@@ -222,6 +248,7 @@ pub async fn import(
         ));
     }
 
+    let curve = pricing_settings::curve_config(&mut *tx).await?;
     for sheet in &outcome.sheets {
         sqlx::query(
             "INSERT INTO rate_sheets (key, status, spec)
@@ -230,7 +257,7 @@ pub async fn import(
              DO UPDATE SET spec = EXCLUDED.spec, updated_at = now()",
         )
         .bind(&sheet.product_code)
-        .bind(sheet_spec(sheet.rate))
+        .bind(sheet_ladder_spec(sheet.rate, sheet.margin, &curve)?)
         .execute(&mut *tx)
         .await?;
     }
@@ -352,12 +379,15 @@ mod tests {
     use super::*;
 
     #[test]
-    fn sheet_spec_is_valid_and_at_par() {
-        let spec = sheet_spec(7.29);
+    fn sheet_ladder_spec_is_valid_grid_off_index_par() {
+        let spec = sheet_ladder_spec(7.29, 1.0, &CurveConfig::default()).unwrap();
         let parsed = crate::rules::rate_sheet::RateSheetSpec::parse(&spec).unwrap();
-        assert_eq!(parsed.rates, vec![7.29]);
-        assert_eq!(parsed.lock_terms, vec![30]);
-        assert_eq!(parsed.price(7.29, 30), Some(100.0));
+        assert!(parsed.rates.len() >= 23, "full eighths ladder");
+        assert_eq!(parsed.lock_terms, vec![15, 30, 45, 60]);
+        // Off-grid par 7.29: 7.25 sits 0.04 below par — 0.32 of the first
+        // buydown step (0.40), so 100 - 0.128 - margin(1.0).
+        let price = parsed.price(7.25, 30).unwrap();
+        assert!((price - (100.0 - 0.32 * 0.40 - 1.0)).abs() < 0.001);
     }
 
     #[test]
