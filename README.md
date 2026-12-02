@@ -41,8 +41,10 @@ mortgage product eligibility and pricing. Rules are metadata-driven and executed
   Products carry an agency dimension (`fnma`, `fhlmc`, `gnma-fha`, `gnma-va`,
   `gnma-usda`, `non-agency`) so same-loan overlays filter to their agency curves;
   the seed catalog includes representative FNMA/FHLMC fixed+ARM curves, government
-  FHA/VA/USDA curves, and 20+ agency program overlays (structural examples, not
-  investor-confidential grids).
+  FHA/VA/USDA curves, and agency program overlays. Seeds 004-008 implement the
+  agency-faithful baseline as versioned rules content with source traceability,
+  explicit process-only metadata, and documented input/data gaps; seed 009 adds
+  a synthetic tenant-overlay catalog. See `docs/agency-rules-matrix.md`.
 - **Value overrides** patch one scalar leaf inside any artifact — a decision graph node, a
   matrix or rate-sheet cell, a program spec value, an expression body — via JSON Pointer, without republishing the
   whole artifact. They resolve through the same draft→publish→promote pipeline and `asOf`
@@ -166,8 +168,8 @@ cd clients/web && npm run e2e    # specs in e2e/, auto-starts `next dev`
 - `src/` — Rust binary (`api/`, `domain/`, `rules/`, `pricing/`)
 - `migrations/` — sqlx migrations
 - `clients/web/` — Next.js admin app
-- `seed/` — demo products, LLPA grids, rate sheets, sample loan scenarios
-- `docs/` — loan model schema, architecture notes
+- `seed/` — demo/platform fixtures plus versioned agency baseline rules content
+- `docs/` — loan model schema, agency rules/input/golden-scenario catalogs, tenant customization, architecture notes
 
 ## Status
 
