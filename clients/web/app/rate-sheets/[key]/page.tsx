@@ -166,6 +166,20 @@ export default function RateSheetDetailPage() {
     0,
   );
 
+  // MPE-400: hand-set cells carry a stored delta off the generated curve and
+  // survive index reimports — mark them so an edit doesn't look curve-priced.
+  // Keyed milli-rate x term so "6.5" and "6.50" hit the same override.
+  const overrideLookup = new Map<string, number>();
+  for (const o of data.overrides ?? []) {
+    overrideLookup.set(`${Math.round(o.rate * 1000)}:${o.lockTermDays}`, o.delta);
+  }
+  const overrideAt = (rateText: string, termText: string) => {
+    const rate = parseFloat(rateText);
+    const term = parseInt(termText, 10);
+    if (!Number.isFinite(rate) || !Number.isFinite(term)) return undefined;
+    return overrideLookup.get(`${Math.round(rate * 1000)}:${term}`);
+  };
+
   return (
     <>
       <Box sx={{ display: "flex", alignItems: "center", gap: 2, mb: 2 }}>
@@ -206,6 +220,8 @@ export default function RateSheetDetailPage() {
         Rows are offered note rates; columns are lock terms in days. Prices are
         par-adjusted (100 = par); blank cells are not offered. {pricedCells} of{" "}
         {rates.length * lockTerms.length} cells priced.
+        {(data.overrides?.length ?? 0) > 0 &&
+          ` ${data.overrides!.length} cell${data.overrides!.length === 1 ? "" : "s"} manually overridden (highlighted) — preserved across index reimports.`}
       </Typography>
 
       <TableContainer component={Paper} variant="outlined" sx={{ mb: 2 }}>
@@ -282,6 +298,7 @@ export default function RateSheetDetailPage() {
                 </TableCell>
                 {lockTerms.map((t) => {
                   const ck = priceKey(r.text, t.text);
+                  const delta = overrideAt(r.text, t.text);
                   return (
                     <TableCell key={t.uid} align="center">
                       <TextField
@@ -292,12 +309,33 @@ export default function RateSheetDetailPage() {
                           markDirty();
                         }}
                         placeholder="—"
+                        title={
+                          delta !== undefined
+                            ? `Manual override: ${delta > 0 ? "+" : ""}${delta.toFixed(3)} off the generated curve — preserved across index reimports`
+                            : undefined
+                        }
                         slotProps={{
                           input: {
-                            sx: { fontFamily: "monospace", fontSize: 13, textAlign: "center" },
+                            sx: {
+                              fontFamily: "monospace",
+                              fontSize: 13,
+                              textAlign: "center",
+                              ...(delta !== undefined && {
+                                color: "warning.main",
+                                fontWeight: 700,
+                              }),
+                            },
                           },
                         }}
-                        sx={{ width: 96 }}
+                        sx={{
+                          width: 96,
+                          ...(delta !== undefined && {
+                            "& .MuiOutlinedInput-notchedOutline": {
+                              borderColor: "warning.main",
+                              borderWidth: 2,
+                            },
+                          }),
+                        }}
                       />
                     </TableCell>
                   );

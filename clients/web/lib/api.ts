@@ -191,11 +191,19 @@ export interface HistoryEntry {
   env: Env;
 }
 
+export interface RateSheetOverride {
+  rate: number;
+  lockTermDays: number;
+  delta: number;
+}
+
 export interface ArtifactDetail {
   key: string;
   draft: ArtifactRow | null;
   published: ArtifactRow | null;
   history: HistoryEntry[];
+  /** Hand-set cell deltas off the generated curve (rate sheets only, MPE-400). */
+  overrides?: RateSheetOverride[];
 }
 
 /** Override target kinds (MPE-126) — the artifact whose resolved document

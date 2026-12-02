@@ -23,6 +23,11 @@ use mpex::rules::snapshot::SnapshotStore;
 
 const FIXTURE: &str = include_str!("fixtures/mnd_rates.html");
 
+/// Imports regenerate every product's sheet catalog-wide, so tests that
+/// import must not interleave — a shifted-fixture reimport mid-flight would
+/// rewrite the sheets another test is asserting on.
+static IMPORT_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
 fn make_app(pool: &PgPool, index_url: &str) -> Router {
     api::router(AppState {
         pool: pool.clone(),
@@ -245,6 +250,7 @@ async fn import_writes_sheets_publishes_and_audits() {
         eprintln!("DATABASE_URL unset — skipping rate_index test");
         return;
     };
+    let _guard = IMPORT_LOCK.lock().await;
     seed_products(&pool).await;
     let url = stub_index(FIXTURE).await;
     let app = make_app(&pool, &url);
@@ -499,4 +505,206 @@ async fn rate_config_validation_and_audit() {
         .unwrap()
         .iter()
         .any(|e| e["artifactKey"] == "DERV30" && e["actorSub"] == testkit::SUB_ADMIN));
+}
+
+/// MPE-400: patch a cell -> re-import with a shifted index -> the override
+/// is preserved at the correct delta; overrides whose rates fall out of the
+/// shifted ladder are dropped and audit-logged. Uses dedicated products so
+/// parallel tests importing CONV30/VA30 don't race sheet contents.
+#[tokio::test]
+async fn overrides_survive_reimport_at_delta() {
+    let Some(pool) = pool().await else {
+        eprintln!("DATABASE_URL unset — skipping rate_index test");
+        return;
+    };
+    let _guard = IMPORT_LOCK.lock().await;
+    // Dedicated product on the same index label — resolve() doesn't mind
+    // shared labels, and no other test touches this sheet.
+    sqlx::query(
+        "INSERT INTO products (code, name, loan_type, amortization, term_months,
+                               description, mnd_label)
+         VALUES ('OVRT30', 'Override test 30', 'conventional', 'fixed', 360, '', '30 Yr. Fixed')
+         ON CONFLICT (code) DO UPDATE SET mnd_label = EXCLUDED.mnd_label,
+             base_product_code = NULL, rate_adjustment = 0",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    sqlx::query("DELETE FROM rate_sheet_cell_overrides WHERE product_code = 'OVRT30'")
+        .execute(&pool)
+        .await
+        .unwrap();
+
+    let url = stub_index(FIXTURE).await;
+    let app = make_app(&pool, &url);
+    let admin = testkit::token(testkit::SUB_ADMIN);
+
+    // Baseline import at par 7.29.
+    let (status, body) = call(
+        &app,
+        "POST",
+        "/api/admin/rate-index/import",
+        Some(&admin),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+
+    // Generated price at 7.25:30 (par 7.29, margin 1.0) — the same math the
+    // CONV30 assertions use.
+    let generated_before: f64 = {
+        let spec: Value = sqlx::query_scalar(
+            "SELECT generated_spec FROM rate_sheets WHERE key = 'OVRT30' AND status = 'draft'",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        let parsed = mpex::rules::rate_sheet::RateSheetSpec::parse(&spec).unwrap();
+        parsed.price(7.25, 30).expect("cell priced")
+    };
+    assert!((generated_before - 98.872).abs() < 0.001);
+
+    // Patch two cells off-curve, one of which falls out of the ladder after
+    // the shift (5.875 is the low edge of the par-7.29 window).
+    let (status, body) = call(
+        &app,
+        "PATCH",
+        "/api/rate-sheets/OVRT30/cells",
+        Some(&admin),
+        Some(json!({"cells": {"7.25:30": 98.5, "5.875:30": 97.0}})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+
+    let stored: Vec<(f64, i32, f64)> = sqlx::query_as(
+        "SELECT rate, lock_term_days, delta FROM rate_sheet_cell_overrides
+         WHERE product_code = 'OVRT30' ORDER BY rate",
+    )
+    .fetch_all(&pool)
+    .await
+    .unwrap();
+    assert_eq!(stored.len(), 2, "{stored:?}");
+    // 98.5 - 98.872 = -0.372.
+    let delta_725 = stored
+        .iter()
+        .find(|(r, t, _)| (*r, *t) == (7.25, 30))
+        .unwrap()
+        .2;
+    assert!((delta_725 - (-0.372)).abs() < 0.001, "delta {delta_725}");
+
+    // Reverting a cell to its curve price clears the override.
+    let (status, _) = call(
+        &app,
+        "PATCH",
+        "/api/rate-sheets/OVRT30/cells",
+        Some(&admin),
+        Some(json!({"cells": {"7.25:45": 99.0}})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let gen_45: f64 = {
+        let spec: Value = sqlx::query_scalar(
+            "SELECT generated_spec FROM rate_sheets WHERE key = 'OVRT30' AND status = 'draft'",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        mpex::rules::rate_sheet::RateSheetSpec::parse(&spec)
+            .unwrap()
+            .price(7.25, 45)
+            .unwrap()
+    };
+    let (status, _) = call(
+        &app,
+        "PATCH",
+        "/api/rate-sheets/OVRT30/cells",
+        Some(&admin),
+        Some(json!({"cells": {"7.25:45": gen_45}})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let remaining: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM rate_sheet_cell_overrides
+         WHERE product_code = 'OVRT30' AND rate = 7.25 AND lock_term_days = 45",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(remaining, 0, "revert-to-curve clears the override");
+
+    // The sheet detail endpoint exposes the overrides for the grid editor.
+    let (status, body) = call(&app, "GET", "/api/rate-sheets/OVRT30", Some(&admin), None).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["overrides"].as_array().unwrap().len(), 2, "{body}");
+
+    // Shifted index (+1.00 on the 30 Yr. Fixed) — new par 8.29, so the
+    // ladder window moves up: 7.25 stays inside, 5.875 falls out.
+    let shifted: &'static str = Box::leak(FIXTURE.replace("7.29%", "8.29%").into_boxed_str());
+    let url2 = stub_index(shifted).await;
+    let app2 = make_app(&pool, &url2);
+    let (status, body) = call(
+        &app2,
+        "POST",
+        "/api/admin/rate-index/import",
+        Some(&admin),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    let import_id = body["importId"].as_str().unwrap().to_string();
+
+    // 7.25:30 survived at exactly generated_new + delta.
+    let (spec, generated): (Value, Value) = sqlx::query_as(
+        "SELECT spec, generated_spec FROM rate_sheets WHERE key = 'OVRT30' AND status = 'draft'",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    let spec = mpex::rules::rate_sheet::RateSheetSpec::parse(&spec).unwrap();
+    let gen = mpex::rules::rate_sheet::RateSheetSpec::parse(&generated).unwrap();
+    let expected = gen.price(7.25, 30).unwrap() + delta_725;
+    assert!(
+        (spec.price(7.25, 30).unwrap() - expected).abs() < 0.0005,
+        "cell {} vs expected {expected}",
+        spec.price(7.25, 30).unwrap()
+    );
+    // Untouched cells match the pure curve exactly.
+    assert_eq!(spec.price(7.5, 30), gen.price(7.5, 30));
+
+    // 5.875 fell out of the ladder: override row gone, drop audit-logged.
+    let fallen: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM rate_sheet_cell_overrides
+         WHERE product_code = 'OVRT30' AND rate = 5.875",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(fallen, 0, "fallen override dropped");
+    assert!(
+        spec.price(5.875, 30).is_none(),
+        "5.875 not in shifted ladder"
+    );
+
+    let detail: Value = sqlx::query_scalar(
+        "SELECT detail FROM audit_events
+         WHERE action = 'rate_index.import' AND artifact_key = $1",
+    )
+    .bind(&import_id)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    let dropped = detail["overridesDropped"].as_array().unwrap();
+    assert!(
+        dropped
+            .iter()
+            .any(|d| d["productCode"] == "OVRT30" && d["rate"] == json!(5.875)),
+        "dropped overrides reported: {dropped:?}"
+    );
+    assert!(detail["overridesApplied"].as_i64().unwrap() >= 1);
+
+    // Cleanup so reruns stay deterministic.
+    sqlx::query("DELETE FROM rate_sheet_cell_overrides WHERE product_code = 'OVRT30'")
+        .execute(&pool)
+        .await
+        .unwrap();
 }

@@ -291,8 +291,8 @@ async fn stamp_rate_sheet_drafts(
     keys: &[String],
 ) -> Result<(), AppError> {
     sqlx::query(
-        "INSERT INTO rate_sheets (key, status, published_at, publication_id, spec, env)
-         SELECT d.key, 'published', $1, $2, d.spec, d.env
+        "INSERT INTO rate_sheets (key, status, published_at, publication_id, spec, generated_spec, env)
+         SELECT d.key, 'published', $1, $2, d.spec, d.generated_spec, d.env
          FROM rate_sheets d
          WHERE d.status = 'draft' AND d.env = 'dev' AND d.key = ANY($3)",
     )
