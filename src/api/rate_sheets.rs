@@ -82,13 +82,14 @@ type SheetRow = (
     Value,
     DateTime<Utc>,
     DateTime<Utc>,
+    Option<Value>,
 );
 
 const ROW_COLS: &str =
-    "id, key, status, published_at, publication_id, spec, created_at, updated_at";
+    "id, key, status, published_at, publication_id, spec, created_at, updated_at, generated_meta";
 
 fn row_json(
-    (id, key, status, published_at, publication_id, spec, created_at, updated_at): SheetRow,
+    (id, key, status, published_at, publication_id, spec, created_at, updated_at, generated_meta): SheetRow,
 ) -> Value {
     json!({
         "id": id,
@@ -99,6 +100,7 @@ fn row_json(
         "spec": spec,
         "createdAt": created_at,
         "updatedAt": updated_at,
+        "generatedMeta": generated_meta,
     })
 }
 

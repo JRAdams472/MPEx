@@ -301,6 +301,21 @@ async fn import_writes_sheets_publishes_and_audits() {
     assert!((parsed.price(7.25, 15).unwrap() - 98.997).abs() < 0.001);
     assert!((parsed.price(7.25, 60).unwrap() - 98.622).abs() < 0.001);
 
+    // Generation-time provenance rides with the imported draft: the exact
+    // par anchor can sit between eighth-grid rows, and current settings may
+    // move on after the import.
+    let generated_meta: Option<Value> = sqlx::query_scalar(
+        "SELECT generated_meta FROM rate_sheets WHERE key = 'CONV30' AND status = 'draft'",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    let generated_meta = generated_meta.expect("import writes generated provenance");
+    assert_eq!(generated_meta["parRate"], json!(7.29));
+    assert_eq!(generated_meta["source"], json!("index:30 Yr. Fixed"));
+    assert_eq!(generated_meta["baselineLockTermDays"], json!(30));
+    assert!(generated_meta["margin"].as_f64().unwrap() > 0.0);
+
     // Derived product anchors its ladder at 7.04 (7.29 - 0.25).
     let derv: Value = sqlx::query_scalar(
         "SELECT spec FROM rate_sheets WHERE key = 'DERV30' AND status = 'published'
@@ -636,6 +651,16 @@ async fn overrides_survive_reimport_at_delta() {
     let (status, body) = call(&app, "GET", "/api/rate-sheets/OVRT30", Some(&admin), None).await;
     assert_eq!(status, StatusCode::OK, "{body}");
     assert_eq!(body["overrides"].as_array().unwrap().len(), 2, "{body}");
+    assert_eq!(
+        body["draft"]["generatedMeta"]["parRate"],
+        json!(7.29),
+        "{body}"
+    );
+    assert_eq!(
+        body["draft"]["generatedMeta"]["baselineLockTermDays"],
+        json!(30),
+        "{body}"
+    );
 
     // Shifted index (+1.00 on the 30 Yr. Fixed) — new par 8.29, so the
     // ladder window moves up: 7.25 stays inside, 5.875 falls out.

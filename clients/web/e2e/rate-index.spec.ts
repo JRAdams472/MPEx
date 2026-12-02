@@ -50,4 +50,13 @@ test("products list and detail show rate source", async ({ page }) => {
   ).toBeVisible();
   await expect(page.getByText("Term bucket anchor")).toBeVisible();
   await expect(page.getByText(/Bucket semantics:/)).toBeVisible();
+  await expect(page.getByText("Lender margin")).toBeVisible();
+  await expect(page.getByLabel("Product margin override")).toBeVisible();
+});
+
+test("settings exposes the global lender margin editor", async ({ page }) => {
+  await page.goto("/settings");
+  await expect(page.getByRole("heading", { name: "Settings" })).toBeVisible();
+  await expect(page.getByLabel("Global margin")).toBeVisible();
+  await expect(page.getByText(/100 − margin/)).toBeVisible();
 });

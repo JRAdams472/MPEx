@@ -21,6 +21,7 @@ import TableChartIcon from "@mui/icons-material/TableChart";
 import TuneIcon from "@mui/icons-material/Tune";
 import ScienceIcon from "@mui/icons-material/Science";
 import AdminPanelSettingsIcon from "@mui/icons-material/AdminPanelSettings";
+import SettingsIcon from "@mui/icons-material/Settings";
 import FactCheckIcon from "@mui/icons-material/FactCheck";
 import PublishIcon from "@mui/icons-material/Publish";
 import HistoryIcon from "@mui/icons-material/History";
@@ -48,6 +49,7 @@ const NAV = [
   { href: "/overrides", label: "Overrides", icon: <TuneIcon /> },
   { href: "/publications", label: "Publications", icon: <HistoryIcon /> },
   { href: "/sandbox", label: "Sandbox", icon: <ScienceIcon /> },
+  { href: "/settings", label: "Settings", icon: <SettingsIcon />, adminOnly: true },
   { href: "/grants", label: "Grants", icon: <AdminPanelSettingsIcon />, adminOnly: true },
   { href: "/audit", label: "Audit", icon: <FactCheckIcon />, auditAccess: true },
 ];
