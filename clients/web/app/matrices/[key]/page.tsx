@@ -476,7 +476,6 @@ export default function MatrixDetailPage() {
               </Paper>
             )}
           </Box>
-
         </Box>
       )}
 
@@ -513,7 +512,6 @@ export default function MatrixDetailPage() {
               Add column
             </Button>
           </Box>
-
         </Box>
       )}
 
