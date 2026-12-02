@@ -16,6 +16,8 @@ import TableCell from "@mui/material/TableCell";
 import TableContainer from "@mui/material/TableContainer";
 import TableHead from "@mui/material/TableHead";
 import TableRow from "@mui/material/TableRow";
+import Tab from "@mui/material/Tab";
+import Tabs from "@mui/material/Tabs";
 import AddIcon from "@mui/icons-material/Add";
 import DeleteIcon from "@mui/icons-material/Delete";
 import WarningAmberIcon from "@mui/icons-material/WarningAmber";
@@ -76,6 +78,7 @@ export default function MatrixDetailPage() {
   const [contextJson, setContextJson] = useState(SAMPLE_CONTEXT);
   const [simResult, setSimResult] = useState<SimulateResult | null>(null);
   const [simError, setSimError] = useState<string | null>(null);
+  const [activeTab, setActiveTab] = useState(0);
   const loadedRef = useRef(false);
 
   useEffect(() => {
@@ -237,242 +240,282 @@ export default function MatrixDetailPage() {
         </Alert>
       ))}
 
-      <Paper variant="outlined" sx={{ p: 2, mb: 2 }}>
-        <Box sx={{ display: "flex", gap: 2, flexWrap: "wrap" }}>
-          <TextField
-            select
-            label="Kind"
-            size="small"
-            value={kind}
-            onChange={(e) => {
-              setKind(e.target.value);
-              markDirty();
-            }}
-            sx={{ width: 140 }}
-          >
-            {KINDS.map((k) => (
-              <MenuItem key={k} value={k}>
-                {k}
-              </MenuItem>
-            ))}
-          </TextField>
-          <TextField
-            label="Product code (blank = shared)"
-            size="small"
-            value={productCode}
-            onChange={(e) => {
-              setProductCode(e.target.value);
-              markDirty();
-            }}
-            sx={{ width: 240 }}
-          />
-          <TextField
-            select
-            label="Aggregation"
-            size="small"
-            value={op}
-            onChange={(e) => {
-              setOp(e.target.value);
-              markDirty();
-            }}
-            sx={{ width: 160 }}
-          >
-            {MATRIX_OPS.map((o) => (
-              <MenuItem key={o} value={o}>
-                {o}
-              </MenuItem>
-            ))}
-          </TextField>
-          <TextField
-            label="Priority (1–1000)"
-            size="small"
-            type="number"
-            value={priority}
-            onChange={(e) => {
-              setPriority(e.target.value);
-              markDirty();
-            }}
-            helperText="Lower applies first"
-            sx={{ width: 160 }}
-          />
-          <TextField
-            label="Exclusion group"
-            size="small"
-            value={exclusionGroup}
-            onChange={(e) => {
-              setExclusionGroup(e.target.value);
-              markDirty();
-            }}
-            placeholder="e.g. ficoLtv"
-            helperText="camelCase, blank = none"
-            sx={{ width: 200 }}
-          />
-        </Box>
-      </Paper>
-
-      <Typography variant="h6" gutterBottom>
-        Row rules
-      </Typography>
-      <AxisTable axes={rows} setAxes={setRows} isRow remove={removeAxis} set={setAxis} />
-      <Box sx={{ mt: 1, mb: 3 }}>
-        <Button
-          size="small"
-          startIcon={<AddIcon />}
-          onClick={() => addAxis(rows, setRows, "r")}
+      <Box sx={{ borderBottom: 1, borderColor: "divider", mb: 2 }}>
+        <Tabs
+          value={activeTab}
+          onChange={(_, value) => setActiveTab(value)}
+          aria-label="Matrix editor sections"
+          sx={{ minHeight: 40 }}
         >
-          Add row
-        </Button>
+          <Tab
+            label="Values"
+            id="matrix-tab-values"
+            aria-controls="matrix-tabpanel-values"
+            sx={{ minHeight: 40, textTransform: "none" }}
+          />
+          <Tab
+            label="Rules"
+            id="matrix-tab-rules"
+            aria-controls="matrix-tabpanel-rules"
+            sx={{ minHeight: 40, textTransform: "none" }}
+          />
+        </Tabs>
       </Box>
 
-      <Typography variant="h6" gutterBottom>
-        Column rules
-      </Typography>
-      <AxisTable axes={cols} setAxes={setCols} isRow={false} remove={removeAxis} set={setAxis} />
-      <Box sx={{ mt: 1, mb: 3 }}>
-        <Button
-          size="small"
-          startIcon={<AddIcon />}
-          onClick={() => addAxis(cols, setCols, "c")}
+      {activeTab === 0 && (
+        <Box
+          role="tabpanel"
+          id="matrix-tabpanel-values"
+          aria-labelledby="matrix-tab-values"
         >
-          Add column
-        </Button>
-      </Box>
-
-      <Typography variant="h6" gutterBottom>
-        Cell values
-      </Typography>
-      <TableContainer component={Paper} variant="outlined" sx={{ mb: 3 }}>
-        <Table size="small">
-          <TableHead>
-            <TableRow>
-              <TableCell />
-              {cols.map((c) => (
-                <TableCell key={c.id} align="center">
-                  <Typography variant="body2" sx={{ fontWeight: 600 }}>
-                    {c.label || c.id}
-                  </Typography>
-                  <Typography variant="caption" color="text.secondary">
-                    {c.id}
-                  </Typography>
-                </TableCell>
-              ))}
-            </TableRow>
-          </TableHead>
-          <TableBody>
-            {rows.map((r) => (
-              <TableRow key={r.id}>
-                <TableCell>
-                  <Typography variant="body2" sx={{ fontWeight: 600 }}>
-                    {r.label || r.id}
-                  </Typography>
-                  <Typography variant="caption" color="text.secondary">
-                    {r.id}
-                  </Typography>
-                </TableCell>
-                {cols.map((c) => {
-                  const ck = cellKey(r.id, c.id);
-                  const matched = simResult?.cells.find(
-                    (m) => m.row === r.id && m.col === c.id,
-                  );
-                  return (
-                    <TableCell
-                      key={c.id}
-                      align="center"
-                      sx={{
-                        bgcolor: matchCellColor(matched),
-                        opacity: matched && !matched.matched ? 0.5 : 1,
-                      }}
-                    >
-                      <TextField
-                        size="small"
-                        value={cells[ck] ?? ""}
-                        onChange={(e) => {
-                          setCells({ ...cells, [ck]: e.target.value });
-                          markDirty();
-                        }}
-                        placeholder="—"
-                        slotProps={{
-                          input: {
-                            sx: { fontFamily: "monospace", fontSize: 13, textAlign: "center" },
-                          },
-                        }}
-                        sx={{ width: 90 }}
-                      />
-                    </TableCell>
-                  );
-                })}
-              </TableRow>
-            ))}
-            {rows.length === 0 && (
-              <TableRow>
-                <TableCell colSpan={cols.length + 1}>
-                  Add a row to start building the grid.
-                </TableCell>
-              </TableRow>
-            )}
-          </TableBody>
-        </Table>
-      </TableContainer>
-
-      <Divider sx={{ my: 2 }} />
-      <Typography variant="h6" gutterBottom>
-        Simulate
-      </Typography>
-      <Box sx={{ display: "flex", flexDirection: "column", gap: 1.5 }}>
-        <TextField
-          label="Context (JSON)"
-          value={contextJson}
-          onChange={(e) => setContextJson(e.target.value)}
-          multiline
-          minRows={5}
-          fullWidth
-          slotProps={{ input: { sx: { fontFamily: "monospace", fontSize: 13 } } }}
-        />
-        <Box sx={{ display: "flex", alignItems: "center", gap: 2 }}>
-          <Button
-            variant="outlined"
-            size="small"
-            onClick={() => simulate.mutate()}
-            disabled={simulate.isPending}
-          >
-            Run simulation
-          </Button>
-          {simResult && (
-            <>
-              <Chip
-                label={`${matchedCount} cell${matchedCount === 1 ? "" : "s"} matched`}
+          <Paper variant="outlined" sx={{ p: 2, mb: 2 }}>
+            <Box sx={{ display: "flex", gap: 2, flexWrap: "wrap" }}>
+              <TextField
+                select
+                label="Kind"
                 size="small"
-                color={matchedCount > 1 ? "warning" : "success"}
-                variant="outlined"
+                value={kind}
+                onChange={(e) => {
+                  setKind(e.target.value);
+                  markDirty();
+                }}
+                sx={{ width: 140 }}
+              >
+                {KINDS.map((k) => (
+                  <MenuItem key={k} value={k}>
+                    {k}
+                  </MenuItem>
+                ))}
+              </TextField>
+              <TextField
+                label="Product code (blank = shared)"
+                size="small"
+                value={productCode}
+                onChange={(e) => {
+                  setProductCode(e.target.value);
+                  markDirty();
+                }}
+                sx={{ width: 240 }}
               />
-              {matchedCount > 1 && (
-                <Typography variant="caption" color="warning.main">
-                  overlapping cells — all matched values collect
-                </Typography>
-              )}
-              {simResult.performance && (
-                <Typography variant="caption" color="text.secondary">
-                  {simResult.performance}
-                </Typography>
-              )}
-            </>
-          )}
-        </Box>
-        {simError && <Alert severity="error">{simError}</Alert>}
-        {simResult && (
-          <Paper variant="outlined" sx={{ p: 1.5 }}>
-            <Typography variant="caption" color="text.secondary">
-              Result
-            </Typography>
-            <Box
-              component="pre"
-              sx={{ m: 0, fontFamily: "monospace", fontSize: 12, overflow: "auto" }}
-            >
-              {JSON.stringify(simResult.result, null, 2)}
+              <TextField
+                select
+                label="Aggregation"
+                size="small"
+                value={op}
+                onChange={(e) => {
+                  setOp(e.target.value);
+                  markDirty();
+                }}
+                sx={{ width: 160 }}
+              >
+                {MATRIX_OPS.map((o) => (
+                  <MenuItem key={o} value={o}>
+                    {o}
+                  </MenuItem>
+                ))}
+              </TextField>
+              <TextField
+                label="Priority (1–1000)"
+                size="small"
+                type="number"
+                value={priority}
+                onChange={(e) => {
+                  setPriority(e.target.value);
+                  markDirty();
+                }}
+                helperText="Lower applies first"
+                sx={{ width: 160 }}
+              />
+              <TextField
+                label="Exclusion group"
+                size="small"
+                value={exclusionGroup}
+                onChange={(e) => {
+                  setExclusionGroup(e.target.value);
+                  markDirty();
+                }}
+                placeholder="e.g. ficoLtv"
+                helperText="camelCase, blank = none"
+                sx={{ width: 200 }}
+              />
             </Box>
           </Paper>
-        )}
-      </Box>
+
+          <Typography variant="h6" gutterBottom>
+            Cell values
+          </Typography>
+          <TableContainer component={Paper} variant="outlined" sx={{ mb: 3 }}>
+            <Table size="small">
+              <TableHead>
+                <TableRow>
+                  <TableCell />
+                  {cols.map((c) => (
+                    <TableCell key={c.id} align="center">
+                      <Typography variant="body2" sx={{ fontWeight: 600 }}>
+                        {c.label || c.id}
+                      </Typography>
+                      <Typography variant="caption" color="text.secondary">
+                        {c.id}
+                      </Typography>
+                    </TableCell>
+                  ))}
+                </TableRow>
+              </TableHead>
+              <TableBody>
+                {rows.map((r) => (
+                  <TableRow key={r.id}>
+                    <TableCell>
+                      <Typography variant="body2" sx={{ fontWeight: 600 }}>
+                        {r.label || r.id}
+                      </Typography>
+                      <Typography variant="caption" color="text.secondary">
+                        {r.id}
+                      </Typography>
+                    </TableCell>
+                    {cols.map((c) => {
+                      const ck = cellKey(r.id, c.id);
+                      const matched = simResult?.cells.find(
+                        (m) => m.row === r.id && m.col === c.id,
+                      );
+                      return (
+                        <TableCell
+                          key={c.id}
+                          align="center"
+                          sx={{
+                            bgcolor: matchCellColor(matched),
+                            opacity: matched && !matched.matched ? 0.5 : 1,
+                          }}
+                        >
+                          <TextField
+                            size="small"
+                            value={cells[ck] ?? ""}
+                            onChange={(e) => {
+                              setCells({ ...cells, [ck]: e.target.value });
+                              markDirty();
+                            }}
+                            placeholder="—"
+                            slotProps={{
+                              input: {
+                                sx: { fontFamily: "monospace", fontSize: 13, textAlign: "center" },
+                              },
+                            }}
+                            sx={{ width: 90 }}
+                          />
+                        </TableCell>
+                      );
+                    })}
+                  </TableRow>
+                ))}
+                {rows.length === 0 && (
+                  <TableRow>
+                    <TableCell colSpan={cols.length + 1}>
+                      Add a row to start building the grid.
+                    </TableCell>
+                  </TableRow>
+                )}
+              </TableBody>
+            </Table>
+          </TableContainer>
+
+          <Divider sx={{ my: 2 }} />
+          <Typography variant="h6" gutterBottom>
+            Simulate
+          </Typography>
+          <Box sx={{ display: "flex", flexDirection: "column", gap: 1.5 }}>
+            <TextField
+              label="Context (JSON)"
+              value={contextJson}
+              onChange={(e) => setContextJson(e.target.value)}
+              multiline
+              minRows={5}
+              fullWidth
+              slotProps={{ input: { sx: { fontFamily: "monospace", fontSize: 13 } } }}
+            />
+            <Box sx={{ display: "flex", alignItems: "center", gap: 2 }}>
+              <Button
+                variant="outlined"
+                size="small"
+                onClick={() => simulate.mutate()}
+                disabled={simulate.isPending}
+              >
+                Run simulation
+              </Button>
+              {simResult && (
+                <>
+                  <Chip
+                    label={`${matchedCount} cell${matchedCount === 1 ? "" : "s"} matched`}
+                    size="small"
+                    color={matchedCount > 1 ? "warning" : "success"}
+                    variant="outlined"
+                  />
+                  {matchedCount > 1 && (
+                    <Typography variant="caption" color="warning.main">
+                      overlapping cells — all matched values collect
+                    </Typography>
+                  )}
+                  {simResult.performance && (
+                    <Typography variant="caption" color="text.secondary">
+                      {simResult.performance}
+                    </Typography>
+                  )}
+                </>
+              )}
+            </Box>
+            {simError && <Alert severity="error">{simError}</Alert>}
+            {simResult && (
+              <Paper variant="outlined" sx={{ p: 1.5 }}>
+                <Typography variant="caption" color="text.secondary">
+                  Result
+                </Typography>
+                <Box
+                  component="pre"
+                  sx={{ m: 0, fontFamily: "monospace", fontSize: 12, overflow: "auto" }}
+                >
+                  {JSON.stringify(simResult.result, null, 2)}
+                </Box>
+              </Paper>
+            )}
+          </Box>
+
+        </Box>
+      )}
+
+      {activeTab === 1 && (
+        <Box
+          role="tabpanel"
+          id="matrix-tabpanel-rules"
+          aria-labelledby="matrix-tab-rules"
+        >
+          <Typography variant="h6" gutterBottom>
+            Row rules
+          </Typography>
+          <AxisTable axes={rows} setAxes={setRows} isRow remove={removeAxis} set={setAxis} />
+          <Box sx={{ mt: 1, mb: 3 }}>
+            <Button
+              size="small"
+              startIcon={<AddIcon />}
+              onClick={() => addAxis(rows, setRows, "r")}
+            >
+              Add row
+            </Button>
+          </Box>
+
+          <Typography variant="h6" gutterBottom>
+            Column rules
+          </Typography>
+          <AxisTable axes={cols} setAxes={setCols} isRow={false} remove={removeAxis} set={setAxis} />
+          <Box sx={{ mt: 1, mb: 3 }}>
+            <Button
+              size="small"
+              startIcon={<AddIcon />}
+              onClick={() => addAxis(cols, setCols, "c")}
+            >
+              Add column
+            </Button>
+          </Box>
+
+        </Box>
+      )}
 
       {data.history.length > 0 && (
         <>
