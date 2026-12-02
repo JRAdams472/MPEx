@@ -206,6 +206,13 @@ async fn preview_resolves_without_writing() {
     assert_eq!(sheet("DERV30").unwrap()["source"], json!("base:CONV30"));
     // VA30 arrives from the migration's index-label mapping.
     assert_eq!(sheet("VA30").unwrap()["rate"], json!(6.92));
+    // Ladder preview: full eighths grid around par, 4 lock terms, margins
+    // resolved (test products inherit the global default).
+    let ladder = &sheet("CONV30").unwrap()["ladder"];
+    assert_eq!(ladder["rateCount"], json!(24));
+    assert_eq!(ladder["lockTerms"], json!([15, 30, 45, 60]));
+    assert_eq!(ladder["cellCount"], json!(96));
+    assert!(sheet("CONV30").unwrap()["margin"].as_f64().unwrap() > 0.0);
     // MANUALX has no rate source → skipped. `unmapped` lists index labels
     // with no product — env-dependent (a migration-only CI DB maps just
     // CONV30+VA30), so assert the invariant: mapped labels never appear
@@ -265,11 +272,7 @@ async fn import_writes_sheets_publishes_and_audits() {
     .await;
     assert_eq!(status, StatusCode::CREATED, "{body}");
 
-    // Single-rate-at-par published sheets.
-    assert_eq!(published_rate(&pool, "CONV30").await, Some(7.29));
-    assert_eq!(published_rate(&pool, "DERV30").await, Some(7.04));
-    assert_eq!(published_rate(&pool, "VA30").await, Some(6.92));
-    // Manual product untouched.
+    // Full ladder sheets anchored at each product's par rate.
     assert_eq!(published_rate(&pool, "MANUALX").await, None);
 
     let spec: Value = sqlx::query_scalar(
@@ -279,8 +282,31 @@ async fn import_writes_sheets_publishes_and_audits() {
     .fetch_one(&pool)
     .await
     .unwrap();
-    assert_eq!(spec["lockTerms"], json!([30]));
-    assert_eq!(spec["prices"]["7.29:30"], json!(100.0));
+    let parsed = mpex::rules::rate_sheet::RateSheetSpec::parse(&spec).expect("valid grid");
+    // Par 7.29: absolute eighths within +/-1.5 -> 5.875..8.75 in 0.125 steps.
+    assert_eq!(parsed.lock_terms, vec![15, 30, 45, 60]);
+    assert_eq!(parsed.rates.len(), 24);
+    assert_eq!(parsed.rates.first(), Some(&5.875));
+    assert_eq!(parsed.rates.last(), Some(&8.75));
+    assert_eq!(parsed.grid().len(), 96, "every rate offered at every term");
+    // 7.25 is 0.32 of the first buydown step below par: 100 - 0.128 - 1.0 margin.
+    assert!((parsed.price(7.25, 30).unwrap() - 98.872).abs() < 0.001);
+    // Lock carry: 15d prices 0.125 richer, 60d 0.25 worse.
+    assert!((parsed.price(7.25, 15).unwrap() - 98.997).abs() < 0.001);
+    assert!((parsed.price(7.25, 60).unwrap() - 98.622).abs() < 0.001);
+
+    // Derived product anchors its ladder at 7.04 (7.29 - 0.25).
+    let derv: Value = sqlx::query_scalar(
+        "SELECT spec FROM rate_sheets WHERE key = 'DERV30' AND status = 'published'
+         ORDER BY published_at DESC LIMIT 1",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    let derv = mpex::rules::rate_sheet::RateSheetSpec::parse(&derv).expect("valid grid");
+    assert_eq!(derv.rates.len(), 24);
+    // 7.0 is 0.32 of a step below par 7.04: same curve shape, same margin.
+    assert!((derv.price(7.0, 30).unwrap() - 98.872).abs() < 0.001);
 
     // Scoped publish: the stray expression draft is still a draft (publish
     // copies, never deletes — the draft row survives unrelated publishes).

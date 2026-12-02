@@ -69,7 +69,20 @@ pub async fn preview(
     let settings = settings(&state)?;
     let fetched = rate_index::fetch_index(settings).await?;
     let rates = rate_index::parser::parse_index(&fetched.html).map_err(AppError::BadGateway)?;
-    let outcome = rate_index::resolve(&state.pool, &rates).await?;
+    let mut conn = state.pool.acquire().await?;
+    let outcome = rate_index::resolve(&mut conn, &rates).await?;
+    let curve = crate::pricing::settings::curve_config(&state.pool).await?;
+    let sheets_json: Vec<Value> = outcome
+        .sheets
+        .iter()
+        .map(|sheet| {
+            let mut v = serde_json::to_value(sheet).unwrap_or_default();
+            if let Ok(spec) = rate_index::sheet_ladder_spec(sheet.rate, sheet.margin, &curve) {
+                v["ladder"] = rate_index::ladder_summary(&spec);
+            }
+            v
+        })
+        .collect();
     Ok(Json(json!({
         "fetchedAt": fetched.fetched_at,
         "sourceUrl": settings.url,
@@ -78,7 +91,7 @@ pub async fn preview(
             .iter()
             .map(|l| json!({ "label": l, "rate": rates[*l] }))
             .collect::<Vec<_>>(),
-        "sheets": outcome.sheets,
+        "sheets": sheets_json,
         "skipped": outcome.skipped,
         "unmapped": outcome.unmapped,
     })))
