@@ -2,6 +2,7 @@ pub mod curve;
 pub mod eligibility;
 pub mod overlays;
 pub mod pipeline;
+pub mod settings;
 
 /// Injects the product being evaluated into the rule context (MPE-346).
 /// `products.term_months` is the product's term-bucket anchor, so shared base
