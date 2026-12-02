@@ -19,6 +19,21 @@ const theme = createTheme({
     MuiCssBaseline: {
       styleOverrides: { body: { backgroundColor: "#0d1117" } },
     },
+    MuiTableBody: {
+      styleOverrides: {
+        root: {
+          // Alternating row striping: subtle scan aid on the dark surfaces,
+          // kept faint so status/match coloring layered on cells still reads.
+          "& .MuiTableRow-root:nth-of-type(even)": {
+            backgroundColor: "rgba(230, 237, 243, 0.03)",
+          },
+          // Hover must win over the stripe or striped rows lose the affordance.
+          "& .MuiTableRow-hover:hover": {
+            backgroundColor: "rgba(230, 237, 243, 0.08)",
+          },
+        },
+      },
+    },
   },
 });
 
