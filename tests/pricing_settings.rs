@@ -16,6 +16,10 @@ use mpex::auth::testkit;
 use mpex::pricing::settings::{margin_for, DEFAULT_MARGIN};
 use mpex::rules::snapshot::SnapshotStore;
 
+/// These tests mutate one shared global settings row, so they must not
+/// run concurrently with each other.
+static LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
 fn make_app(pool: &PgPool) -> Router {
     api::router(AppState {
         pool: pool.clone(),
@@ -99,6 +103,7 @@ async fn pricing_settings_gating() {
         eprintln!("DATABASE_URL unset — skipping pricing_settings test");
         return;
     };
+    let _guard = LOCK.lock().await;
     let app = make_app(&pool);
 
     let viewer = testkit::viewer_token();
@@ -135,6 +140,7 @@ async fn global_margin_roundtrip_and_audit() {
         eprintln!("DATABASE_URL unset — skipping pricing_settings test");
         return;
     };
+    let _guard = LOCK.lock().await;
     reset_global(&pool).await;
     let app = make_app(&pool);
     let admin = testkit::admin_token();
@@ -187,6 +193,7 @@ async fn product_margin_overrides_global_then_inherits() {
         eprintln!("DATABASE_URL unset — skipping pricing_settings test");
         return;
     };
+    let _guard = LOCK.lock().await;
     reset_global(&pool).await;
     seed_product(&pool).await;
     let app = make_app(&pool);
@@ -262,6 +269,7 @@ async fn margin_validation() {
         eprintln!("DATABASE_URL unset — skipping pricing_settings test");
         return;
     };
+    let _guard = LOCK.lock().await;
     seed_product(&pool).await;
     let app = make_app(&pool);
     let admin = testkit::admin_token();
@@ -307,6 +315,7 @@ async fn missing_settings_row_falls_back_to_default() {
         eprintln!("DATABASE_URL unset — skipping pricing_settings test");
         return;
     };
+    let _guard = LOCK.lock().await;
     sqlx::query("DELETE FROM pricing_settings WHERE key = 'lenderMargin'")
         .execute(&pool)
         .await

@@ -187,14 +187,6 @@ pub fn router(state: AppState) -> Router {
             "/api/admin/products/{code}/rate-config",
             put(rate_index::put_rate_config),
         )
-        .route(
-            "/api/admin/pricing-settings",
-            get(pricing_settings::get).put(pricing_settings::put),
-        )
-        .route(
-            "/api/admin/products/{code}/margin",
-            put(pricing_settings::put_product_margin),
-        )
         .route_layer(middleware::from_fn_with_state(
             (state.clone(), ADMIN),
             role_gate,
