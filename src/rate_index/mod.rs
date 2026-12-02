@@ -249,15 +249,36 @@ pub async fn import(
     }
 
     let curve = pricing_settings::curve_config(&mut *tx).await?;
+    let mut overrides_applied = 0usize;
+    let mut overrides_dropped: Vec<serde_json::Value> = Vec::new();
     for sheet in &outcome.sheets {
+        let generated = sheet_ladder_spec(sheet.rate, sheet.margin, &curve)?;
+        // MPE-400: reapply hand-set cell deltas onto the fresh ladder so the
+        // import preserves manual edits; overrides whose cells fell out of
+        // the shifted ladder are dropped and reported in the audit detail.
+        let mut spec = generated.clone();
+        let applied =
+            crate::overrides::apply_overrides(&mut tx, &sheet.product_code, &mut spec).await?;
+        overrides_applied += applied.applied;
+        overrides_dropped.extend(applied.dropped.iter().map(|d| {
+            json!({
+                "productCode": sheet.product_code,
+                "rate": d.rate,
+                "lockTermDays": d.lock_term_days,
+                "delta": d.delta,
+            })
+        }));
         sqlx::query(
-            "INSERT INTO rate_sheets (key, status, spec)
-             VALUES ($1, 'draft', $2)
+            "INSERT INTO rate_sheets (key, status, spec, generated_spec)
+             VALUES ($1, 'draft', $2, $3)
              ON CONFLICT (key) WHERE status = 'draft'
-             DO UPDATE SET spec = EXCLUDED.spec, updated_at = now()",
+             DO UPDATE SET spec = EXCLUDED.spec,
+                           generated_spec = EXCLUDED.generated_spec,
+                           updated_at = now()",
         )
         .bind(&sheet.product_code)
-        .bind(sheet_ladder_spec(sheet.rate, sheet.margin, &curve)?)
+        .bind(&spec)
+        .bind(&generated)
         .execute(&mut *tx)
         .await?;
     }
@@ -294,6 +315,8 @@ pub async fn import(
                 "sheets": outcome.sheets,
                 "skipped": outcome.skipped,
                 "publicationId": publication_id,
+                "overridesApplied": overrides_applied,
+                "overridesDropped": overrides_dropped,
             }),
         },
     )

@@ -146,11 +146,15 @@ pub async fn get(
         })
         .collect::<Vec<_>>();
 
+    let mut conn = state.pool.acquire().await?;
+    let overrides = crate::overrides::list_for_product(&mut conn, &key).await?;
+
     Ok(Json(json!({
         "key": key,
         "draft": draft.map(row_json),
         "published": published.map(row_json),
         "history": history,
+        "overrides": overrides,
     })))
 }
 
@@ -194,6 +198,32 @@ pub async fn put(
     .bind(&req.spec)
     .fetch_one(&mut *tx)
     .await?;
+
+    // MPE-400: a user PUT rewrites prices by hand — capture the deltas off
+    // the generated baseline so index reimports can preserve them.
+    let generated: Option<Value> = sqlx::query_scalar(
+        "SELECT generated_spec FROM rate_sheets WHERE key = $1 AND status = 'draft'",
+    )
+    .bind(&key)
+    .fetch_one(&mut *tx)
+    .await?;
+    if generated.is_some() {
+        let parsed = RateSheetSpec::parse(&req.spec).map_err(AppError::BadRequest)?;
+        let cells: Vec<crate::overrides::CellWrite> = parsed
+            .prices
+            .iter()
+            .filter_map(|(k, v)| {
+                let (r, t) = k.split_once(':')?;
+                Some(crate::overrides::CellWrite {
+                    rate: r.parse().ok()?,
+                    term: t.parse().ok()?,
+                    price: v.as_f64(),
+                })
+            })
+            .collect();
+        crate::overrides::record_cell_writes(&mut tx, &key, generated.as_ref(), &cells).await?;
+    }
+
     crate::audit::record(
         &mut tx,
         &principal,
@@ -312,6 +342,31 @@ pub async fn patch_cells(
     .bind(&spec_json)
     .fetch_one(&mut *tx)
     .await?;
+
+    // MPE-400: capture the patched cells' deltas off the generated baseline
+    // so index reimports preserve them (null patches clear the override).
+    let generated: Option<Value> = sqlx::query_scalar(
+        "SELECT generated_spec FROM rate_sheets WHERE key = $1 AND status = 'draft'",
+    )
+    .bind(&key)
+    .fetch_one(&mut *tx)
+    .await?;
+    if generated.is_some() {
+        let cells: Vec<crate::overrides::CellWrite> = req
+            .cells
+            .iter()
+            .filter_map(|(cell_id, value)| {
+                let (r, t) = cell_id.split_once(':')?;
+                Some(crate::overrides::CellWrite {
+                    rate: r.parse().ok()?,
+                    term: t.parse().ok()?,
+                    price: value.as_f64(),
+                })
+            })
+            .collect();
+        crate::overrides::record_cell_writes(&mut tx, &key, generated.as_ref(), &cells).await?;
+    }
+
     crate::audit::record(
         &mut tx,
         &principal,

@@ -6,6 +6,7 @@ pub mod db;
 pub mod domain;
 pub mod error;
 pub mod limits;
+pub mod overrides;
 pub mod pricing;
 pub mod rate_index;
 pub mod rules;
