@@ -31,28 +31,62 @@ import IconButton from "@mui/material/IconButton";
 import Tooltip from "@mui/material/Tooltip";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
-import { useState } from "react";
+import { useState, type ReactElement } from "react";
 
 import { useMe } from "@/lib/me";
 import PublishDialog from "./PublishDialog";
 
-const DRAWER_WIDTH = 232;
+const DRAWER_WIDTH = 248;
 
-const NAV = [
-  { href: "/", label: "Dashboard", icon: <DashboardIcon /> },
-  { href: "/products", label: "Products", icon: <InventoryIcon /> },
-  { href: "/programs", label: "Programs", icon: <WorkspacePremiumIcon /> },
-  { href: "/decisions", label: "Decisions", icon: <AccountTreeIcon /> },
-  { href: "/expressions", label: "Expressions", icon: <FunctionsIcon /> },
-  { href: "/matrices", label: "Matrices", icon: <GridOnIcon /> },
-  { href: "/rate-sheets", label: "Rate sheets", icon: <TableChartIcon /> },
-  { href: "/overrides", label: "Overrides", icon: <TuneIcon /> },
-  { href: "/publications", label: "Publications", icon: <HistoryIcon /> },
-  { href: "/sandbox", label: "Sandbox", icon: <ScienceIcon /> },
-  { href: "/settings", label: "Settings", icon: <SettingsIcon />, adminOnly: true },
-  { href: "/grants", label: "Grants", icon: <AdminPanelSettingsIcon />, adminOnly: true },
-  { href: "/audit", label: "Audit", icon: <FactCheckIcon />, auditAccess: true },
+type NavItem = {
+  href: string;
+  label: string;
+  icon: ReactElement;
+  adminOnly?: boolean;
+  auditAccess?: boolean;
+};
+
+const NAV_SECTIONS: Array<{ title: string; items: NavItem[] }> = [
+  {
+    title: "Operate",
+    items: [
+      { href: "/", label: "Dashboard", icon: <DashboardIcon /> },
+      { href: "/products", label: "Products", icon: <InventoryIcon /> },
+      { href: "/rate-sheets", label: "Rate sheets", icon: <TableChartIcon /> },
+      { href: "/sandbox", label: "Sandbox", icon: <ScienceIcon /> },
+    ],
+  },
+  {
+    title: "Rule assets",
+    items: [
+      { href: "/programs", label: "Programs", icon: <WorkspacePremiumIcon /> },
+      { href: "/decisions", label: "Decisions", icon: <AccountTreeIcon /> },
+      { href: "/expressions", label: "Expressions", icon: <FunctionsIcon /> },
+      { href: "/matrices", label: "Matrices", icon: <GridOnIcon /> },
+      { href: "/overrides", label: "Overrides", icon: <TuneIcon /> },
+    ],
+  },
+  {
+    title: "Release",
+    items: [
+      { href: "/publications", label: "Publications", icon: <HistoryIcon /> },
+      { href: "/audit", label: "Audit", icon: <FactCheckIcon />, auditAccess: true },
+    ],
+  },
+  {
+    title: "Admin",
+    items: [
+      { href: "/settings", label: "Settings", icon: <SettingsIcon />, adminOnly: true },
+      { href: "/grants", label: "Grants", icon: <AdminPanelSettingsIcon />, adminOnly: true },
+    ],
+  },
 ];
+
+function canSee(item: NavItem, isAdmin: boolean, canAudit: boolean) {
+  if (item.adminOnly) return isAdmin;
+  if (item.auditAccess) return canAudit;
+  return true;
+}
 
 export default function AppShell({ children }: { children: React.ReactNode }) {
   const pathname = usePathname();
@@ -76,12 +110,12 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
             variant="h6"
             component={Link}
             href="/"
-            sx={{ color: "primary.main", textDecoration: "none", fontWeight: 700 }}
+            sx={{ color: "primary.main", textDecoration: "none", fontWeight: 750 }}
           >
             MPEx
           </Typography>
           <Typography variant="body2" color="text.secondary" sx={{ flexGrow: 1 }}>
-            Mortgage product eligibility &amp; pricing
+            Mortgage pricing &amp; eligibility operations
           </Typography>
           {canPublish && (
             <Button
@@ -118,44 +152,99 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
             boxSizing: "border-box",
             bgcolor: "background.paper",
             borderColor: "divider",
+            display: "flex",
+            flexDirection: "column",
           },
         }}
       >
         <Toolbar variant="dense" />
         <Divider />
-        <List dense sx={{ px: 1 }}>
-          {NAV.filter(
-            (item) =>
-              (("adminOnly" in item && item.adminOnly) ? isAdmin : true) &&
-              (("auditAccess" in item && item.auditAccess) ? canAudit : true),
-          ).map((item) => {
-            const selected =
-              item.href === "/"
-                ? pathname === "/"
-                : pathname.startsWith(item.href);
+        <Box
+          component="nav"
+          aria-label="Primary"
+          sx={{ px: 1, py: 1.5, overflowY: "auto", flexGrow: 1, minHeight: 0 }}
+        >
+          {NAV_SECTIONS.map((section) => {
+            const items = section.items.filter((item) => canSee(item, isAdmin, canAudit));
+            if (items.length === 0) return null;
             return (
-              <ListItemButton
-                key={item.href}
-                component={Link}
-                href={item.href}
-                selected={selected}
-                sx={{
-                  borderRadius: 1,
-                  mb: 0.5,
-                  "&.Mui-selected": { bgcolor: "action.selected" },
-                }}
-              >
-                <ListItemIcon sx={{ minWidth: 36, color: "inherit" }}>
-                  {item.icon}
-                </ListItemIcon>
-                <ListItemText primary={item.label} />
-              </ListItemButton>
+              <Box key={section.title} sx={{ mb: 2 }}>
+                <Typography
+                  variant="caption"
+                  color="text.secondary"
+                  sx={{
+                    display: "block",
+                    px: 1,
+                    pb: 0.5,
+                    fontWeight: 700,
+                    letterSpacing: "0.08em",
+                    textTransform: "uppercase",
+                  }}
+                >
+                  {section.title}
+                </Typography>
+                <List dense disablePadding>
+                  {items.map((item) => {
+                    const selected =
+                      item.href === "/"
+                        ? pathname === "/"
+                        : pathname.startsWith(item.href);
+                    return (
+                      <ListItemButton
+                        key={item.href}
+                        component={Link}
+                        href={item.href}
+                        selected={selected}
+                        sx={{
+                          borderRadius: 1,
+                          mb: 0.25,
+                          minHeight: 36,
+                          "&.Mui-selected": {
+                            bgcolor: "action.selected",
+                            color: "primary.main",
+                          },
+                          "&.Mui-selected:hover": {
+                            bgcolor: "action.selected",
+                          },
+                        }}
+                      >
+                        <ListItemIcon sx={{ minWidth: 34, color: "inherit" }}>
+                          {item.icon}
+                        </ListItemIcon>
+                        <ListItemText
+                          primary={item.label}
+                          slotProps={{
+                            primary: {
+                              sx: {
+                                fontSize: 13,
+                                fontWeight: selected ? 650 : 500,
+                              },
+                            },
+                          }}
+                        />
+                      </ListItemButton>
+                    );
+                  })}
+                </List>
+              </Box>
             );
           })}
-        </List>
+        </Box>
+        <Divider />
+        <Box sx={{ px: 2, py: 1.5 }}>
+          <Typography variant="caption" color="text.secondary" sx={{ display: "block" }}>
+            Artifact lane
+          </Typography>
+          <Box sx={{ display: "flex", alignItems: "center", gap: 1, mt: 0.5 }}>
+            <Chip size="small" color="primary" variant="outlined" label="dev" />
+            <Typography variant="caption" color="text.secondary">
+              Drafts and working copies
+            </Typography>
+          </Box>
+        </Box>
       </Drawer>
 
-      <Box component="main" sx={{ flexGrow: 1, p: 3, minWidth: 0 }}>
+      <Box component="main" sx={{ flexGrow: 1, p: { xs: 2, md: 3 }, minWidth: 0 }}>
         <Toolbar variant="dense" />
         {children}
       </Box>

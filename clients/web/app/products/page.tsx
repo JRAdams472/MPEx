@@ -13,6 +13,8 @@ import Alert from "@mui/material/Alert";
 import Link from "next/link";
 import { useQuery } from "@tanstack/react-query";
 
+import PageHeader from "@/components/PageHeader";
+import { TableEmptyRow, TableLoadingRows } from "@/components/TableState";
 import { endpoints, type Product } from "@/lib/api";
 
 function rateSource(p: Product): string {
@@ -34,9 +36,10 @@ export default function ProductsPage() {
 
   return (
     <>
-      <Typography variant="h4" component="h1" gutterBottom>
-        Products
-      </Typography>
+      <PageHeader
+        title="Products"
+        description="Review the loan products teams price and evaluate. Select a product to inspect its rate source, margin behavior, and catalog details."
+      />
       <TableContainer component={Paper} variant="outlined">
         <Table size="small">
           <TableHead>
@@ -52,11 +55,7 @@ export default function ProductsPage() {
             </TableRow>
           </TableHead>
           <TableBody>
-            {isLoading && (
-              <TableRow>
-                <TableCell colSpan={6}>Loading…</TableCell>
-              </TableRow>
-            )}
+            {isLoading && <TableLoadingRows columns={8} />}
             {data?.products.map((p) => (
               <TableRow key={p.code} hover>
                 <TableCell>
@@ -87,6 +86,13 @@ export default function ProductsPage() {
                 </TableCell>
               </TableRow>
             ))}
+            {data && data.products.length === 0 && (
+              <TableEmptyRow
+                columns={8}
+                title="No products in the catalog"
+                description="Products are seeded by the backend catalog. If you expected entries here, verify the catalog seed or contact an administrator."
+              />
+            )}
           </TableBody>
         </Table>
       </TableContainer>

@@ -12,6 +12,6 @@ setup("authenticate as admin", async ({ page }) => {
   await page.fill('input[name="login"]', "admin@mpex.dev");
   await page.fill('input[name="password"]', "admin123");
   await page.click('button[type="submit"]');
-  await expect(page.getByRole("heading", { name: "Dashboard" })).toBeVisible();
+  await expect(page.getByRole("heading", { name: /dashboard/i })).toBeVisible();
   await page.context().storageState({ path: AUTH_FILE });
 });

@@ -1,7 +1,5 @@
 "use client";
 
-import Typography from "@mui/material/Typography";
-
 import Paper from "@mui/material/Paper";
 
 import Table from "@mui/material/Table";
@@ -32,8 +30,6 @@ import DialogActions from "@mui/material/DialogActions";
 
 import TextField from "@mui/material/TextField";
 
-import Box from "@mui/material/Box";
-
 import Link from "next/link";
 
 import { useRouter } from "next/navigation";
@@ -46,6 +42,8 @@ import { useState } from "react";
 import { endpoints } from "@/lib/api";
 
 import StatusChip from "@/components/StatusChip";
+import PageHeader from "@/components/PageHeader";
+import { TableEmptyRow, TableLoadingRows } from "@/components/TableState";
 import { useMe } from "@/lib/me";
 
 
@@ -80,16 +78,17 @@ export default function ExpressionsPage() {
 
   return (
     <>
-      <Box sx={{ display: "flex", alignItems: "center", mb: 2 }}>
-        <Typography variant="h4" component="h1" sx={{ flexGrow: 1 }}>
-          Expressions
-        </Typography>
-        {canEdit && (
-          <Button variant="contained" size="small" onClick={() => setOpen(true)}>
-            New expression
-          </Button>
-        )}
-      </Box>
+      <PageHeader
+        title="Expressions"
+        description="Maintain reusable pieces of rule logic so consistent business conditions can be shared instead of copied."
+        actions={
+          canEdit ? (
+            <Button variant="contained" size="small" onClick={() => setOpen(true)}>
+              New expression
+            </Button>
+          ) : undefined
+        }
+      />
       {error && <Alert severity="error">{`${error}`}</Alert>}
       <TableContainer component={Paper} variant="outlined">
         <Table size="small">
@@ -103,11 +102,7 @@ export default function ExpressionsPage() {
             </TableRow>
           </TableHead>
           <TableBody>
-            {isLoading && (
-              <TableRow>
-                <TableCell colSpan={5}>Loading…</TableCell>
-              </TableRow>
-            )}
+            {isLoading && <TableLoadingRows columns={5} />}
             {data?.expressions.map((e) => (
               <TableRow key={e.key} hover>
                 <TableCell>
@@ -130,6 +125,13 @@ export default function ExpressionsPage() {
                 </TableCell>
               </TableRow>
             ))}
+            {data && data.expressions.length === 0 && (
+              <TableEmptyRow
+                columns={5}
+                title="No expressions yet"
+                description="Create an expression when a business condition should be reused across rules."
+              />
+            )}
           </TableBody>
         </Table>
       </TableContainer>
