@@ -4,6 +4,7 @@
 //! and stamp a rate-sheets-scoped publication — all in one transaction.
 //! The same `import` backs the manual endpoint and the daily scheduler.
 
+pub mod backfill;
 pub mod parser;
 
 use std::collections::{BTreeMap, HashMap, HashSet};

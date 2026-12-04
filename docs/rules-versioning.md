@@ -220,6 +220,31 @@ product rate sources change. Margin is subtracted from every generated cell:
 the exact par anchor prices at `100 − margin` before LLPAs at the baseline
 lock term.
 
+#### Legacy importer backfill (MPE-408)
+
+MPEx is sample/test data rather than a production system of record, so boot
+runs `rate_index::backfill::backfill_legacy_ladders` after migrations and
+seed loading. It deliberately rewrites the pre-ladder importer artifact
+shape — exactly one rate, the original 30-day lock term, and one price at
+`100.0` — into a full curve-generated ladder while preserving each row's
+original `published_at`. That makes historic `asOf` pricing resolve realistic
+off-par rates and non-baseline lock terms instead of a single par cell.
+
+The backfill is intentionally narrow and idempotent. Directly import-linked
+published rows qualify through `rate_index_imports.publication_id`. Rows
+without that link — the mutable draft left behind by an import, or a later
+publish/promotion copy — qualify only when their key and anchor rate match an
+import-linked legacy/backfilled row, so imported-rate copies backfill while
+same-shaped manual test artifacts do not. Products with no rate source stay
+manual, and malformed, multi-cell, non-30-day, or non-par-priced single-cell
+rows are skipped. Rewritten rows receive `generated_spec` so later boots do
+not rewrite them again. Backfilled rows carry `generatedMeta.backfilled:
+true` plus `importLinked`/`provenance` details, and the batch writes a
+`rate_sheet.legacy_backfill` audit event. Unlike normal artifact history,
+this is a sanctioned sample-data repair of published rows — do not copy the
+pattern into production artifact maintenance without an explicit
+data-migration decision.
+
 `POST /api/evaluate/pricing` prices the listed `products` in parallel:
 
 1. Base price = the product's sheet at (`rate`, `lockTermDays`). With `rate`
