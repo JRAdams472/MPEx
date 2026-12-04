@@ -31,9 +31,14 @@ mortgage product eligibility and pricing. Rules are metadata-driven and executed
   preview ladder dimensions and margins first, then write full market-anchored rate × lock-term
   ladder drafts and stamp a rate-sheets-only publication. Generated sheets keep their pure curve
   plus sparse manual cell-edit deltas; edits that survive the next ladder's rate window are
-  re-applied, and edits that fall out are dropped with audit provenance. Lender margin is
-  configured globally in `/settings` (`GET`/`PUT /api/admin/pricing-settings`) and overridden
-  per product (`PUT /api/admin/products/{code}/margin`); at the baseline lock term the par
+  re-applied, and edits that fall out are dropped with audit provenance. Because MPEx is
+  sample/test data, boot also runs an idempotent MPE-408 backfill that expands old
+  import-linked one-cell-at-par sheets into the same full ladder shape so historic `asOf`
+  pricing exercises realistic grids; manual and unrelated non-import artifacts are not
+  candidates.
+  Lender margin is configured globally in `/settings` (`GET`/`PUT
+  /api/admin/pricing-settings`) and overridden per product
+  (`PUT /api/admin/products/{code}/margin`); at the baseline lock term the par
   anchor prices at `100 − margin` before LLPAs. A daily scheduler can run the same import
   (`RATE_INDEX_DAILY_AT`).
 - **Program/feature overlays** (HomeReady, High Balance…) are spec artifacts that attach

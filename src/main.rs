@@ -22,6 +22,17 @@ async fn main() -> anyhow::Result<()> {
         seed::run(&pool, &dir).await.context("seed")?;
     }
 
+    let backfill = mpex::rate_index::backfill::backfill_legacy_ladders(&pool)
+        .await
+        .context("legacy rate-sheet ladder backfill")?;
+    if backfill.updated_rows > 0 {
+        tracing::info!(
+            rows = backfill.updated_rows,
+            keys = ?backfill.updated_keys,
+            "legacy rate-sheet ladder backfill complete"
+        );
+    }
+
     let snapshots = Arc::new(SnapshotStore::new(pool.clone()));
     let auth = mpex::auth::init(&cfg, pool.clone())
         .await

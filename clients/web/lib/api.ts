@@ -192,6 +192,11 @@ export interface RateSheetGeneratedMeta {
   source: string;
   adjustment: number;
   baselineLockTermDays: number;
+  /** MPE-408 reconstruction markers; absent on normal import-generated rows. */
+  backfilled?: boolean;
+  importLinked?: boolean;
+  provenance?: string;
+  backfill?: string;
 }
 
 export interface ArtifactRow extends ArtifactListItem {

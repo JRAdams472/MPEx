@@ -36,6 +36,7 @@ pub mod action {
     pub const GRANT_PUT: &str = "grant.put";
     pub const GRANT_DELETE: &str = "grant.delete";
     pub const RATE_INDEX_IMPORT: &str = "rate_index.import";
+    pub const RATE_SHEET_LEGACY_BACKFILL: &str = "rate_sheet.legacy_backfill";
     pub const PRODUCT_RATE_CONFIG_PUT: &str = "product.rate_config.put";
     pub const PROMOTION_CREATE: &str = "promotion.create";
     pub const OVERRIDE_PUT: &str = "override.put";
