@@ -25,6 +25,8 @@ import ExpandMoreIcon from "@mui/icons-material/ExpandMore";
 import PlayArrowIcon from "@mui/icons-material/PlayArrow";
 import { useMutation, useQuery } from "@tanstack/react-query";
 
+import EmptyState from "@/components/EmptyState";
+import PageHeader from "@/components/PageHeader";
 import {
   endpoints,
   EligibilityReport,
@@ -286,11 +288,10 @@ export default function SandboxPage() {
 
   return (
     <Stack spacing={3}>
-      <Typography variant="h5">Pricer sandbox</Typography>
-      <Typography variant="body2" color="text.secondary">
-        Edit a loan scenario, run eligibility across the catalog, then price
-        selected products with the LLPA waterfall.
-      </Typography>
+      <PageHeader
+        title="Pricer sandbox"
+        description="Test a loan scenario before releasing changes. Run eligibility across the catalog, then price selected products and inspect how each adjustment affected the result."
+      />
 
       <Box sx={{ display: "flex", gap: 3, flexWrap: "wrap" }}>
         <Paper variant="outlined" sx={{ p: 2, flex: "1 1 420px" }}>
@@ -538,6 +539,15 @@ export default function SandboxPage() {
         </Paper>
 
         <Box sx={{ flex: "2 1 560px", minWidth: 0 }}>
+          {!elig && (
+            <Paper variant="outlined" sx={{ p: 2, minHeight: 280, display: "flex", alignItems: "center", justifyContent: "center" }}>
+              <EmptyState
+                compact
+                title="Run eligibility to compare products"
+                description="Use the loan scenario controls to run eligibility. Results will appear here with eligible products first, ineligible reasons underneath, and pricing controls once products are selected."
+              />
+            </Paper>
+          )}
           {elig && (
             <Paper variant="outlined" sx={{ p: 2, mb: 2 }}>
               <Typography variant="subtitle1" gutterBottom>

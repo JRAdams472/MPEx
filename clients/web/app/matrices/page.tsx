@@ -1,7 +1,5 @@
 "use client";
 
-import Typography from "@mui/material/Typography";
-
 import Paper from "@mui/material/Paper";
 
 import Table from "@mui/material/Table";
@@ -34,8 +32,6 @@ import TextField from "@mui/material/TextField";
 
 import MenuItem from "@mui/material/MenuItem";
 
-import Box from "@mui/material/Box";
-
 import Link from "next/link";
 
 import { useRouter } from "next/navigation";
@@ -48,6 +44,8 @@ import { useState } from "react";
 import { endpoints } from "@/lib/api";
 
 import StatusChip from "@/components/StatusChip";
+import PageHeader from "@/components/PageHeader";
+import { TableEmptyRow, TableLoadingRows } from "@/components/TableState";
 import { useMe } from "@/lib/me";
 
 
@@ -96,20 +94,17 @@ export default function MatricesPage() {
 
   return (
     <>
-      <Box sx={{ display: "flex", alignItems: "center", mb: 2 }}>
-        <Typography variant="h4" component="h1" sx={{ flexGrow: 1 }}>
-          Matrices
-        </Typography>
-        {canEdit && (
-          <Button variant="contained" size="small" onClick={() => setOpen(true)}>
-            New matrix
-          </Button>
-        )}
-      </Box>
-      <Typography variant="body2" color="text.secondary" sx={{ mb: 2 }}>
-        Row×column adjustment grids — each populated cell applies when its row
-        AND column rules match. Specs compile to JDM at save.
-      </Typography>
+      <PageHeader
+        title="Matrices"
+        description="Maintain adjustment grids for credit, collateral, occupancy, and other pricing or eligibility factors. Each cell applies only when its row and column conditions both match."
+        actions={
+          canEdit ? (
+            <Button variant="contained" size="small" onClick={() => setOpen(true)}>
+              New matrix
+            </Button>
+          ) : undefined
+        }
+      />
       {error && <Alert severity="error">{`${error}`}</Alert>}
       <TableContainer component={Paper} variant="outlined">
         <Table size="small">
@@ -123,11 +118,7 @@ export default function MatricesPage() {
             </TableRow>
           </TableHead>
           <TableBody>
-            {isLoading && (
-              <TableRow>
-                <TableCell colSpan={5}>Loading…</TableCell>
-              </TableRow>
-            )}
+            {isLoading && <TableLoadingRows columns={5} />}
             {data?.matrices.map((m) => (
               <TableRow key={m.key} hover>
                 <TableCell>
@@ -151,9 +142,11 @@ export default function MatricesPage() {
               </TableRow>
             ))}
             {data && data.matrices.length === 0 && (
-              <TableRow>
-                <TableCell colSpan={5}>No matrices yet.</TableCell>
-              </TableRow>
+              <TableEmptyRow
+                columns={5}
+                title="No matrices yet"
+                description="Create a matrix when you need a row-and-column adjustment grid."
+              />
             )}
           </TableBody>
         </Table>

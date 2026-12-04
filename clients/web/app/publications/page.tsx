@@ -27,6 +27,8 @@ import Stack from "@mui/material/Stack";
 import { useMutation, useQueries, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 
+import PageHeader from "@/components/PageHeader";
+import { TableEmptyRow, TableLoadingRows } from "@/components/TableState";
 import {
   endpoints,
   mutationError,
@@ -111,14 +113,10 @@ export default function PublicationsPage() {
 
   return (
     <>
-      <Typography variant="h4" component="h1" gutterBottom>
-        Publications
-      </Typography>
-      <Typography variant="body2" color="text.secondary" sx={{ mb: 2 }}>
-        Each publication is a named point-in-time snapshot. Expand a row to see
-        exactly which artifacts it stamped — the diff vs the prior publish —
-        then evaluate historic revisions by passing its timestamp as `asOf`.
-      </Typography>
+      <PageHeader
+        title="Publications"
+        description="Review the versions of pricing and eligibility that have been released. Expand a publication to inspect what changed, then promote verified work between environments."
+      />
       {error && <Alert severity="error">{`${error}`}</Alert>}
       <TableContainer component={Paper} variant="outlined">
         <Table size="small">
@@ -138,11 +136,7 @@ export default function PublicationsPage() {
             </TableRow>
           </TableHead>
           <TableBody>
-            {isLoading && (
-              <TableRow>
-                <TableCell colSpan={11}>Loading…</TableCell>
-              </TableRow>
-            )}
+            {isLoading && <TableLoadingRows columns={11} />}
             {data?.publications.map((p) => (
               <PublicationRow
                 key={p.id}
@@ -153,11 +147,11 @@ export default function PublicationsPage() {
               />
             ))}
             {data && data.publications.length === 0 && (
-              <TableRow>
-                <TableCell colSpan={11}>
-                  No publications yet — use Publish in the header.
-                </TableCell>
-              </TableRow>
+              <TableEmptyRow
+                columns={11}
+                title="No publications yet"
+                description="Use Publish when the working set is ready to release as a reviewable version."
+              />
             )}
           </TableBody>
         </Table>

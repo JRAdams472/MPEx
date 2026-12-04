@@ -3,7 +3,7 @@ import { test, expect } from "@playwright/test";
 test("dashboard renders and every nav surface loads", async ({ page }) => {
   await page.goto("/");
   await expect(
-    page.getByRole("heading", { name: "Dashboard" }),
+    page.getByRole("heading", { name: /dashboard/i }),
   ).toBeVisible();
 
   const surfaces: Array<[string, RegExp | string]> = [
@@ -17,7 +17,10 @@ test("dashboard renders and every nav surface loads", async ({ page }) => {
     ["Sandbox", /sandbox|pricer/i],
   ];
   for (const [label, heading] of surfaces) {
-    await page.getByRole("link", { name: label, exact: true }).click();
+    await page
+      .getByRole("navigation", { name: "Primary" })
+      .getByRole("link", { name: label, exact: true })
+      .click();
     await expect(
       page.getByRole("heading", { name: heading }).first(),
     ).toBeVisible();

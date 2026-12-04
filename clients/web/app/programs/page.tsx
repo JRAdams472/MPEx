@@ -16,7 +16,6 @@ import DialogTitle from "@mui/material/DialogTitle";
 import DialogContent from "@mui/material/DialogContent";
 import DialogActions from "@mui/material/DialogActions";
 import TextField from "@mui/material/TextField";
-import Box from "@mui/material/Box";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
@@ -25,6 +24,8 @@ import { useState } from "react";
 import { endpoints } from "@/lib/api";
 import { starterProgramSpec } from "@/lib/specs";
 import StatusChip from "@/components/StatusChip";
+import PageHeader from "@/components/PageHeader";
+import { TableEmptyRow, TableLoadingRows } from "@/components/TableState";
 import { useMe } from "@/lib/me";
 
 export default function ProgramsPage() {
@@ -59,20 +60,17 @@ export default function ProgramsPage() {
 
   return (
     <>
-      <Box sx={{ display: "flex", alignItems: "center", mb: 2 }}>
-        <Typography variant="h4" component="h1" sx={{ flexGrow: 1 }}>
-          Programs
-        </Typography>
-        {canEdit && (
-          <Button variant="contained" size="small" onClick={() => setOpen(true)}>
-            New program
-          </Button>
-        )}
-      </Box>
-      <Typography variant="body2" color="text.secondary" sx={{ mb: 2 }}>
-        Program and feature overlays attach manually or automatically, relax
-        eligibility, waive pricing groups, and activate overlay-scoped matrices.
-      </Typography>
+      <PageHeader
+        title="Programs"
+        description="Manage loan programs and feature overlays that can relax eligibility, waive pricing groups, or activate program-specific adjustments."
+        actions={
+          canEdit ? (
+            <Button variant="contained" size="small" onClick={() => setOpen(true)}>
+              New program
+            </Button>
+          ) : undefined
+        }
+      />
       {error && <Alert severity="error">{`${error}`}</Alert>}
       <TableContainer component={Paper} variant="outlined">
         <Table size="small">
@@ -86,11 +84,7 @@ export default function ProgramsPage() {
             </TableRow>
           </TableHead>
           <TableBody>
-            {isLoading && (
-              <TableRow>
-                <TableCell colSpan={5}>Loading…</TableCell>
-              </TableRow>
-            )}
+            {isLoading && <TableLoadingRows columns={5} />}
             {data?.programs.map((p) => (
               <TableRow key={p.key} hover>
                 <TableCell>
@@ -123,11 +117,11 @@ export default function ProgramsPage() {
               </TableRow>
             ))}
             {data && data.programs.length === 0 && (
-              <TableRow>
-                <TableCell colSpan={5}>
-                  No programs yet — create one to author an overlay.
-                </TableCell>
-              </TableRow>
+              <TableEmptyRow
+                columns={5}
+                title="No programs yet"
+                description="Create a program when a loan offering needs its own eligibility or pricing treatment."
+              />
             )}
           </TableBody>
         </Table>

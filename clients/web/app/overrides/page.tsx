@@ -1,6 +1,5 @@
 "use client";
 
-import Typography from "@mui/material/Typography";
 import Paper from "@mui/material/Paper";
 import Table from "@mui/material/Table";
 import TableBody from "@mui/material/TableBody";
@@ -30,6 +29,8 @@ import {
   type ArtifactListItem,
 } from "@/lib/api";
 import StatusChip from "@/components/StatusChip";
+import PageHeader from "@/components/PageHeader";
+import { TableEmptyRow, TableLoadingRows } from "@/components/TableState";
 import { useMe } from "@/lib/me";
 
 const KINDS: OverrideTargetKind[] = [
@@ -115,21 +116,17 @@ export default function OverridesPage() {
 
   return (
     <>
-      <Box sx={{ display: "flex", alignItems: "center", mb: 2 }}>
-        <Typography variant="h4" component="h1" sx={{ flexGrow: 1 }}>
-          Overrides
-        </Typography>
-        {canEdit && (
-          <Button variant="contained" size="small" onClick={() => setOpen(true)}>
-            New override
-          </Button>
-        )}
-      </Box>
-      <Typography variant="body2" color="text.secondary" sx={{ mb: 2 }}>
-        Surgical value patches — a scalar leaf inside a target artifact,
-        applied at snapshot build. Drafts edit the working set; publish stamps
-        them into every snapshot like any other artifact.
-      </Typography>
+      <PageHeader
+        title="Overrides"
+        description="Apply targeted corrections to individual rule or pricing values. Use overrides sparingly: they are precise patches, not a replacement for maintained rules."
+        actions={
+          canEdit ? (
+            <Button variant="contained" size="small" onClick={() => setOpen(true)}>
+              New override
+            </Button>
+          ) : undefined
+        }
+      />
       {error && (
         <Alert severity="error" sx={{ mb: 2 }}>
           {`${error}`}
@@ -147,18 +144,13 @@ export default function OverridesPage() {
             </TableRow>
           </TableHead>
           <TableBody>
-            {isLoading && (
-              <TableRow>
-                <TableCell colSpan={5}>Loading…</TableCell>
-              </TableRow>
-            )}
+            {isLoading && <TableLoadingRows columns={5} />}
             {data?.overrides.length === 0 && (
-              <TableRow>
-                <TableCell colSpan={5} sx={{ color: "text.secondary" }}>
-                  No draft overrides.{" "}
-                  {canEdit ? "Create one to patch a value in place." : ""}
-                </TableCell>
-              </TableRow>
+              <TableEmptyRow
+                columns={5}
+                title="No draft overrides"
+                description={canEdit ? "Create an override only when a targeted value correction is required." : "No targeted corrections are currently in the working set."}
+              />
             )}
             {data?.overrides.map((o) => (
               <TableRow key={o.key} hover>

@@ -50,6 +50,8 @@ import { useState } from "react";
 import { endpoints, type RateIndexImport, type RateIndexImportRow } from "@/lib/api";
 
 import StatusChip from "@/components/StatusChip";
+import PageHeader from "@/components/PageHeader";
+import { TableEmptyRow, TableLoadingRows } from "@/components/TableState";
 import { useMe } from "@/lib/me";
 
 
@@ -98,30 +100,24 @@ export default function RateSheetsPage() {
 
   return (
     <>
-      <Box sx={{ display: "flex", alignItems: "center", mb: 2 }}>
-        <Typography variant="h4" component="h1" sx={{ flexGrow: 1 }}>
-          Rate sheets
-        </Typography>
-        {canPublish && (
-          <Button
-            variant="outlined"
-            size="small"
-            onClick={() => setLoadOpen(true)}
-            sx={{ mr: 1 }}
-          >
-            Load today&rsquo;s rates
-          </Button>
-        )}
-        {canEdit && (
-          <Button variant="contained" size="small" onClick={() => setOpen(true)}>
-            New rate sheet
-          </Button>
-        )}
-      </Box>
-      <Typography variant="body2" color="text.secondary" sx={{ mb: 2 }}>
-        Per-product rate × lock-term price grids — the base price the LLPA
-        waterfall adjusts. One sheet per product.
-      </Typography>
+      <PageHeader
+        title="Rate sheets"
+        description="Maintain the price grid behind each product. Rates and lock terms here become the base price that eligibility and adjustment rules refine."
+        actions={
+          <>
+            {canPublish && (
+              <Button variant="outlined" size="small" onClick={() => setLoadOpen(true)}>
+                Load today&rsquo;s rates
+              </Button>
+            )}
+            {canEdit && (
+              <Button variant="contained" size="small" onClick={() => setOpen(true)}>
+                New rate sheet
+              </Button>
+            )}
+          </>
+        }
+      />
       {error && <Alert severity="error">{`${error}`}</Alert>}
       {rateIndex.data && (
         <LastImportPanel row={rateIndex.data.imports[0] ?? null} />
@@ -136,11 +132,7 @@ export default function RateSheetsPage() {
             </TableRow>
           </TableHead>
           <TableBody>
-            {isLoading && (
-              <TableRow>
-                <TableCell colSpan={3}>Loading…</TableCell>
-              </TableRow>
-            )}
+            {isLoading && <TableLoadingRows columns={3} />}
             {data?.rateSheets.map((s) => (
               <TableRow key={s.key} hover>
                 <TableCell>
@@ -160,11 +152,11 @@ export default function RateSheetsPage() {
               </TableRow>
             ))}
             {data && data.rateSheets.length === 0 && (
-              <TableRow>
-                <TableCell colSpan={3}>
-                  No rate sheets yet — create one for a product.
-                </TableCell>
-              </TableRow>
+              <TableEmptyRow
+                columns={3}
+                title="No rate sheets yet"
+                description="Create a sheet for a product, or load the current market rates when you are ready to seed the catalog."
+              />
             )}
           </TableBody>
         </Table>

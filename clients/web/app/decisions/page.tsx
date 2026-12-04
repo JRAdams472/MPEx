@@ -1,7 +1,5 @@
 "use client";
 
-import Typography from "@mui/material/Typography";
-
 import Paper from "@mui/material/Paper";
 
 import Table from "@mui/material/Table";
@@ -34,8 +32,6 @@ import TextField from "@mui/material/TextField";
 
 import MenuItem from "@mui/material/MenuItem";
 
-import Box from "@mui/material/Box";
-
 import Link from "next/link";
 
 import { useRouter } from "next/navigation";
@@ -48,6 +44,8 @@ import { useState } from "react";
 import { endpoints } from "@/lib/api";
 
 import StatusChip from "@/components/StatusChip";
+import PageHeader from "@/components/PageHeader";
+import { TableEmptyRow, TableLoadingRows } from "@/components/TableState";
 import { useMe } from "@/lib/me";
 
 
@@ -102,16 +100,17 @@ export default function DecisionsPage() {
 
   return (
     <>
-      <Box sx={{ display: "flex", alignItems: "center", mb: 2 }}>
-        <Typography variant="h4" component="h1" sx={{ flexGrow: 1 }}>
-          Decisions
-        </Typography>
-        {canEdit && (
-          <Button variant="contained" size="small" onClick={() => setOpen(true)}>
-            New decision
-          </Button>
-        )}
-      </Box>
+      <PageHeader
+        title="Decisions"
+        description="Author and review the rules that determine whether a loan is eligible and how pricing outcomes are produced."
+        actions={
+          canEdit ? (
+            <Button variant="contained" size="small" onClick={() => setOpen(true)}>
+              New decision
+            </Button>
+          ) : undefined
+        }
+      />
       {error && <Alert severity="error">{`${error}`}</Alert>}
       <TableContainer component={Paper} variant="outlined">
         <Table size="small">
@@ -125,11 +124,7 @@ export default function DecisionsPage() {
             </TableRow>
           </TableHead>
           <TableBody>
-            {isLoading && (
-              <TableRow>
-                <TableCell colSpan={5}>Loading…</TableCell>
-              </TableRow>
-            )}
+            {isLoading && <TableLoadingRows columns={5} />}
             {data?.decisions.map((d) => (
               <TableRow key={d.key} hover>
                 <TableCell>
@@ -152,6 +147,13 @@ export default function DecisionsPage() {
                 </TableCell>
               </TableRow>
             ))}
+            {data && data.decisions.length === 0 && (
+              <TableEmptyRow
+                columns={5}
+                title="No decisions yet"
+                description="Create a decision draft when you are ready to author eligibility or pricing logic."
+              />
+            )}
           </TableBody>
         </Table>
       </TableContainer>
