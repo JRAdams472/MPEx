@@ -38,7 +38,7 @@ impl EvalRevision {
     }
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ProductRef {
     pub code: String,
@@ -95,6 +95,91 @@ pub struct EligibilityReport {
 ///
 type ProductEligibilityRow = (String, String, Option<String>, String, String, i32, String);
 
+/// One product decision evaluation with its fully constructed context.
+/// Search and legacy eligibility share this spine; callers own how the
+/// context and attachments were constructed so legacy selected-lane behavior
+/// does not change while search can inject per-candidate dimensions.
+pub(crate) struct ProductDecisionEval {
+    pub product: ProductRef,
+    pub base_key: Option<String>,
+    pub context: Value,
+    pub attached: Vec<crate::pricing::overlays::AttachedProgram>,
+    pub span_key: String,
+}
+
+pub(crate) struct ProductDecisionOutput {
+    pub product: ProductRef,
+    pub outcome: DecisionOutcome,
+    pub attached: Vec<crate::pricing::overlays::AttachedProgram>,
+    pub context: Value,
+}
+
+/// Evaluates composed base + product decisions on independent blocking
+/// threads. zen Variable is Rc-based (!Send), so each thread gets its own
+/// current-thread runtime; no database or other I/O occurs inside this spine.
+pub(crate) async fn evaluate_product_decisions(
+    engine: DecisionEngine,
+    inputs: Vec<ProductDecisionEval>,
+    trace: bool,
+) -> Vec<Result<ProductDecisionOutput, tokio::task::JoinError>> {
+    let opts = EvaluationSerializedOptions {
+        trace: if trace {
+            EvaluationTraceKind::Default
+        } else {
+            EvaluationTraceKind::None
+        },
+        ..Default::default()
+    };
+    let parent = tracing::Span::current();
+    let handles: Vec<_> = inputs
+        .into_iter()
+        .map(|input| {
+            let engine = engine.clone();
+            let parent = parent.clone();
+            tokio::task::spawn_blocking(move || {
+                let span = tracing::info_span!(
+                    parent: &parent,
+                    "eval.decision",
+                    product = %input.product.code,
+                    candidate = %input.span_key,
+                    ok = tracing::field::Empty,
+                    eligible = tracing::field::Empty
+                );
+                let _g = span.enter();
+                let rt = tokio::runtime::Builder::new_current_thread()
+                    .enable_all()
+                    .build()
+                    .expect("eval runtime");
+                let base_outcome = input.base_key.as_ref().map(|bk| {
+                    rt.block_on(engine.evaluate_serialized(bk, input.context.clone().into(), opts))
+                });
+                let product_outcome = rt.block_on(engine.evaluate_serialized(
+                    &format!("eligibility.{}", input.product.code),
+                    input.context.clone().into(),
+                    opts,
+                ));
+                let outcome = compose_outcomes(&input.product, base_outcome, product_outcome);
+                let eligible = outcome
+                    .as_ref()
+                    .ok()
+                    .and_then(|v| v.get("result"))
+                    .and_then(|r| r.get("eligible"))
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false);
+                span.record("ok", outcome.is_ok());
+                span.record("eligible", eligible);
+                ProductDecisionOutput {
+                    product: input.product,
+                    outcome,
+                    attached: input.attached,
+                    context: input.context,
+                }
+            })
+        })
+        .collect();
+    futures::future::join_all(handles).await
+}
+
 /// Structured reason contract (MPE-341): each reason is
 /// `{id, message, source}` where `source` is `base | product | program:<code>`
 /// (`system` for pipeline-generated errors). The pipeline normalizes
@@ -130,15 +215,6 @@ pub async fn evaluate_eligibility(
     .fetch_all(pool)
     .await?;
     tracing::Span::current().record("products", products.len());
-
-    let opts = EvaluationSerializedOptions {
-        trace: if trace {
-            EvaluationTraceKind::Default
-        } else {
-            EvaluationTraceKind::None
-        },
-        ..Default::default()
-    };
 
     // Overlay resolution (MPE-345): the conforming limit resolves once per
     // request by evaluating the `limits.conforming` matrix — data, not a
@@ -176,102 +252,56 @@ pub async fn evaluate_eligibility(
     let loan_attachments =
         crate::pricing::overlays::resolve_attachments(&loan_ctx, snapshot_programs);
 
-    // zen Variable is Rc-based (!Send), so each evaluation runs on a
-    // spawn_blocking thread with its own current-thread runtime — products
-    // still evaluate in parallel.
-    let handles: Vec<_> = products
+    let eval_inputs: Vec<_> = products
         .iter()
         .map(
             |(code, name, base, amortization, loan_type, term_months, agency)| {
-                let engine = engine.clone();
-                let key = format!("eligibility.{code}");
-                let base_key = base.clone();
-                let amortization = amortization.clone();
-                let loan_type = loan_type.clone();
-                let term_months = *term_months;
-                let agency = agency.clone();
                 let product = ProductRef {
                     code: code.clone(),
                     name: name.clone(),
                 };
-                // Span is Send+Sync — the child span is created and entered inside
-                // the blocking task so the eval stays under the request trace.
-                let parent = tracing::Span::current();
-                let loan_ctx = loan_ctx.clone();
-                let loan_attachments = loan_attachments.clone();
-                tokio::task::spawn_blocking(move || {
-                    let span = tracing::info_span!(
-                        parent: &parent,
-                        "eval.decision",
-                        product = %product.code,
-                        key = %key,
-                        ok = tracing::field::Empty,
-                        eligible = tracing::field::Empty
-                    );
-                    let _g = span.enter();
-                    // Product metadata joins the eval context here (MPE-346):
-                    // `product.termMonths` is the term-bucket anchor shared base
-                    // decisions use. Loan-level attachment stays product-neutral
-                    // (manual + autoWhen); appliesTo filtering and overlay deltas
-                    // run against the per-product context.
-                    let product_ctx = crate::pricing::inject_product(
-                        &loan_ctx,
-                        &product.code,
-                        &loan_type,
-                        &amortization,
-                        term_months,
-                        &agency,
-                    );
-                    let attached = crate::pricing::overlays::for_product(
-                        &loan_attachments,
-                        &product_ctx,
-                        &amortization,
-                        &agency,
-                    );
-                    let loan_ctx = product_ctx;
-                    let rt = tokio::runtime::Builder::new_current_thread()
-                        .enable_all()
-                        .build()
-                        .expect("eval runtime");
-                    // MPE-343 composition: the shared base decision (when the
-                    // product declares `eligibility_base`) evaluates first, then
-                    // the product's own thin decision; verdicts merge in the
-                    // collection loop below. Both run on this product's eval
-                    // thread — products still evaluate in parallel.
-                    // Decisions evaluate against the limits-injected context —
-                    // strictly additive (`limits.conforming` when the matrix is
-                    // seeded), so graphs can key on it (jumbo minimums) without
-                    // affecting decisions that don't reference it.
-                    let base_outcome = base_key.map(|bk| {
-                        rt.block_on(engine.evaluate_serialized(&bk, loan_ctx.clone().into(), opts))
-                    });
-                    let outcome = rt.block_on(engine.evaluate_serialized(
-                        &key,
-                        loan_ctx.clone().into(),
-                        opts,
-                    ));
-                    let eligible = outcome
-                        .as_ref()
-                        .ok()
-                        .and_then(|v| v.get("result"))
-                        .and_then(|r| r.get("eligible"))
-                        .and_then(Value::as_bool)
-                        .unwrap_or(false);
-                    span.record("ok", outcome.is_ok());
-                    span.record("eligible", eligible);
-                    (product, base_outcome, outcome, attached, loan_ctx)
-                })
+                // Product metadata joins the eval context here (MPE-346):
+                // `product.termMonths` is the term-bucket anchor shared base
+                // decisions use. Loan-level attachment stays product-neutral
+                // (manual + autoWhen); appliesTo filtering and overlay deltas
+                // run against the per-product context.
+                let product_ctx = crate::pricing::inject_product(
+                    &loan_ctx,
+                    &product.code,
+                    loan_type,
+                    amortization,
+                    *term_months,
+                    agency,
+                );
+                let attached = crate::pricing::overlays::for_product(
+                    &loan_attachments,
+                    &product_ctx,
+                    amortization,
+                    agency,
+                );
+                ProductDecisionEval {
+                    span_key: product.code.clone(),
+                    base_key: base.clone(),
+                    context: product_ctx,
+                    attached,
+                    product,
+                }
             },
         )
         .collect();
 
-    let evals = futures::future::join_all(handles).await;
+    let evals = evaluate_product_decisions(engine, eval_inputs, trace).await;
 
     let mut eligible = Vec::new();
     let mut ineligible = Vec::new();
     for join in evals {
-        let (product, base_outcome, product_outcome, attached, loan_ctx) = match join {
-            Ok(pair) => pair,
+        let (product, outcome, attached, loan_ctx) = match join {
+            Ok(output) => (
+                output.product,
+                output.outcome,
+                output.attached,
+                output.context,
+            ),
             Err(e) => {
                 ineligible.push(EligibilityOutcome {
                     product: ProductRef {
@@ -297,7 +327,6 @@ pub async fn evaluate_eligibility(
         // shape. A missing base when the product declares one is a loud
         // config error (the product can never pass). Reasons concatenate
         // base-first so provenance order matches evaluation order.
-        let outcome = compose_outcomes(&product, base_outcome, product_outcome);
         match outcome {
             Ok(value) => {
                 let result = value.get("result").cloned();
@@ -409,7 +438,7 @@ pub async fn evaluate_eligibility(
     })
 }
 
-type DecisionOutcome = Result<Value, Value>;
+pub(crate) type DecisionOutcome = Result<Value, Value>;
 
 /// zen-loader misses surface inside the error value's message — the only
 /// signal available without reaching into the loader. Matched leniently.
@@ -428,7 +457,7 @@ fn is_not_found(err: &Value) -> bool {
 ///   never pass on a broken configuration.
 /// - Both present: `eligible` ANDs, reasons concatenate base-first, traces
 ///   nest under `{base, product}`.
-fn compose_outcomes(
+pub(crate) fn compose_outcomes(
     product: &ProductRef,
     base: Option<DecisionOutcome>,
     product_outcome: DecisionOutcome,
@@ -517,7 +546,7 @@ fn merge_verdicts(product: &ProductRef, base: &Value, product_eval: &Value) -> V
 
 /// Pipeline-generated decision errors use the structured reason contract
 /// with `source: "system"`.
-fn json_reason(err: &Value) -> Value {
+pub(crate) fn json_reason(err: &Value) -> Value {
     let message = match err {
         Value::String(s) => format!("decision error: {s}"),
         other => format!("decision error: {other}"),
@@ -532,7 +561,7 @@ fn json_reason(err: &Value) -> Value {
 /// Coerces a decision-emitted reason into the structured `{id, message,
 /// source}` contract. Compliant objects pass through verbatim; bare strings
 /// (half-migrated decisions) become `unstructured` reasons.
-fn normalize_reason(value: &Value) -> Value {
+pub(crate) fn normalize_reason(value: &Value) -> Value {
     match value {
         Value::Object(_) => value.clone(),
         Value::String(s) => serde_json::json!({

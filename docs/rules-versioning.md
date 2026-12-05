@@ -93,6 +93,7 @@ scoped to one lane.
 | `PUT /api/overrides/{key}` | Upsert draft (`{targetKind, targetKey, valuePath, value, description?}`; target + pointer + patched validity checked) |
 | `DELETE /api/overrides/{key}` | Delete draft only |
 | `POST /api/evaluate/eligibility` | `{loan, env?, asOf?, trace?, includeIneligible?}` → per-product `eligible`/`reasons` buckets |
+| `POST /api/evaluate/product-search` | Versioned multi-agency search: `{version, commonFacts, constraints?, underwriting?, mode?, ...}` → candidate rows + dimension/execution-path groups (see `docs/product-search-api.md`) |
 | `POST /api/evaluate/pricing` | `{loan, products[], rate?, lockTermDays?, asOf?, env?, trace?}` → per-rate lines + LLPA waterfall |
 | `GET /api/publications` | Publications with artifact counts + `env` |
 | `GET /api/publications/{id}` | Publication detail + stamped keys + `env` |

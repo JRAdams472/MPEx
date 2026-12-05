@@ -2,26 +2,28 @@
 -- Values demonstrate published program structure; they are not confidential
 -- investor pricing grids. Idempotent draft upserts keep reseeding safe.
 
-INSERT INTO products (code,name,loan_type,amortization,term_months,description,mnd_label,base_product_code,rate_adjustment,eligibility_base,agency) VALUES
-('FNMA30','Fannie Mae 30-Year Fixed','conventional','fixed',360,'FNMA conforming fixed, 21-30yr bucket','30 Yr. Fixed',NULL,0,'eligibility.base.conventionalFixed','fnma'),
-('FNMA20','Fannie Mae 20-Year Fixed','conventional','fixed',360,'FNMA 20-year fixed riding the 30yr bucket curve',NULL,'FNMA30',-0.125,'eligibility.base.conventionalFixed','fnma'),
-('FNMA15','Fannie Mae 15-Year Fixed','conventional','fixed',180,'FNMA conforming fixed, 10-15yr bucket','15 Yr. Fixed',NULL,0,'eligibility.base.conventionalFixed','fnma'),
-('FNMA10','Fannie Mae 10-Year Fixed','conventional','fixed',180,'FNMA 10-year fixed riding the 15yr bucket curve',NULL,'FNMA15',-0.125,'eligibility.base.conventionalFixed','fnma'),
-('FNMA5ARM','Fannie Mae 5/6mo SOFR ARM','conventional','arm',360,'FNMA 5/6mo SOFR ARM',NULL,'FNMA7ARM',-0.375,'eligibility.base.conventionalArm','fnma'),
-('FNMA7ARM','Fannie Mae 7/6mo SOFR ARM','conventional','arm',360,'FNMA 7/6mo SOFR ARM','7/6 SOFR ARM',NULL,0,'eligibility.base.conventionalArm','fnma'),
-('FNMA10ARM','Fannie Mae 10/6mo SOFR ARM','conventional','arm',360,'FNMA 10/6mo SOFR ARM',NULL,'FNMA7ARM',0.0,'eligibility.base.conventionalArm','fnma'),
-('FHLMC30','Freddie Mac 30-Year Fixed','conventional','fixed',360,'FHLMC conforming fixed, 21-30yr bucket','30 Yr. Fixed',NULL,0,'eligibility.base.conventionalFixed','fhlmc'),
-('FHLMC20','Freddie Mac 20-Year Fixed','conventional','fixed',360,'FHLMC 20-year fixed riding the 30yr bucket curve',NULL,'FHLMC30',-0.125,'eligibility.base.conventionalFixed','fhlmc'),
-('FHLMC15','Freddie Mac 15-Year Fixed','conventional','fixed',180,'FHLMC conforming fixed, 10-15yr bucket','15 Yr. Fixed',NULL,0,'eligibility.base.conventionalFixed','fhlmc'),
-('FHLMC10','Freddie Mac 10-Year Fixed','conventional','fixed',180,'FHLMC 10-year fixed riding the 15yr bucket curve',NULL,'FHLMC15',-0.125,'eligibility.base.conventionalFixed','fhlmc'),
-('FHLMC5ARM','Freddie Mac 5/6mo SOFR ARM','conventional','arm',360,'FHLMC 5/6mo SOFR ARM',NULL,'FHLMC7ARM',-0.375,'eligibility.base.conventionalArm','fhlmc'),
-('FHLMC7ARM','Freddie Mac 7/6mo SOFR ARM','conventional','arm',360,'FHLMC 7/6mo SOFR ARM','7/6 SOFR ARM',NULL,0,'eligibility.base.conventionalArm','fhlmc'),
-('FHLMC10ARM','Freddie Mac 10/6mo SOFR ARM','conventional','arm',360,'FHLMC 10/6mo SOFR ARM',NULL,'FHLMC7ARM',0.0,'eligibility.base.conventionalArm','fhlmc'),
-('FHA5ARM','FHA 5/1 ARM','fha','arm',360,'FHA 5/1 adjustable-rate representative GNMA ARM curve',NULL,'FHA30',-0.375,'eligibility.base.fha','gnma-fha'),
-('VA15','VA 15-Year Fixed','va','fixed',180,'VA-guaranteed fixed-rate, 15y — derived off VA30',NULL,'VA30',-0.25,'eligibility.base.va','gnma-va'),
-('VA5ARM','VA 5/1 ARM','va','arm',360,'VA 5/1 adjustable-rate representative GNMA ARM curve',NULL,'VA30',-0.375,'eligibility.base.va','gnma-va'),
-('USDA30','USDA 30-Year Fixed','usda','fixed',360,'USDA Section 502 Guaranteed fixed-rate, 30y','30 Yr. FHA',NULL,0,'eligibility.base.usda','gnma-usda')
-ON CONFLICT (code) DO UPDATE SET agency=EXCLUDED.agency, eligibility_base=EXCLUDED.eligibility_base, description=EXCLUDED.description;
+INSERT INTO products (code,name,loan_type,amortization,term_months,description,mnd_label,base_product_code,rate_adjustment,eligibility_base,agency,exact_term_months,arm_initial_fixed_months,execution_paths) VALUES
+('FNMA30','Fannie Mae 30-Year Fixed','conventional','fixed',360,'FNMA conforming fixed, 21-30yr bucket','30 Yr. Fixed',NULL,0,'eligibility.base.conventionalFixed','fnma',360,NULL,'["du","manual"]'),
+('FNMA20','Fannie Mae 20-Year Fixed','conventional','fixed',360,'FNMA 20-year fixed riding the 30yr bucket curve',NULL,'FNMA30',-0.125,'eligibility.base.conventionalFixed','fnma',240,NULL,'["du","manual"]'),
+('FNMA15','Fannie Mae 15-Year Fixed','conventional','fixed',180,'FNMA conforming fixed, 10-15yr bucket','15 Yr. Fixed',NULL,0,'eligibility.base.conventionalFixed','fnma',180,NULL,'["du","manual"]'),
+('FNMA10','Fannie Mae 10-Year Fixed','conventional','fixed',180,'FNMA 10-year fixed riding the 15yr bucket curve',NULL,'FNMA15',-0.125,'eligibility.base.conventionalFixed','fnma',120,NULL,'["du","manual"]'),
+('FNMA5ARM','Fannie Mae 5/6mo SOFR ARM','conventional','arm',360,'FNMA 5/6mo SOFR ARM',NULL,'FNMA7ARM',-0.375,'eligibility.base.conventionalArm','fnma',360,60,'["du","manual"]'),
+('FNMA7ARM','Fannie Mae 7/6mo SOFR ARM','conventional','arm',360,'FNMA 7/6mo SOFR ARM','7/6 SOFR ARM',NULL,0,'eligibility.base.conventionalArm','fnma',360,84,'["du","manual"]'),
+('FNMA10ARM','Fannie Mae 10/6mo SOFR ARM','conventional','arm',360,'FNMA 10/6mo SOFR ARM',NULL,'FNMA7ARM',0.0,'eligibility.base.conventionalArm','fnma',360,120,'["du","manual"]'),
+('FHLMC30','Freddie Mac 30-Year Fixed','conventional','fixed',360,'FHLMC conforming fixed, 21-30yr bucket','30 Yr. Fixed',NULL,0,'eligibility.base.conventionalFixed','fhlmc',360,NULL,'["lpa","manual"]'),
+('FHLMC20','Freddie Mac 20-Year Fixed','conventional','fixed',360,'FHLMC 20-year fixed riding the 30yr bucket curve',NULL,'FHLMC30',-0.125,'eligibility.base.conventionalFixed','fhlmc',240,NULL,'["lpa","manual"]'),
+('FHLMC15','Freddie Mac 15-Year Fixed','conventional','fixed',180,'FHLMC conforming fixed, 10-15yr bucket','15 Yr. Fixed',NULL,0,'eligibility.base.conventionalFixed','fhlmc',180,NULL,'["lpa","manual"]'),
+('FHLMC10','Freddie Mac 10-Year Fixed','conventional','fixed',180,'FHLMC 10-year fixed riding the 15yr bucket curve',NULL,'FHLMC15',-0.125,'eligibility.base.conventionalFixed','fhlmc',120,NULL,'["lpa","manual"]'),
+('FHLMC5ARM','Freddie Mac 5/6mo SOFR ARM','conventional','arm',360,'FHLMC 5/6mo SOFR ARM',NULL,'FHLMC7ARM',-0.375,'eligibility.base.conventionalArm','fhlmc',360,60,'["lpa","manual"]'),
+('FHLMC7ARM','Freddie Mac 7/6mo SOFR ARM','conventional','arm',360,'FHLMC 7/6mo SOFR ARM','7/6 SOFR ARM',NULL,0,'eligibility.base.conventionalArm','fhlmc',360,84,'["lpa","manual"]'),
+('FHLMC10ARM','Freddie Mac 10/6mo SOFR ARM','conventional','arm',360,'FHLMC 10/6mo SOFR ARM',NULL,'FHLMC7ARM',0.0,'eligibility.base.conventionalArm','fhlmc',360,120,'["lpa","manual"]'),
+('FHA5ARM','FHA 5/1 ARM','fha','arm',360,'FHA 5/1 adjustable-rate representative GNMA ARM curve',NULL,'FHA30',-0.375,'eligibility.base.fha','gnma-fha',360,60,'["manual","streamline"]'),
+('VA15','VA 15-Year Fixed','va','fixed',180,'VA-guaranteed fixed-rate, 15y — derived off VA30',NULL,'VA30',-0.25,'eligibility.base.va','gnma-va',180,NULL,'["manual","streamline"]'),
+('VA5ARM','VA 5/1 ARM','va','arm',360,'VA 5/1 adjustable-rate representative GNMA ARM curve',NULL,'VA30',-0.375,'eligibility.base.va','gnma-va',360,60,'["manual","streamline"]'),
+('USDA30','USDA 30-Year Fixed','usda','fixed',360,'USDA Section 502 Guaranteed fixed-rate, 30y','30 Yr. FHA',NULL,0,'eligibility.base.usda','gnma-usda',360,NULL,'["manual","streamline"]')
+ON CONFLICT (code) DO UPDATE SET agency=EXCLUDED.agency, eligibility_base=EXCLUDED.eligibility_base, description=EXCLUDED.description,
+  exact_term_months=EXCLUDED.exact_term_months, arm_initial_fixed_months=EXCLUDED.arm_initial_fixed_months,
+  execution_paths=EXCLUDED.execution_paths;
 
 -- Seed-order normalization: migration 0017 runs before 001_demo.sql on fresh
 -- databases, so the original demo rows arrive with the column default. The
@@ -30,6 +32,23 @@ ON CONFLICT (code) DO UPDATE SET agency=EXCLUDED.agency, eligibility_base=EXCLUD
 UPDATE products SET agency='non-agency' WHERE code IN ('CONV30','CONV15','CONV75ARM','JUMBO30');
 UPDATE products SET agency='gnma-fha' WHERE code IN ('FHA30','FHA15');
 UPDATE products SET agency='gnma-va' WHERE code='VA30';
+
+-- Legacy/demo rows predate the search-dimension columns. Fresh databases insert
+-- them after migration 0022, so backfill the same catalog metadata here rather
+-- than relying on migration-time rows that do not yet exist.
+UPDATE products
+SET exact_term_months = COALESCE(exact_term_months, term_months),
+    arm_initial_fixed_months = CASE
+      WHEN code = 'CONV75ARM' THEN COALESCE(arm_initial_fixed_months, 84)
+      ELSE arm_initial_fixed_months
+    END,
+    execution_paths = CASE
+      WHEN execution_paths <> '[]'::jsonb THEN execution_paths
+      WHEN agency = 'fnma' THEN '["du", "manual"]'::jsonb
+      WHEN agency = 'fhlmc' THEN '["lpa", "manual"]'::jsonb
+      WHEN agency IN ('gnma-fha', 'gnma-va', 'gnma-usda') THEN '["manual", "streamline"]'::jsonb
+      ELSE '["manual"]'::jsonb
+    END;
 
 -- USDA base eligibility: 100% LTV ceiling, 580 floor, wide government 30yr
 -- bucket (16-30yr) and 10-15yr bucket. Product decisions stay thin-or-absent.

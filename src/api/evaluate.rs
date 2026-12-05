@@ -11,6 +11,7 @@ use crate::domain::loan::LoanScenario;
 use crate::error::AppError;
 use crate::pricing::eligibility::{evaluate_eligibility, EvalRevision};
 use crate::pricing::pipeline::{evaluate_pricing, PricingParams};
+use crate::pricing::search::{evaluate_product_search, ProductSearchRequest};
 use crate::rules::loader::{Env, Revision};
 
 /// Resolve the request's `env` selector and enforce the principal's
@@ -95,6 +96,31 @@ pub async fn eligibility(
         req.include_ineligible.unwrap_or(true),
     )
     .await?;
+    Ok(Json(serde_json::to_value(report).unwrap_or_default()))
+}
+
+/// Versioned multi-agency product search. Unlike legacy eligibility, product
+/// dimensions and execution paths are candidate metadata injected per product;
+/// commonFacts carry transaction facts only after selected-loan scalars are
+/// lifted into constraints.
+pub async fn product_search(
+    State(state): State<AppState>,
+    principal: Principal,
+    Json(req): Json<ProductSearchRequest>,
+) -> Result<Json<Value>, AppError> {
+    let revision = EvalRevision::parse(req.as_of.as_deref())?;
+    let env = resolve_env(
+        req.env.as_deref(),
+        revision.to_loader_revision(),
+        &principal,
+    )?;
+    let snapshot = state
+        .snapshots
+        .snapshot_for(revision.to_loader_revision(), env)
+        .await
+        .map_err(AppError::Internal)?;
+    let engine = DecisionEngine::default().with_loader(snapshot.loader.clone());
+    let report = evaluate_product_search(&state.pool, &snapshot, engine, &req, revision).await?;
     Ok(Json(serde_json::to_value(report).unwrap_or_default()))
 }
 
