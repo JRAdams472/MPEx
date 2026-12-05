@@ -569,15 +569,12 @@ fn product_matches(
             return false;
         }
     }
-    if implicit.arm_initial_fixed_months.is_some_and(|selected| {
+    !implicit.arm_initial_fixed_months.is_some_and(|selected| {
         product
             .arm_initial_fixed_months
             .and_then(|v| u32::try_from(v).ok())
             != Some(selected)
-    }) {
-        return false;
-    }
-    true
+    })
 }
 
 async fn resolve_conforming_limit(engine: &DecisionEngine, loan: &Value) -> Option<f64> {
