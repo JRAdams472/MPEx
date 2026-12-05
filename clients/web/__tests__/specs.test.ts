@@ -143,6 +143,36 @@ describe("priority/exclusionGroup round-trip (MPE-342)", () => {
     expect(draft.priority).toBe("100");
     expect(draft.exclusionGroup).toBe("");
   });
+
+  it("preserves cost-component, cap, and rounding metadata through editor round-trip", () => {
+    const economics = {
+      component: {
+        type: "credit",
+        unit: "fixedDollar",
+        timing: "upfront",
+        payer: "lender",
+      },
+      cap: { max: 500 },
+      rounding: { increment: 25, mode: "nearest" },
+    };
+    const spec = matrixDraftToSpec([], [], {}, "sum", "100", "", economics);
+    expect(spec.component).toEqual(economics.component);
+    expect(spec.cap).toEqual(economics.cap);
+    expect(spec.rounding).toEqual(economics.rounding);
+    const draft = specToMatrixDraft(spec);
+    const out = matrixDraftToSpec(
+      draft.rows,
+      draft.cols,
+      draft.cells,
+      draft.op,
+      draft.priority,
+      draft.exclusionGroup,
+      draft.economics,
+    );
+    expect(out.component).toEqual(economics.component);
+    expect(out.cap).toEqual(economics.cap);
+    expect(out.rounding).toEqual(economics.rounding);
+  });
 });
 
 describe("program spec round-trip (MPE-348)", () => {

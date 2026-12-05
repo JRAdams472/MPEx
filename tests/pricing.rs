@@ -509,6 +509,325 @@ async fn pricing_lifecycle() {
 }
 
 // ---------------------------------------------------------------------------
+// MPE-416: pricing economics kernel golden waterfall — fixed-dollar credits,
+// financed/recurring components, caps, rounding, suppression provenance, and
+// program-scoped buydown subsidy activation.
+// ---------------------------------------------------------------------------
+
+const ECON_PRODUCT: &str = "P4ECON";
+const ECON_PROGRAM: &str = "p4econBuydown";
+const ECON_STANDARD: &str = "matrix.p4econ.standard";
+const ECON_CAP: &str = "matrix.p4econ.cap";
+const ECON_ROUND: &str = "matrix.p4econ.rounding";
+const ECON_CREDIT: &str = "matrix.p4econ.credit";
+const ECON_FINANCED: &str = "matrix.p4econ.financed";
+const ECON_RECURRING: &str = "matrix.p4econ.recurring";
+const ECON_BUYDOWN: &str = "matrix.p4econ.buydown";
+
+fn econ_matrix(value: f64, priority: i32, extra: Value) -> Value {
+    let mut spec = json!({
+        "rows": [{"id": "match", "expr": "true"}],
+        "cols": [{"id": "all", "expr": "true"}],
+        "cells": {"match:all": value},
+        "op": "sum",
+        "priority": priority,
+    });
+    merge_json(&mut spec, extra);
+    spec
+}
+
+fn merge_json(target: &mut Value, extra: Value) {
+    if let (Some(target), Some(extra)) = (target.as_object_mut(), extra.as_object()) {
+        for (key, value) in extra {
+            target.insert(key.clone(), value.clone());
+        }
+    }
+}
+
+fn econ_component(
+    component_type: &str,
+    unit: &str,
+    timing: &str,
+    payer: &str,
+    extra: Value,
+) -> Value {
+    let mut component = json!({
+        "type": component_type,
+        "unit": unit,
+        "timing": timing,
+        "payer": payer,
+    });
+    merge_json(&mut component, extra);
+    json!({ "component": component })
+}
+
+async fn econ_cleanup(pool: &PgPool) {
+    for key in [
+        ECON_STANDARD,
+        ECON_CAP,
+        ECON_ROUND,
+        ECON_CREDIT,
+        ECON_FINANCED,
+        ECON_RECURRING,
+        ECON_BUYDOWN,
+    ] {
+        sqlx::query("DELETE FROM matrices WHERE key = $1")
+            .bind(key)
+            .execute(pool)
+            .await
+            .unwrap();
+    }
+    sqlx::query("DELETE FROM rate_sheets WHERE key = $1")
+        .bind(ECON_PRODUCT)
+        .execute(pool)
+        .await
+        .unwrap();
+    sqlx::query("DELETE FROM programs WHERE key = $1")
+        .bind(ECON_PROGRAM)
+        .execute(pool)
+        .await
+        .unwrap();
+    sqlx::query("DELETE FROM products WHERE code = $1")
+        .bind(ECON_PRODUCT)
+        .execute(pool)
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+async fn pricing_economics_kernel_waterfall() {
+    let Ok(url) = std::env::var("DATABASE_URL") else {
+        eprintln!("DATABASE_URL unset — skipping pricing economics test");
+        return;
+    };
+    let pool = PgPool::connect(&url).await.unwrap();
+    sqlx::migrate!("./migrations").run(&pool).await.unwrap();
+    testkit::ensure_grants(&pool).await;
+    let _guard = WRITE_LOCK.lock().await;
+    econ_cleanup(&pool).await;
+    sqlx::query(
+        "INSERT INTO products (code, name, loan_type, amortization, term_months, agency, catalog_lane)
+         VALUES ($1, 'P4 Economics', 'conventional', 'fixed', 360, 'non-agency', 'test')
+         ON CONFLICT (code) DO UPDATE SET catalog_lane = 'test'",
+    )
+    .bind(ECON_PRODUCT)
+    .execute(&pool)
+    .await
+    .unwrap();
+
+    let app = api::router(AppState {
+        pool: pool.clone(),
+        snapshots: Arc::new(SnapshotStore::new(pool.clone())),
+        auth: Some(testkit::test_context(pool.clone())),
+        rate_limits: None,
+        rate_index: None,
+    });
+
+    let (status, body) = call(
+        &app,
+        "PUT",
+        &format!("/api/rate-sheets/{ECON_PRODUCT}"),
+        Some(json!({ "spec": {
+            "rates": [6.5], "lockTerms": [30], "prices": {"6.5:30": 100.0}
+        }})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "rate sheet write failed: {body}");
+
+    let matrices = [
+        (
+            ECON_STANDARD,
+            econ_matrix(0.5, 40, json!({"exclusionGroup": "econStandard"})),
+        ),
+        (
+            ECON_CAP,
+            econ_matrix(1.2, 50, json!({"cap": {"max": 0.75}})),
+        ),
+        (
+            ECON_ROUND,
+            econ_matrix(
+                0.32,
+                55,
+                json!({"rounding": {"increment": 0.125, "mode": "nearest"}}),
+            ),
+        ),
+        (
+            ECON_CREDIT,
+            econ_matrix(
+                750.0,
+                60,
+                econ_component("credit", "fixedDollar", "upfront", "lender", json!({})),
+            ),
+        ),
+        (
+            ECON_FINANCED,
+            econ_matrix(
+                1.25,
+                65,
+                econ_component(
+                    "fundingFee",
+                    "percentOfLoanAmount",
+                    "financed",
+                    "borrower",
+                    json!({}),
+                ),
+            ),
+        ),
+        (
+            ECON_RECURRING,
+            econ_matrix(
+                0.5,
+                66,
+                econ_component(
+                    "mortgageInsurance",
+                    "annualPercentOfLoanAmount",
+                    "recurring",
+                    "borrower",
+                    json!({"recurrence": "annual"}),
+                ),
+            ),
+        ),
+        (
+            ECON_BUYDOWN,
+            econ_matrix(
+                2400.0,
+                70,
+                econ_component(
+                    "buydownSubsidy",
+                    "fixedDollar",
+                    "upfront",
+                    "seller",
+                    json!({"paymentEffect": "upstreamCalculator"}),
+                ),
+            ),
+        ),
+    ];
+    for (key, spec) in matrices {
+        let (status, body) = call(
+            &app,
+            "PUT",
+            &format!("/api/matrices/{key}"),
+            Some(json!({ "kind": "llpa", "spec": spec })),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "matrix {key} write failed: {body}");
+    }
+    let (status, body) = call(
+        &app,
+        "PUT",
+        &format!("/api/programs/{ECON_PROGRAM}"),
+        Some(json!({ "spec": {
+            "code": ECON_PROGRAM,
+            "name": "P4 buydown",
+            "kind": "program",
+            "appliesTo": {"loanTypes": ["conventional"], "amortization": ["fixed"], "agencies": ["non-agency"]},
+            "attachment": {"mode": "manual"},
+            "pricing": {"suppressGroups": ["econStandard"], "matrices": [ECON_BUYDOWN]},
+            "variant": {"attachment": "optional", "behavior": "alwaysApplied"}
+        }})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "program write failed: {body}");
+
+    let mut econ_loan = loan();
+    econ_loan["loan"]["amount"] = json!(400000.0);
+    econ_loan["loan"]["type"] = json!("conventional");
+    econ_loan["transaction"] =
+        json!({"temporaryBuydown": {"type": "2-1", "termMonths": 24, "fundingSource": "seller"}});
+    let entry = |line: &Value, key: &str| -> Value {
+        line["adjustments"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|a| a["matrix"] == json!(key))
+            .cloned()
+            .unwrap_or_else(|| panic!("matrix {key} missing: {line}"))
+    };
+    let component = |line: &Value, key: &str| -> Value {
+        line["costComponents"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|c| c["matrix"] == json!(key))
+            .cloned()
+            .unwrap_or_else(|| panic!("component {key} missing: {line}"))
+    };
+
+    // Unattached: overlay-scoped buydown is inactive; standard component applies.
+    let (status, body) = price(
+        &app,
+        json!({"loan": econ_loan, "products": [ECON_PRODUCT], "rate": 6.5}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "unattached pricing failed: {body}");
+    let line = body["priced"][0]["lines"][0].clone();
+    assert_eq!(entry(&line, ECON_STANDARD)["status"], json!("applied"));
+    assert!(line["costComponents"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .all(|c| c["matrix"] != json!(ECON_BUYDOWN)));
+    assert_eq!(entry(&line, ECON_CAP)["economicsVersion"], json!(2));
+    assert_eq!(entry(&line, ECON_CAP)["rawValue"], json!(1.2));
+    assert_eq!(entry(&line, ECON_CAP)["value"], json!(0.75));
+    assert_eq!(
+        entry(&line, ECON_CAP)["transformations"][0]["type"],
+        json!("cap")
+    );
+    assert_eq!(entry(&line, ECON_ROUND)["rawValue"], json!(0.32));
+    assert_eq!(entry(&line, ECON_ROUND)["value"], json!(0.375));
+    assert_eq!(
+        entry(&line, ECON_ROUND)["transformations"][0]["type"],
+        json!("rounding")
+    );
+    assert_eq!(line["adjustmentTotal"], json!(1.625));
+    assert_eq!(line["price"], json!(101.625));
+    assert_eq!(component(&line, ECON_CREDIT)["economicsVersion"], json!(2));
+    assert_eq!(component(&line, ECON_CREDIT)["type"], json!("credit"));
+    assert_eq!(component(&line, ECON_CREDIT)["amountUsd"], json!(750.0));
+    assert_eq!(component(&line, ECON_FINANCED)["timing"], json!("financed"));
+    assert_eq!(component(&line, ECON_FINANCED)["amountUsd"], json!(5000.0));
+    assert_eq!(
+        component(&line, ECON_RECURRING)["timing"],
+        json!("recurring")
+    );
+    assert_eq!(component(&line, ECON_RECURRING)["amountUsd"], json!(2000.0));
+
+    // Attached: waiver suppresses only its target group with provenance, and
+    // the program-scoped buydown subsidy becomes a structured cost component.
+    econ_loan["scenario"]["programs"] = json!([ECON_PROGRAM]);
+    let (status, body) = price(
+        &app,
+        json!({"loan": econ_loan, "products": [ECON_PRODUCT], "rate": 6.5}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "attached pricing failed: {body}");
+    let line = body["priced"][0]["lines"][0].clone();
+    assert_eq!(entry(&line, ECON_STANDARD)["status"], json!("suppressed"));
+    assert_eq!(
+        entry(&line, ECON_STANDARD)["suppressedBy"],
+        json!(format!("program:{ECON_PROGRAM}"))
+    );
+    assert_eq!(line["adjustmentTotal"], json!(1.125));
+    assert_eq!(line["price"], json!(101.125));
+    assert_eq!(
+        component(&line, ECON_BUYDOWN)["program"],
+        json!(format!("program:{ECON_PROGRAM}"))
+    );
+    assert_eq!(
+        component(&line, ECON_BUYDOWN)["type"],
+        json!("buydownSubsidy")
+    );
+    assert_eq!(
+        component(&line, ECON_BUYDOWN)["paymentEffect"],
+        json!("upstreamCalculator")
+    );
+    assert_eq!(component(&line, ECON_BUYDOWN)["amountUsd"], json!(2400.0));
+
+    econ_cleanup(&pool).await;
+}
+
+// ---------------------------------------------------------------------------
 // MPE-128: PATCH /api/rate-sheets/{key}/cells — sparse price edits on the
 // draft, with rate-key normalization and publish/eval equivalence.
 // ---------------------------------------------------------------------------

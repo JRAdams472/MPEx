@@ -68,7 +68,7 @@ The test lane is additive because fixtures often depend on the same live rules/r
 | `llpa.fico-ltv` | Legacy representative FICO/LTV adjustment grid retained for pricing mechanics and tests; not represented as a current agency-published complete grid. |
 | `llpa.fnma.highBalance.adder` | FNMA LLPA Matrix high-balance percentage magnitudes, sign-inverted for MPEx price adjustments. Sparse publication scope is intentional. |
 | `llpa.highBalance.adder` | Legacy non-agency/test high-balance matrix retained for fixture compatibility. |
-| `llpa.homeReady.cap`, `llpa.homePossible.cap` | Compatibility/representative affordability matrices. The FNMA notes explain why orphaned/invented HomeReady cap content must not become an always-on substitute for the agency LLPA waiver. |
+| `llpa.homeReady.cap`, `llpa.homePossible.cap` | Retired compatibility no-ops. The prior invented negative caps were not agency-faithful; empty draft artifacts preserve convergence without touching immutable history. The FNMA notes explain why orphaned/invented HomeReady cap content must not become an always-on substitute for the agency LLPA waiver. |
 | `llpa.term.conv30` | Exact-term pricing-mechanics fixture for legacy CONV30 regression coverage; test-lane content, not agency guidance. |
 | `llpa.fha.ufmip` | Representative upfront mortgage-insurance pricing artifact. Recurring annual MIP is explicitly not represented as a one-time price scalar. |
 | `llpa.va.fundingFee`, `llpa.vaIrrrl.fundingFee` | Representative VA funding-fee artifacts. Exact borrower-specific funding-fee economics and exemption logic remain later pricing/input work. |

@@ -131,6 +131,11 @@ Rules reference paths like `loan.ltv`, `property.occupancy`,
   caller-supplied ratio facts. `dti` is the legacy total-DTI alias; new rules
   should use `totalDti`. `housingExpenseRatio` and `residualIncome` are separate
   inputs. The pipeline does not calculate one ratio from another.
+- **Pricing amount basis** — `loan.amount` is the sole canonical currency basis
+  used when converting percent-of-loan cost components to dollars. MPEx does not
+  infer whether that amount is base, financed, or total loan amount; callers must
+  supply the canonical scenario amount consistently, and fee types whose agency
+  basis differs remain input-contract gaps until explicit basis fields exist.
 - **Underwriting** — `underwriting.path` normalizes manual, DU, LPA, and
   streamline paths. `ausRecommendation` uses normalized labels such as
   `approveEligible`, `approveIneligible`, `accept`, `caution`, `refer`,

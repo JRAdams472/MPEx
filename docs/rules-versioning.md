@@ -274,12 +274,61 @@ data-migration decision.
    **priority order** (spec `priority` 1–1000, default 100 — lower first,
    key tiebreak); priority is pipeline-level metadata and never affects the
    compiled JDM.
-3. `price = basePrice + Σ matrix values`, with an `adjustments[]` waterfall
-   entry per matrix (`{matrix, priority, status, value?, adjustments,
-   exclusionGroup?, suppressedBy?}`) in application order. `status` is
-   `applied` (a cell matched), `inactive` (nothing matched), `error`, or
-   `suppressed` (waived by an attached program through the matrix spec's
-   `exclusionGroup` handle; `suppressedBy` carries `program:<code>`).
+3. Legacy price matrices still compute `price = basePrice + Σ price-point
+   matrix values`. Matrices with non-price cost-component metadata are
+   normalized into `costComponents[]` and are deliberately excluded from
+   `adjustmentTotal`/`price`, because dollars, financed fees, recurring fees,
+   and subsidies are not price points. Every matrix emits an `adjustments[]`
+   waterfall entry in application order (`{matrix, economicsVersion, priority,
+   status, value?, rawValue?, transformations?, adjustments, exclusionGroup?,
+   suppressedBy?, component?, program?}`). `status` is `applied` (a cell
+   matched), `inactive` (nothing matched), `error`, or `suppressed` (waived by
+   an attached program through the matrix spec's `exclusionGroup` handle;
+   `suppressedBy` carries `program:<code>`).
+
+### Matrix economics semantics (MPE-416)
+
+Matrix artifact semantics are versioned by immutable artifact shape:
+
+- **Version 1 (legacy)** — no `component`, `cap`, or `rounding` metadata. The
+  aggregated value is a signed price-point adjustment and participates in
+  `adjustmentTotal`/`price` exactly as before.
+- **Version 2** — the artifact declares component and/or post-aggregation
+  mechanics. The response exposes `economicsVersion: 2`; immutable published
+  history still resolves through the normal artifact revision/asOf contract.
+
+`component` classifies the aggregate:
+
+| Field | Values |
+| --- | --- |
+| `type` | `priceAdjustment`, `fee`, `credit`, `mortgageInsurance`, `fundingFee`, `guaranteeFee`, `buydownSubsidy`, `otherCost` |
+| `unit` | `pricePoints`, `fixedDollar`, `percentOfLoanAmount`, `annualPercentOfLoanAmount`, `monthlyPercentOfLoanAmount` |
+| `timing` | `price`, `upfront`, `financed`, `recurring` |
+| `payer` | `borrower`, `lender`, `seller`, `investor`, `other` (required for non-price components) |
+| `recurrence` | `monthly`, `annual`, `other` (required for recurring fixed-dollar amounts; optional context for recurring percent amounts) |
+| `paymentEffect` | `none` or `upstreamCalculator`; required for `buydownSubsidy` |
+
+Non-price cells are non-negative magnitudes; direction comes from `type`
+(`cost` versus `credit`) rather than sign abuse. An explicit
+`priceAdjustment`/`pricePoints`/`price` component preserves legacy signed
+price behavior. Matrix row and column expressions evaluate against the full
+product-scoped pricing context, so they may key on rate, lock term, product,
+agency/investor, execution path (`underwriting.path`), loan facts, and program
+attachment inputs; program-scoped matrices activate only through
+`pricing.matrices` as before.
+
+Post-aggregation mechanics run in deterministic order: `cap` min/max first,
+then `rounding` (`nearest`, `up`, `down`; nearest breaks ties away from zero).
+The waterfall records `rawValue` plus generic `transformations[]` entries so a
+cap or rounding step is auditable without changing the compiled JDM.
+
+`costComponents[]` normalizes each applied matrix with type, direction,
+unit, timing, payer/recurrence/payment-effect, amount in the declared unit,
+and `amountUsd` when the unit is convertible using canonical `loan.amount`.
+Annual/monthly percent units describe their stated period; MPEx does not
+smuggle them into note-rate or payment calculations. Buydown subsidies use
+`paymentEffect: "upstreamCalculator"` when payment scheduling belongs to an
+upstream calculator — they are never represented as fake note-rate changes.
 
 Products without a sheet (or an offered rate/term) land in `unpriced[]` with a
 reason. Responses memoize on `(snapshot fingerprint, loan, products, rate,

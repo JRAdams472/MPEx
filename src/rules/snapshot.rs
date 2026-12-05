@@ -20,9 +20,14 @@ pub struct MatrixMeta {
     pub product_code: Option<String>,
     /// Waterfall application order — lower applies first (default 100).
     pub priority: i32,
-    /// Exclusion group a program overlay can suppress (MPE-342 mechanics;
-    /// suppression sources arrive with programs in phase 4).
+    /// Exclusion group a program overlay can suppress.
     pub exclusion_group: Option<String>,
+    /// Economic component metadata; absent means legacy price-points adjustment.
+    pub component: Option<crate::rules::matrix::MatrixComponent>,
+    /// Post-aggregation min/max clamp in the component unit.
+    pub cap: Option<crate::rules::matrix::MatrixCap>,
+    /// Post-cap rounding in the component unit.
+    pub rounding: Option<crate::rules::matrix::MatrixRounding>,
 }
 
 /// A resolved program overlay: key + validated spec. Invalid rows are
@@ -532,12 +537,27 @@ impl SnapshotStore {
                     .and_then(|sp| sp.get("exclusionGroup"))
                     .and_then(serde_json::Value::as_str)
                     .map(str::to_string);
+                let component = spec
+                    .as_ref()
+                    .and_then(|sp| sp.get("component"))
+                    .and_then(|value| serde_json::from_value(value.clone()).ok());
+                let cap = spec
+                    .as_ref()
+                    .and_then(|sp| sp.get("cap"))
+                    .and_then(|value| serde_json::from_value(value.clone()).ok());
+                let rounding = spec
+                    .as_ref()
+                    .and_then(|sp| sp.get("rounding"))
+                    .and_then(|value| serde_json::from_value(value.clone()).ok());
                 MatrixMeta {
                     key,
                     kind,
                     product_code,
                     priority,
                     exclusion_group,
+                    component,
+                    cap,
+                    rounding,
                 }
             })
             .collect();

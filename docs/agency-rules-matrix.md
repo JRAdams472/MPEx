@@ -33,7 +33,7 @@ notes linked below. Do not remove those comments when regenerating seeds.
 |---|---|---|---|---|---|
 | Fannie Mae | `seed/004_fnma_baseline.sql` | `eligibility.base.fnma.fixed`, `eligibility.base.fnma.arm`; FNMA products repointed to these bases | `homeReady`, `refiNow`, `homeStyleRenovation`, `homeStyleEnergy`, `mhAdvantage`, `fnmaHighBalance`, `temporaryBuydown` | `llpa.fnma.highBalance.adder`; `llpa.homeReady.cap` intentionally neutralized | Selling Guide 2026-11-04; Eligibility Matrix 2026-04-01; LLPA Matrix 2026-09-30; details in `docs/agency-fnma-source-notes.md` |
 | Freddie Mac | `seed/005_fhlmc_baseline.sql` | `eligibility.base.fhlmc.fixed`, `eligibility.base.fhlmc.arm`; FHLMC products repointed to these bases | `homePossible`, `homeOne`, `refiPossible`, `choiceRenovation`, `choiceHome`, `greenChoice`, `superConforming` | No new agency pricing matrix in this phase; inherited pricing behavior remains catalog-scoped | Seller/Servicer Guide 2026-11-04; details in `docs/agency-fhlmc-source-notes.md` |
-| FHA | `seed/006_fha_baseline.sql` | `eligibility.base.fha.fixed`, `eligibility.base.fha.arm`; FHA products repointed to these bases | `fha203b`, `fhaStreamline`, `fha203k`, `fha203h`, `fha247248` | `llpa.fha.ufmip` as a negative borrower-cost price adjustment | Single Family Housing Policy Handbook 4000.1, transmittal 2026-08-12; citations embedded in program metadata and seed comments |
+| FHA | `seed/006_fha_baseline.sql` | `eligibility.base.fha.fixed`, `eligibility.base.fha.arm`; FHA products repointed to these bases | `fha203b`, `fhaStreamline`, `fha203k`, `fha203h`, `fha247248` | `llpa.fha.ufmip` as a financed borrower-paid mortgage-insurance cost component | Single Family Housing Policy Handbook 4000.1, transmittal 2026-08-12; citations embedded in program metadata and seed comments |
 | VA | `seed/007_va_baseline.sql` | `eligibility.base.va.fixed`, `eligibility.base.va.arm`; VA products repointed to these bases | `vaStandard`, `vaIrrrl`, `vaEem` | `llpa.va.fundingFee`, `llpa.vaIrrrl.fundingFee` | VA Lender's Handbook and program circular/fact-sheet references; details in `docs/agency-va-source-notes.md` |
 | USDA | `seed/008_usda_baseline.sql` | `eligibility.base.usda` replaces the representative prior draft; no USDA ARM curve is seeded | `usda502`, `usdaStreamline` | `llpa.usda.guaranteeFee` for the upfront fee only | HB-1-3555 with revision notices, 7 CFR Part 3555, FY 2027 fee notice; details in `docs/agency-usda-source-notes.md` |
 | Tenant example | `seed/009_tenant_customization.sql` | none; overlays compose over agency bases | `tenantAlphaStrictCredit`, `tenantAlphaStatePropertyExclusion`, `tenantAlphaPricingOverlay`, `tenantAlphaHomeReadyTightening` | `llpa.tenantAlpha.priceOverlay` | Synthetic PII-free tenant demonstration; `docs/tenant-customization.md` |
@@ -63,12 +63,15 @@ notes linked below. Do not remove those comments when regenerating seeds.
 
 ## Cross-cutting signed-pricing convention
 
-MPEx computes final price as base price plus signed adjustments. Agency fees or
-charges that reduce price therefore appear as negative matrix values even when
-the agency publishes them as positive fee percentages. FHA UFMIP, VA funding
-fees, and the USDA upfront guarantee fee follow this convention. Recurring or
-fixed-dollar amounts are not forced into scalar percentage-point cells; they are
-documented as pricing-model gaps until the platform has a faithful representation.
+MPEx computes final price as base price plus signed **price-point** adjustments.
+Agency price adjustments that reduce price therefore still appear as negative
+legacy matrix values even when the agency publishes them as positive charges.
+Non-price economics use MPE-416 cost components instead: FHA UFMIP, VA funding
+fees, and the USDA upfront guarantee fee are positive financed borrower-paid
+magnitudes classified as mortgage-insurance/funding-fee/guarantee-fee costs and
+excluded from `adjustmentTotal`/`price`. Recurring or fixed-dollar amounts are
+representable when their unit and basis are faithful; amounts whose basis the
+canonical model cannot represent remain documented input/data gaps.
 
 
 ## Fast-follow tickets
@@ -79,7 +82,7 @@ Filed during Phase 8 close-out:
 |---|---|
 | MPE-383 | FHA identity-of-interest and tenant/landlord exception facts |
 | MPE-384 | versioned county/MSA loan and income limit reference data |
-| MPE-385 | recurring and fixed-dollar pricing components |
+| MPE-385 | recurring and fixed-dollar pricing components — delivered by the MPE-416 economics kernel |
 | MPE-386 | legacy camel-case reason-id normalization |
 | MPE-387 | USDA rural eligibility/geocoding input automation |
 | MPE-388 | VA residual-income calculation automation |

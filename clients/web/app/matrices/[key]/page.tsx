@@ -41,6 +41,7 @@ import {
   specToMatrixDraft,
   type AxisDraft,
   type CellDrafts,
+  type MatrixEconomicsDraft,
 } from "@/lib/specs";
 import StatusChip from "@/components/StatusChip";
 import { useMe } from "@/lib/me";
@@ -72,6 +73,7 @@ export default function MatrixDetailPage() {
   const [op, setOp] = useState("sum");
   const [priority, setPriority] = useState("100");
   const [exclusionGroup, setExclusionGroup] = useState("");
+  const [economics, setEconomics] = useState<MatrixEconomicsDraft>({});
   const [kind, setKind] = useState("llpa");
   const [productCode, setProductCode] = useState("");
   const [dirty, setDirty] = useState(false);
@@ -93,6 +95,7 @@ export default function MatrixDetailPage() {
       setOp(draft.op);
       setPriority(draft.priority);
       setExclusionGroup(draft.exclusionGroup);
+      setEconomics(draft.economics);
       setKind(row?.kind ?? "llpa");
       setProductCode(row?.productCode ?? "");
     }
@@ -106,7 +109,7 @@ export default function MatrixDetailPage() {
       endpoints.saveMatrix(key, {
         kind,
         productCode: productCode.trim() || null,
-        spec: matrixDraftToSpec(rows, cols, cells, op, priority, exclusionGroup),
+        spec: matrixDraftToSpec(rows, cols, cells, op, priority, exclusionGroup, economics),
       }),
     onSuccess: async ({ status }) => {
       if (status >= 400) return;
@@ -132,7 +135,7 @@ export default function MatrixDetailPage() {
         throw new Error("context is not valid JSON");
       }
       const res = await endpoints.simulateMatrix(
-        matrixDraftToSpec(rows, cols, cells, op, priority, exclusionGroup),
+        matrixDraftToSpec(rows, cols, cells, op, priority, exclusionGroup, economics),
         context,
       );
       if (res.status >= 400) {
@@ -338,6 +341,16 @@ export default function MatrixDetailPage() {
                 helperText="camelCase, blank = none"
                 sx={{ width: 200 }}
               />
+              {economics.component && (
+                <Chip
+                  size="small"
+                  color="info"
+                  variant="outlined"
+                  label={`${economics.component.type} / ${economics.component.unit} / ${economics.component.timing}`}
+                  title="Component economics are preserved on save; edit them through the rule API in this phase."
+                  sx={{ alignSelf: "center" }}
+                />
+              )}
             </Box>
           </Paper>
 

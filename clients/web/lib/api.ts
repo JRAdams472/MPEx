@@ -415,6 +415,31 @@ export interface MatrixAxis {
   expr: string;
 }
 
+export interface MatrixComponent {
+  /** priceAdjustment | fee | credit | mortgageInsurance | fundingFee |
+   *  guaranteeFee | buydownSubsidy | otherCost. */
+  type: string;
+  /** pricePoints | fixedDollar | percentOfLoanAmount |
+   *  annualPercentOfLoanAmount | monthlyPercentOfLoanAmount. */
+  unit: string;
+  /** price | upfront | financed | recurring. */
+  timing: string;
+  payer?: string;
+  recurrence?: string;
+  paymentEffect?: string;
+}
+
+export interface MatrixCap {
+  min?: number;
+  max?: number;
+}
+
+export interface MatrixRounding {
+  increment: number;
+  /** nearest | up | down. */
+  mode: string;
+}
+
 export interface MatrixSpec {
   rows: MatrixAxis[];
   cols: MatrixAxis[];
@@ -425,6 +450,12 @@ export interface MatrixSpec {
   priority?: number;
   /** camelCase group handle a program overlay can suppress by (MPE-342). */
   exclusionGroup?: string;
+  /** Economic semantics; omitted means legacy signed price points. */
+  component?: MatrixComponent;
+  /** Post-aggregation clamp in the component unit. */
+  cap?: MatrixCap;
+  /** Post-cap rounding in the component unit. */
+  rounding?: MatrixRounding;
 }
 
 export interface ProgramSpec {
@@ -537,19 +568,58 @@ export interface EligibilityReport {
   elapsedMs: number;
 }
 
+export interface MatrixTransformation {
+  /** cap | rounding. */
+  type: string;
+  before: number;
+  after: number;
+  min?: number;
+  max?: number;
+  increment?: number;
+  mode?: string;
+}
+
 export interface AdjustmentLine {
   matrix: string;
+  /** 1 = legacy scalar price points; 2 = component/mechanics artifact shape. */
+  economicsVersion: 1 | 2;
   /** Waterfall application order metadata (MPE-342). */
   priority: number;
-  /** applied | inactive | error | suppressed (suppressed arrives phase 4). */
+  /** applied | inactive | error | suppressed. */
   status: string;
+  /** Post-cap/rounding aggregate in the component unit. */
   value?: number;
+  /** Aggregate before cap/rounding mechanics. */
+  rawValue?: number;
   adjustments: unknown[];
   exclusionGroup?: string;
   suppressedBy?: string;
+  component?: MatrixComponent;
+  /** program:<code> for overlay-scoped matrices. */
+  program?: string;
+  transformations?: MatrixTransformation[];
   performance?: string;
   trace?: unknown;
   error?: string;
+}
+
+export interface CostComponentLine {
+  matrix: string;
+  priority: number;
+  economicsVersion: 1 | 2;
+  /** priceAdjustment | fee | credit | mortgageInsurance | fundingFee |
+   *  guaranteeFee | buydownSubsidy | otherCost. */
+  type: string;
+  /** price | cost | credit. */
+  effect: string;
+  unit: string;
+  timing: string;
+  payer?: string;
+  recurrence?: string;
+  paymentEffect?: string;
+  amount: number;
+  amountUsd?: number;
+  program?: string;
 }
 
 export interface PricingLine {
@@ -559,6 +629,8 @@ export interface PricingLine {
   adjustmentTotal: number;
   price: number;
   adjustments: AdjustmentLine[];
+  /** Normalized applied economics; only price adjustments contribute to price. */
+  costComponents?: CostComponentLine[];
 }
 
 export interface PricedProduct {
