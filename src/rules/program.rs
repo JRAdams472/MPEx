@@ -20,6 +20,15 @@ pub struct ProgramSpec {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub applies_to: Option<AppliesTo>,
     pub attachment: Attachment,
+    /// Variant composition semantics used by product-search v2. Defaults
+    /// preserve the pre-variant single-lane overlay behavior for existing
+    /// tenant/investor artifacts.
+    #[serde(default)]
+    pub variant: VariantSpec,
+    /// Explicit program-combination compatibility metadata. Conflicts are
+    /// symmetric at evaluation time even when declared on only one side.
+    #[serde(default, skip_serializing_if = "Compatibility::is_empty")]
+    pub compatibility: Compatibility,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub eligibility: Option<EligibilityDelta>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -62,6 +71,50 @@ pub struct Attachment {
     /// `limits.conforming`) — evaluated per request when mode is auto|both.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub auto_when: Option<String>,
+}
+
+/// Whether a program is an optional shopping choice or an unavoidable
+/// feature when its attachment condition is true.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub enum VariantAttachment {
+    #[default]
+    Optional,
+    Mandatory,
+}
+
+/// Whether an optional program mutates the one product outcome in place
+/// (legacy behavior) or produces explicit baseline-plus-program variants in
+/// product-search v2.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub enum VariantBehavior {
+    #[default]
+    AlwaysApplied,
+    ProducesVariants,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct VariantSpec {
+    #[serde(default)]
+    pub attachment: VariantAttachment,
+    #[serde(default)]
+    pub behavior: VariantBehavior,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct Compatibility {
+    /// Program keys that may not appear in the same expanded variant.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub conflicts_with: Vec<String>,
+}
+
+impl Compatibility {
+    pub fn is_empty(&self) -> bool {
+        self.conflicts_with.is_empty()
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -166,6 +219,36 @@ impl ProgramSpec {
                     ));
                 }
             }
+        }
+        if self.variant.attachment == VariantAttachment::Mandatory {
+            if self.attachment.mode != "auto" {
+                return Err(
+                    "mandatory variant programs must use attachment.mode 'auto'; manual requests cannot prove an unavoidable feature"
+                        .into(),
+                );
+            }
+            if self.variant.behavior == VariantBehavior::ProducesVariants {
+                return Err(
+                    "mandatory programs apply to every affected variant and cannot be variant-producing"
+                        .into(),
+                );
+            }
+        }
+        for conflict in &self.compatibility.conflicts_with {
+            if conflict.trim().is_empty() {
+                return Err("compatibility.conflictsWith entries must be non-empty keys".into());
+            }
+            if conflict == &self.code {
+                return Err(
+                    "compatibility.conflictsWith may not contain the program itself".into(),
+                );
+            }
+        }
+        let mut unique = self.compatibility.conflicts_with.clone();
+        unique.sort();
+        unique.dedup();
+        if unique.len() != self.compatibility.conflicts_with.len() {
+            return Err("compatibility.conflictsWith entries must be unique".into());
         }
         if let Some(applies) = &self.applies_to {
             for list in [
@@ -405,5 +488,28 @@ mod tests {
         assert!(!applies_to(&spec, Some("fha"), "fixed", "fnma"));
         assert!(!applies_to(&spec, Some("conventional"), "arm", "fnma"));
         assert!(!applies_to(&spec, None, "fixed", "fnma"));
+    }
+
+    #[test]
+    fn mandatory_variant_requires_auto_attachment() {
+        let mut spec = valid_spec();
+        spec["variant"] = json!({"attachment": "mandatory", "behavior": "alwaysApplied"});
+        let err = ProgramSpec::parse(&spec, "homeReady").unwrap_err();
+        assert!(err.contains("mandatory variant programs"), "{err}");
+
+        spec["attachment"] = json!({"mode": "auto", "autoWhen": "loan.amount > limits.conforming"});
+        ProgramSpec::parse(&spec, "homeReady").expect("auto mandatory spec");
+    }
+
+    #[test]
+    fn conflicting_program_keys_are_validated() {
+        let mut spec = valid_spec();
+        spec["compatibility"] = json!({"conflictsWith": ["homeReady"]});
+        let err = ProgramSpec::parse(&spec, "homeReady").unwrap_err();
+        assert!(err.contains("may not contain the program itself"), "{err}");
+
+        spec["compatibility"] = json!({"conflictsWith": ["other", "other"]});
+        let err = ProgramSpec::parse(&spec, "homeReady").unwrap_err();
+        assert!(err.contains("must be unique"), "{err}");
     }
 }

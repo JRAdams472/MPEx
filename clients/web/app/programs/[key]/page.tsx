@@ -56,6 +56,9 @@ function emptyDraft(code: string): ProgramDraft {
     agencies: [],
     attachmentMode: "manual",
     autoWhen: "",
+    variantAttachment: "optional",
+    variantBehavior: "alwaysApplied",
+    conflictsWith: "",
     suppressReasons: "",
     relax: [],
     additionalRules: [],
@@ -311,6 +314,49 @@ export default function ProgramDetailPage() {
             minRows={2}
             slotProps={{ input: { sx: { fontFamily: "monospace", fontSize: 13 } } }}
             sx={{ flex: "1 1 520px" }}
+          />
+        </Box>
+        <Divider sx={{ my: 2 }} />
+        <Typography variant="subtitle2" gutterBottom>
+          Product-search variant behavior
+        </Typography>
+        <Box sx={{ display: "flex", gap: 2, flexWrap: "wrap", alignItems: "flex-start" }}>
+          <TextField
+            select
+            label="Variant attachment"
+            size="small"
+            value={form.variantAttachment}
+            onChange={(e) =>
+              update({ variantAttachment: e.target.value as ProgramDraft["variantAttachment"] })
+            }
+            helperText="mandatory features must use auto mode"
+            sx={{ width: 220 }}
+          >
+            <MenuItem value="optional">optional</MenuItem>
+            <MenuItem value="mandatory">mandatory</MenuItem>
+          </TextField>
+          <TextField
+            select
+            label="Expansion behavior"
+            size="small"
+            value={form.variantBehavior}
+            onChange={(e) =>
+              update({ variantBehavior: e.target.value as ProgramDraft["variantBehavior"] })
+            }
+            helperText="producesVariants creates explicit baseline-plus-program rows"
+            sx={{ width: 260 }}
+          >
+            <MenuItem value="alwaysApplied">alwaysApplied</MenuItem>
+            <MenuItem value="producesVariants">producesVariants</MenuItem>
+          </TextField>
+          <TextField
+            label="Conflicts with"
+            size="small"
+            value={form.conflictsWith}
+            onChange={(e) => update({ conflictsWith: e.target.value })}
+            placeholder="homeStyleRenovation, temporaryBuydown"
+            helperText="Comma-separated program keys that cannot combine"
+            sx={{ flex: "1 1 420px" }}
           />
         </Box>
       </Paper>

@@ -101,6 +101,18 @@ export interface Product {
   armInitialFixedMonths: number | null;
   /** Catalog-supported underwriting execution lanes (MPE-413). */
   executionPaths: string[];
+  /** Coarse product family used for grouping/filtering catalog inventory. */
+  productFamily: string;
+  /** Investor/agency execution owner when one is configured. */
+  investor: string | null;
+  /** ARM index name (for example SOFR); null until source catalog content supplies it. */
+  armIndex: string | null;
+  /** ARM margin in percentage points when source catalog content supplies it. */
+  armMargin: number | null;
+  /** ARM cap-family label when source catalog content supplies it. */
+  armCapFamily: string | null;
+  /** Interest-only behavior: none, optional, or required. */
+  interestOnly: "none" | "optional" | "required" | string;
 }
 
 export interface IndexRate {
@@ -426,6 +438,15 @@ export interface ProgramSpec {
     mode: "manual" | "auto" | "both";
     autoWhen?: string;
   };
+  /** Product-search v2 variant semantics; omitted means optional/alwaysApplied. */
+  variant?: {
+    attachment?: "optional" | "mandatory";
+    behavior?: "alwaysApplied" | "producesVariants";
+  };
+  compatibility?: {
+    /** Program keys that may not appear in the same expanded variant. */
+    conflictsWith?: string[];
+  };
   eligibility?: {
     suppressReasons?: string[];
     relax?: Array<{ reasonId: string; when: string; message: string }>;
@@ -487,7 +508,7 @@ export function reasonId(r: Reason | unknown): string | null {
 export interface ProgramAttachment {
   code: string;
   name: string;
-  /** manual = requested in scenario.programs; auto = autoWhen matched. */
+  /** manual/auto = legacy attachment; variant/mandatory = v2 expansion layer. */
   source: string;
 }
 
@@ -590,7 +611,8 @@ export interface ProductSearchConstraints {
 }
 
 export interface ProductSearchRequest {
-  version: 1;
+  /** v1 = single outcome per product/path; v2 = explicit program-set variants. */
+  version: 1 | 2;
   commonFacts: LoanScenario;
   constraints?: ProductSearchConstraints;
   underwriting?: {
@@ -612,6 +634,12 @@ export interface ProductSearchDimensions {
   termBucketMonths: number;
   armInitialFixedMonths?: number;
   executionPath?: string;
+  productFamily: string;
+  investor?: string;
+  armIndex?: string;
+  armMargin?: number;
+  armCapFamily?: string;
+  interestOnly: string;
 }
 
 export interface RequiredInput {
@@ -658,7 +686,30 @@ export interface ProductExecutionContext {
     agency: string;
     armInitialFixedMonths: number | null;
     executionPath: string | null;
+    productFamily: string;
+    investor: string | null;
+    armIndex: string | null;
+    armMargin: number | null;
+    armCapFamily: string | null;
+    interestOnly: string;
   };
+  variant?: {
+    key: string;
+    programSet: string[];
+    optionalPrograms: string[];
+    mandatoryPrograms: string[];
+    alwaysAppliedPrograms: string[];
+  };
+}
+
+export interface ProductSearchVariant {
+  /** Canonical sorted program-set identity encoded after `@` in the outcome key. */
+  programSet: string[];
+  optionalPrograms: string[];
+  mandatoryPrograms: string[];
+  alwaysAppliedPrograms: string[];
+  optionalProgramCount: number;
+  expansionTruncated: boolean;
 }
 
 export interface ProductSearchOutcome {
@@ -670,12 +721,14 @@ export interface ProductSearchOutcome {
   requiredInputs?: RequiredInput[];
   assumptions?: SearchAssumption[];
   programs?: ProgramAttachment[];
+  /** Present on v2 rows, including the empty baseline program set. */
+  variant?: ProductSearchVariant;
   executionContext: ProductExecutionContext;
   trace?: unknown;
 }
 
 export interface ProductSearchReport {
-  version: 1;
+  version: 1 | 2;
   revision: string;
   mode: ProductSearchMode;
   appliedConstraints: AppliedProductSearchConstraints;
@@ -689,6 +742,11 @@ export interface ProductSearchReport {
     returned: number;
   };
   results: ProductSearchOutcome[];
+  variantExpansion?: {
+    maxOptionalProgramsPerVariant: number;
+    maxVariantsPerProductPath: number;
+    truncatedProductPaths: string[];
+  };
   groups: Record<
     | "byProduct"
     | "byAgency"

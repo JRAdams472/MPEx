@@ -44,41 +44,56 @@ pub fn eval_when(expr: &str, ctx: &Value) -> bool {
 /// requests + auto-attach), before per-product `appliesTo` filtering.
 /// Deterministic: programs iterate in snapshot order (sorted by key) and a
 /// program attaching both ways reports manual — the explicit request wins.
-pub fn resolve_attachments(loan_ctx: &Value, programs: &[ProgramMeta]) -> Vec<AttachedProgram> {
+pub fn attachment_source(key: &str, spec: &ProgramSpec, loan_ctx: &Value) -> Option<&'static str> {
     let requested: Vec<&str> = loan_ctx
         .get("scenario")
         .and_then(|s| s.get("programs"))
         .and_then(Value::as_array)
         .map(|a| a.iter().filter_map(Value::as_str).collect())
         .unwrap_or_default();
+    let mode = spec.attachment.mode.as_str();
+    let manual = mode != "auto" && requested.contains(&key);
+    let auto = mode != "manual"
+        && spec
+            .attachment
+            .auto_when
+            .as_deref()
+            .is_some_and(|expr| eval_when(expr, loan_ctx));
+    if manual {
+        Some("manual")
+    } else if auto {
+        Some("auto")
+    } else {
+        None
+    }
+}
 
+pub fn resolve_attachments(loan_ctx: &Value, programs: &[ProgramMeta]) -> Vec<AttachedProgram> {
     let mut attached = Vec::new();
     for meta in programs {
-        let spec = &meta.spec;
-        let mode = spec.attachment.mode.as_str();
-        let manual = mode != "auto" && requested.iter().any(|r| *r == meta.key);
-        let auto = mode != "manual"
-            && spec
-                .attachment
-                .auto_when
-                .as_deref()
-                .is_some_and(|expr| eval_when(expr, loan_ctx));
-        let source = if manual {
-            Some("manual")
-        } else if auto {
-            Some("auto")
-        } else {
-            None
-        };
-        if let Some(source) = source {
+        if let Some(source) = attachment_source(&meta.key, &meta.spec, loan_ctx) {
             attached.push(AttachedProgram {
                 key: meta.key.clone(),
-                spec: spec.clone(),
+                spec: meta.spec.clone(),
                 source,
             });
         }
     }
     attached
+}
+
+/// True when a program artifact may apply to the product execution context.
+pub fn applies_to_product(
+    spec: &ProgramSpec,
+    loan_ctx: &Value,
+    product_amortization: &str,
+    product_agency: &str,
+) -> bool {
+    let loan_type = loan_ctx
+        .get("loan")
+        .and_then(|l| l.get("type"))
+        .and_then(Value::as_str);
+    applies_to(spec, loan_type, product_amortization, product_agency)
 }
 
 /// Per-product attachment filter — `appliesTo` matches loan type and the
@@ -89,13 +104,9 @@ pub fn for_product(
     product_amortization: &str,
     product_agency: &str,
 ) -> Vec<AttachedProgram> {
-    let loan_type = loan_ctx
-        .get("loan")
-        .and_then(|l| l.get("type"))
-        .and_then(Value::as_str);
     attached
         .iter()
-        .filter(|p| applies_to(&p.spec, loan_type, product_amortization, product_agency))
+        .filter(|p| applies_to_product(&p.spec, loan_ctx, product_amortization, product_agency))
         .cloned()
         .collect()
 }
