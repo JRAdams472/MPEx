@@ -5,14 +5,37 @@ use zen_engine::{DecisionEngine, EvaluationSerializedOptions, EvaluationTraceKin
 
 use crate::error::AppError;
 use crate::pricing::eligibility::{EvalRevision, ProductRef};
+use crate::rules::matrix::{MatrixCap, MatrixComponent, MatrixRounding};
 use crate::rules::rate_sheet::RateSheetSpec;
 use crate::rules::snapshot::Snapshot;
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TransformationLine {
+    /// cap | rounding — generic post-aggregation matrix mechanics.
+    #[serde(rename = "type")]
+    pub transformation_type: String,
+    pub before: f64,
+    pub after: f64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub min: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub max: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub increment: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub mode: Option<String>,
+}
 
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AdjustmentLine {
     /// Matrix key that produced this waterfall entry.
     pub matrix: String,
+    /// Economics semantics version inferred from the immutable artifact shape:
+    /// 1 = legacy scalar price-points only; 2 = component and/or post-aggregation
+    /// mechanics present. Clients can feature-detect without inspecting drafts.
+    pub economics_version: u8,
     /// Application order copied from the matrix spec (lower applied first) —
     /// the waterfall array itself is already in application order.
     pub priority: i32,
@@ -41,6 +64,56 @@ pub struct AdjustmentLine {
     /// Set when the matrix failed to evaluate; contributes 0 to the price.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
+    /// Economic component metadata. Omitted means the legacy signed
+    /// price-points adjustment semantics.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub component: Option<MatrixComponent>,
+    /// Program that activated this overlay-scoped matrix, when applicable.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub program: Option<String>,
+    /// Aggregated value before cap/rounding mechanics.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub raw_value: Option<f64>,
+    /// Generic post-aggregation transformations in application order.
+    #[serde(skip_serializing_if = "Vec::is_empty", default)]
+    pub transformations: Vec<TransformationLine>,
+}
+
+/// Normalized economic component for comparison and downstream cost/payment
+/// accounting. Price adjustments remain visible here for completeness, but
+/// only they participate in legacy `adjustmentTotal`/`price`.
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CostComponentLine {
+    pub matrix: String,
+    pub priority: i32,
+    /// Same artifact semantics version as the source waterfall entry.
+    pub economics_version: u8,
+    /// priceAdjustment | fee | credit | mortgageInsurance | fundingFee |
+    /// guaranteeFee | buydownSubsidy | otherCost.
+    #[serde(rename = "type")]
+    pub component_type: String,
+    /// price | cost | credit — a directional interpretation of the component type.
+    pub effect: String,
+    pub unit: String,
+    pub timing: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub payer: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub recurrence: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub payment_effect: Option<String>,
+    /// Post-cap/rounding amount in `unit`. Non-price components are magnitudes;
+    /// legacy price adjustments retain their sign.
+    pub amount: f64,
+    /// Dollar equivalent using the explicit `loan.amount` input when the unit
+    /// is convertible. Percent units are loan-amount percentage equivalents;
+    /// annual/monthly units describe their stated period.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub amount_usd: Option<f64>,
+    /// Program that activated this overlay-scoped matrix, when applicable.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub program: Option<String>,
 }
 
 #[derive(Debug, Serialize)]
@@ -50,10 +123,15 @@ pub struct PricingLine {
     pub lock_term_days: u32,
     pub base_price: f64,
     pub adjustment_total: f64,
-    /// basePrice + adjustmentTotal.
+    /// basePrice + adjustmentTotal. Only legacy price-point components are
+    /// included; fixed-dollar, financed, recurring, and subsidy economics are
+    /// exposed through `costComponents` rather than being dimensionally abused.
     pub price: f64,
-    /// LLPA waterfall — one entry per applicable matrix.
+    /// LLPA/economics waterfall — one entry per applicable matrix.
     pub adjustments: Vec<AdjustmentLine>,
+    /// Normalized applied economic components for this rate/lock line.
+    #[serde(skip_serializing_if = "Vec::is_empty", default)]
+    pub cost_components: Vec<CostComponentLine>,
 }
 
 #[derive(Debug, Serialize)]
@@ -278,6 +356,8 @@ struct Job {
     suppressed_groups: Vec<(String, String)>,
     /// Attached program provenance for the response.
     programs: Vec<Value>,
+    /// Overlay-scoped matrix key -> first attached program declaring it.
+    matrix_programs: Vec<(String, String)>,
     /// Loan + limits + product metadata context matrices evaluate against.
     context: Value,
     term: u32,
@@ -365,6 +445,16 @@ fn build_job(
         .filter_map(|p| p.spec.pricing.as_ref())
         .flat_map(|pr| pr.matrices.iter().map(String::as_str))
         .collect();
+    let mut matrix_programs: Vec<(String, String)> = Vec::new();
+    for program in &attached {
+        if let Some(pricing) = &program.spec.pricing {
+            for matrix in &pricing.matrices {
+                if !matrix_programs.iter().any(|(key, _)| key == matrix) {
+                    matrix_programs.push((matrix.clone(), format!("program:{}", program.key)));
+                }
+            }
+        }
+    }
     let mut matrices: Vec<_> = snapshot
         .matrices
         .iter()
@@ -405,6 +495,7 @@ fn build_job(
         matrices,
         suppressed_groups,
         programs,
+        matrix_programs,
         context: product_ctx.clone(),
         term,
         rates,
@@ -439,6 +530,7 @@ fn price_product(
         ctx["loan"]["rate"] = json!(rate);
         ctx["scenario"]["lockTermDays"] = json!(job.term);
         let mut adjustments = Vec::new();
+        let mut cost_components = Vec::new();
         let mut total = 0.0;
         for meta in &job.matrices {
             let eval = MatrixEvalCtx {
@@ -446,10 +538,20 @@ fn price_product(
                 product_code: &job.product.code,
                 rate: *rate,
                 suppressed_groups: &job.suppressed_groups,
+                matrix_programs: &job.matrix_programs,
             };
             let line = eval_matrix(&rt, &engine, ctx.clone(), opts, &eval);
+            let component = line
+                .component
+                .clone()
+                .unwrap_or_else(MatrixComponent::legacy_price_adjustment);
             if let Some(v) = line.value {
-                total += v;
+                if component.is_price_adjustment() {
+                    total += v;
+                }
+            }
+            if line.status == "applied" && line.value.is_some() {
+                cost_components.push(cost_component_for_line(&line, &ctx));
             }
             adjustments.push(line);
         }
@@ -461,6 +563,7 @@ fn price_product(
             adjustment_total: total,
             price: base + total,
             adjustments,
+            cost_components,
         });
     }
     PricedProduct {
@@ -478,6 +581,112 @@ struct MatrixEvalCtx<'a> {
     product_code: &'a str,
     rate: f64,
     suppressed_groups: &'a [(String, String)],
+    matrix_programs: &'a [(String, String)],
+}
+
+fn matrix_economics_version(meta: &crate::rules::snapshot::MatrixMeta) -> u8 {
+    if meta.component.is_some() || meta.cap.is_some() || meta.rounding.is_some() {
+        2
+    } else {
+        1
+    }
+}
+
+fn round_to_increment(value: f64, rounding: &MatrixRounding) -> f64 {
+    let scaled = value / rounding.increment;
+    let units = match rounding.mode.as_str() {
+        "up" => scaled.ceil(),
+        "down" => scaled.floor(),
+        // Rust f64::round breaks halves away from zero, matching the documented
+        // matrix semantics. The small epsilon protects decimal representations
+        // that land infinitesimally beside their intended increment.
+        _ => (scaled + scaled.signum() * 1e-12).round(),
+    };
+    units * rounding.increment
+}
+
+fn apply_matrix_mechanics(
+    value: f64,
+    cap: Option<MatrixCap>,
+    rounding: Option<&MatrixRounding>,
+) -> (f64, Vec<TransformationLine>) {
+    let mut out = value;
+    let mut transformations = Vec::new();
+    if let Some(cap) = cap {
+        let capped = match (cap.min, cap.max) {
+            (Some(min), _) if out < min => min,
+            (_, Some(max)) if out > max => max,
+            _ => out,
+        };
+        if capped != out {
+            transformations.push(TransformationLine {
+                transformation_type: "cap".into(),
+                before: out,
+                after: capped,
+                min: cap.min,
+                max: cap.max,
+                increment: None,
+                mode: None,
+            });
+            out = capped;
+        }
+    }
+    if let Some(rounding) = rounding {
+        let rounded = round_to_increment(out, rounding);
+        if (rounded - out).abs() > 1e-12 {
+            transformations.push(TransformationLine {
+                transformation_type: "rounding".into(),
+                before: out,
+                after: rounded,
+                min: None,
+                max: None,
+                increment: Some(rounding.increment),
+                mode: Some(rounding.mode.clone()),
+            });
+            out = rounded;
+        }
+    }
+    (out, transformations)
+}
+
+fn cost_component_for_line(line: &AdjustmentLine, ctx: &Value) -> CostComponentLine {
+    let component = line
+        .component
+        .clone()
+        .unwrap_or_else(MatrixComponent::legacy_price_adjustment);
+    let amount = line.value.unwrap_or(0.0);
+    let loan_amount = ctx
+        .get("loan")
+        .and_then(|loan| loan.get("amount"))
+        .and_then(Value::as_f64);
+    let amount_usd = match component.unit.as_str() {
+        "fixedDollar" => Some(amount),
+        "pricePoints"
+        | "percentOfLoanAmount"
+        | "annualPercentOfLoanAmount"
+        | "monthlyPercentOfLoanAmount" => loan_amount.map(|basis| amount * basis / 100.0),
+        _ => None,
+    };
+    let effect = match component.component_type.as_str() {
+        "priceAdjustment" => "price",
+        "credit" | "buydownSubsidy" => "credit",
+        _ => "cost",
+    };
+    CostComponentLine {
+        matrix: line.matrix.clone(),
+        priority: line.priority,
+        economics_version: line.economics_version,
+        component_type: component.component_type,
+        effect: effect.into(),
+        unit: component.unit,
+        timing: component.timing,
+        payer: component.payer,
+        recurrence: component.recurrence,
+        payment_effect: component.payment_effect,
+        amount,
+        amount_usd,
+        program: line.program.clone(),
+    }
 }
 
 fn eval_matrix(
@@ -491,6 +700,12 @@ fn eval_matrix(
     let product_code = eval.product_code;
     let rate = eval.rate;
     let suppressed_groups = eval.suppressed_groups;
+    let component = meta.component.clone();
+    let program = eval
+        .matrix_programs
+        .iter()
+        .find(|(key, _)| key == &meta.key)
+        .map(|(_, program)| program.clone());
     let mspan = tracing::info_span!(
         "eval.matrix",
         product = %product_code,
@@ -508,6 +723,7 @@ fn eval_matrix(
             mspan.record("ok", true);
             return AdjustmentLine {
                 matrix: meta.key.clone(),
+                economics_version: matrix_economics_version(meta),
                 priority: meta.priority,
                 status: "suppressed".to_string(),
                 value: None,
@@ -517,13 +733,24 @@ fn eval_matrix(
                 performance: None,
                 trace: None,
                 error: None,
+                component: component.clone(),
+                program: program.clone(),
+                raw_value: None,
+                transformations: vec![],
             };
         }
     }
     match rt.block_on(engine.evaluate_serialized(meta.key.as_str(), ctx.into(), opts)) {
         Ok(out) => {
             let result = &out["result"];
-            let value = result.get("value").and_then(Value::as_f64);
+            let raw_value = result.get("value").and_then(Value::as_f64);
+            let (value, transformations) = if let Some(raw) = raw_value {
+                let (transformed, transformations) =
+                    apply_matrix_mechanics(raw, meta.cap, meta.rounding.as_ref());
+                (Some(transformed), transformations)
+            } else {
+                (None, Vec::new())
+            };
             mspan.record("ok", true);
             if let Some(v) = value {
                 mspan.record("value", v);
@@ -534,7 +761,7 @@ fn eval_matrix(
                 .cloned()
                 .unwrap_or_default();
             // applied = at least one cell matched; inactive = evaluated clean
-            // but nothing matched. suppressed is unwritable until phase 4.
+            // but nothing matched. Suppression is handled before evaluation.
             let status = if adjustments.is_empty() {
                 "inactive"
             } else {
@@ -542,6 +769,7 @@ fn eval_matrix(
             };
             AdjustmentLine {
                 matrix: meta.key.clone(),
+                economics_version: matrix_economics_version(meta),
                 priority: meta.priority,
                 status: status.to_string(),
                 value,
@@ -554,12 +782,17 @@ fn eval_matrix(
                     .map(str::to_string),
                 trace: out.get("trace").cloned(),
                 error: None,
+                component: component.clone(),
+                program: program.clone(),
+                raw_value,
+                transformations,
             }
         }
         Err(e) => {
             mspan.record("ok", false);
             AdjustmentLine {
                 matrix: meta.key.clone(),
+                economics_version: matrix_economics_version(meta),
                 priority: meta.priority,
                 status: "error".to_string(),
                 value: None,
@@ -569,6 +802,10 @@ fn eval_matrix(
                 performance: None,
                 trace: None,
                 error: Some(e.to_string()),
+                component,
+                program,
+                raw_value: None,
+                transformations: vec![],
             }
         }
     }

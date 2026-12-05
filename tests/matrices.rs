@@ -132,6 +132,78 @@ fn priority_and_exclusion_group_validation() {
     assert!(MatrixSpec::parse(&bad).is_err(), "empty group must fail");
 }
 
+#[test]
+fn economics_component_validation() {
+    let mut good = demo_spec();
+    good["cells"] = json!({"rA:cX": 500.0});
+    good["component"] = json!({
+        "type": "credit",
+        "unit": "fixedDollar",
+        "timing": "upfront",
+        "payer": "lender"
+    });
+    good["cap"] = json!({"max": 750.0});
+    good["rounding"] = json!({"increment": 25.0, "mode": "nearest"});
+    let spec = MatrixSpec::parse(&good).unwrap();
+    assert_eq!(spec.component.unwrap().component_type, "credit");
+    assert_eq!(spec.cap.unwrap().max, Some(750.0));
+    assert_eq!(spec.rounding.unwrap().increment, 25.0);
+
+    let mut negative = good.clone();
+    negative["cells"] = json!({"rA:cX": -500.0});
+    assert!(
+        MatrixSpec::parse(&negative).is_err(),
+        "non-price component cells are magnitudes, not signed price abuse"
+    );
+
+    let mut missing_payer = good.clone();
+    missing_payer["component"]["payer"] = Value::Null;
+    assert!(MatrixSpec::parse(&missing_payer).is_err());
+
+    let mut legacy_price = demo_spec();
+    legacy_price["component"] = json!({
+        "type": "priceAdjustment",
+        "unit": "pricePoints",
+        "timing": "price"
+    });
+    assert!(
+        MatrixSpec::parse(&legacy_price).is_ok(),
+        "explicit legacy price adjustment semantics remain valid"
+    );
+
+    let mut recurring = demo_spec();
+    recurring["cells"] = json!({"rA:cX": 0.35});
+    recurring["component"] = json!({
+        "type": "guaranteeFee",
+        "unit": "annualPercentOfLoanAmount",
+        "timing": "recurring",
+        "payer": "borrower",
+        "recurrence": "annual"
+    });
+    assert!(MatrixSpec::parse(&recurring).is_ok());
+
+    let mut buydown = demo_spec();
+    buydown["cells"] = json!({"rA:cX": 2400.0});
+    buydown["component"] = json!({
+        "type": "buydownSubsidy",
+        "unit": "fixedDollar",
+        "timing": "upfront",
+        "payer": "seller"
+    });
+    assert!(
+        MatrixSpec::parse(&buydown).is_err(),
+        "buydowns must explicitly boundary payment effects"
+    );
+
+    let mut bad_rounding = good.clone();
+    bad_rounding["rounding"] = json!({"increment": 0.0, "mode": "nearest"});
+    assert!(MatrixSpec::parse(&bad_rounding).is_err());
+
+    let mut bad_cap = good.clone();
+    bad_cap["cap"] = json!({"min": 800.0, "max": 750.0});
+    assert!(MatrixSpec::parse(&bad_cap).is_err());
+}
+
 #[tokio::test]
 async fn simulate_returns_per_cell_match_detail() {
     let out = matrix::simulate(&demo_spec(), &demo_ctx()).await.unwrap();

@@ -25,10 +25,84 @@ pub struct MatrixSpec {
     /// Exclusion group for overlay suppression (e.g. `"ficoLtv"`,
     /// `"highBalance"`). While a program suppressing the group is active the
     /// matrix contributes 0 and is marked `suppressed` in the waterfall.
-    /// Mechanics land in MPE-342; suppression sources arrive with programs
-    /// in phase 4.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub exclusion_group: Option<String>,
+    /// Economic meaning of the aggregated matrix value. Omitted means the
+    /// legacy semantics: a signed price adjustment measured in price points.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub component: Option<MatrixComponent>,
+    /// Post-aggregation min/max clamp in the component's declared unit.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cap: Option<MatrixCap>,
+    /// Post-cap rounding in the component's declared unit.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rounding: Option<MatrixRounding>,
+}
+
+/// Economic classification for a matrix artifact. The numeric cell values are
+/// magnitudes for non-price components; `type` determines whether they are a
+/// cost or credit. Legacy signed price adjustments remain signed price points.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct MatrixComponent {
+    /// priceAdjustment | fee | credit | mortgageInsurance | fundingFee |
+    /// guaranteeFee | buydownSubsidy | otherCost.
+    #[serde(rename = "type")]
+    pub component_type: String,
+    /// pricePoints | fixedDollar | percentOfLoanAmount |
+    /// annualPercentOfLoanAmount | monthlyPercentOfLoanAmount.
+    pub unit: String,
+    /// price | upfront | financed | recurring.
+    pub timing: String,
+    /// borrower | lender | seller | investor | other. Required for non-price
+    /// components so cost attribution is explicit.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub payer: Option<String>,
+    /// monthly | annual | other; required for recurring fixed-dollar amounts.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub recurrence: Option<String>,
+    /// Buydown/payment boundary. `upstreamCalculator` means MPEx returns the
+    /// subsidy economics and an upstream payment calculator owns payment
+    /// scheduling; the matrix never represents the buydown as a note-rate change.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub payment_effect: Option<String>,
+}
+
+impl MatrixComponent {
+    pub fn legacy_price_adjustment() -> Self {
+        Self {
+            component_type: "priceAdjustment".into(),
+            unit: "pricePoints".into(),
+            timing: "price".into(),
+            payer: None,
+            recurrence: None,
+            payment_effect: None,
+        }
+    }
+
+    pub fn is_price_adjustment(&self) -> bool {
+        self.component_type == "priceAdjustment"
+            && self.unit == "pricePoints"
+            && self.timing == "price"
+    }
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct MatrixCap {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub min: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max: Option<f64>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct MatrixRounding {
+    /// Positive increment in the component's declared unit.
+    pub increment: f64,
+    /// nearest | up | down. `nearest` breaks ties away from zero.
+    pub mode: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -52,6 +126,28 @@ pub struct MatrixCell<'a> {
 }
 
 const OPS: [&str; 4] = ["sum", "list", "min", "max"];
+const COMPONENT_TYPES: [&str; 8] = [
+    "priceAdjustment",
+    "fee",
+    "credit",
+    "mortgageInsurance",
+    "fundingFee",
+    "guaranteeFee",
+    "buydownSubsidy",
+    "otherCost",
+];
+const COMPONENT_UNITS: [&str; 5] = [
+    "pricePoints",
+    "fixedDollar",
+    "percentOfLoanAmount",
+    "annualPercentOfLoanAmount",
+    "monthlyPercentOfLoanAmount",
+];
+const COMPONENT_TIMINGS: [&str; 4] = ["price", "upfront", "financed", "recurring"];
+const COMPONENT_PAYERS: [&str; 5] = ["borrower", "lender", "seller", "investor", "other"];
+const COMPONENT_RECURRENCES: [&str; 3] = ["monthly", "annual", "other"];
+const PAYMENT_EFFECTS: [&str; 2] = ["none", "upstreamCalculator"];
+const ROUNDING_MODES: [&str; 3] = ["nearest", "up", "down"];
 
 impl MatrixSpec {
     /// Parses and validates a spec: ids are unique and colon-free, row/col
@@ -84,6 +180,131 @@ impl MatrixSpec {
             if !valid {
                 return Err(format!(
                     "exclusionGroup must be camelCase alphanumeric (e.g. \"ficoLtv\"), got {group:?}"
+                ));
+            }
+        }
+        if let Some(component) = &self.component {
+            if !COMPONENT_TYPES.contains(&component.component_type.as_str()) {
+                return Err(format!(
+                    "component.type must be one of {COMPONENT_TYPES:?}, got {:?}",
+                    component.component_type
+                ));
+            }
+            if !COMPONENT_UNITS.contains(&component.unit.as_str()) {
+                return Err(format!(
+                    "component.unit must be one of {COMPONENT_UNITS:?}, got {:?}",
+                    component.unit
+                ));
+            }
+            if !COMPONENT_TIMINGS.contains(&component.timing.as_str()) {
+                return Err(format!(
+                    "component.timing must be one of {COMPONENT_TIMINGS:?}, got {:?}",
+                    component.timing
+                ));
+            }
+            if component.is_price_adjustment() {
+                if component.payer.is_some()
+                    || component.recurrence.is_some()
+                    || component.payment_effect.is_some()
+                {
+                    return Err(
+                        "priceAdjustment components may not declare payer, recurrence, or paymentEffect"
+                            .into(),
+                    );
+                }
+            } else {
+                if component.unit == "pricePoints" || component.timing == "price" {
+                    return Err(
+                        "non-price components may not use pricePoints/price timing; use fixedDollar or loan-percent units with upfront, financed, or recurring timing"
+                            .into(),
+                    );
+                }
+                let Some(payer) = &component.payer else {
+                    return Err("non-price components must declare component.payer".into());
+                };
+                if !COMPONENT_PAYERS.contains(&payer.as_str()) {
+                    return Err(format!(
+                        "component.payer must be one of {COMPONENT_PAYERS:?}, got {payer:?}"
+                    ));
+                }
+                for value in self.cells.values() {
+                    let Some(amount) = value.as_f64() else {
+                        return Err("non-price component cells must be numeric magnitudes".into());
+                    };
+                    if amount < 0.0 {
+                        return Err(
+                            "non-price component cells must be non-negative magnitudes; use suppression for waivers"
+                                .into(),
+                        );
+                    }
+                }
+            }
+            if let Some(recurrence) = &component.recurrence {
+                if !COMPONENT_RECURRENCES.contains(&recurrence.as_str()) {
+                    return Err(format!(
+                        "component.recurrence must be one of {COMPONENT_RECURRENCES:?}, got {recurrence:?}"
+                    ));
+                }
+                if component.timing != "recurring" {
+                    return Err("component.recurrence requires timing 'recurring'".into());
+                }
+            }
+            if component.timing == "recurring" {
+                match component.unit.as_str() {
+                    "annualPercentOfLoanAmount" | "monthlyPercentOfLoanAmount" => {}
+                    "fixedDollar" if component.recurrence.is_some() => {}
+                    other => {
+                        return Err(format!(
+                            "recurring components require annual/monthly loan-percent units or fixedDollar with recurrence, got {other:?}"
+                        ))
+                    }
+                }
+            } else if matches!(
+                component.unit.as_str(),
+                "annualPercentOfLoanAmount" | "monthlyPercentOfLoanAmount"
+            ) {
+                return Err("annual/monthly loan-percent units require timing 'recurring'".into());
+            }
+            if let Some(effect) = &component.payment_effect {
+                if !PAYMENT_EFFECTS.contains(&effect.as_str()) {
+                    return Err(format!(
+                        "component.paymentEffect must be one of {PAYMENT_EFFECTS:?}, got {effect:?}"
+                    ));
+                }
+                if component.component_type != "buydownSubsidy" {
+                    return Err(
+                        "component.paymentEffect is only meaningful for buydownSubsidy components"
+                            .into(),
+                    );
+                }
+            } else if component.component_type == "buydownSubsidy" {
+                return Err(
+                    "buydownSubsidy components must declare paymentEffect so payment effects are explicit"
+                        .into(),
+                );
+            }
+        }
+        if let Some(cap) = self.cap {
+            if cap.min.is_none() && cap.max.is_none() {
+                return Err("cap must declare min and/or max".into());
+            }
+            if let (Some(min), Some(max)) = (cap.min, cap.max) {
+                if min > max {
+                    return Err(format!("cap.min {min} must be <= cap.max {max}"));
+                }
+            }
+        }
+        if let Some(rounding) = &self.rounding {
+            if rounding.increment <= 0.0 {
+                return Err(format!(
+                    "rounding.increment must be positive, got {}",
+                    rounding.increment
+                ));
+            }
+            if !ROUNDING_MODES.contains(&rounding.mode.as_str()) {
+                return Err(format!(
+                    "rounding.mode must be one of {ROUNDING_MODES:?}, got {:?}",
+                    rounding.mode
                 ));
             }
         }

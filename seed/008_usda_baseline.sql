@@ -98,11 +98,17 @@ ON CONFLICT (key) WHERE status='draft' DO UPDATE SET spec=EXCLUDED.spec,updated_
 --   one-time price adjustment. MPEx's price waterfall cannot dimensionally
 --   represent recurring monthly fees, so the 0.35% annual fee is documented
 --   here as a pricing-model gap rather than inserted as a misleading one-time
---   price adjustment.
-CREATE OR REPLACE FUNCTION pg_temp.seed_simple_matrix(p_key text,p_expr text,p_value numeric,p_priority int) RETURNS void AS $fn$
+--   price adjustment. MPE-416 represents the upfront fee as a financed borrower-paid
+--   guarantee-fee cost magnitude; recurring annual-fee support now exists, but the
+--   average-scheduled-UPB basis still is not the canonical loan.amount basis, so the
+--   annual fee remains documented rather than approximated.
+CREATE OR REPLACE FUNCTION pg_temp.seed_simple_matrix(p_key text,p_expr text,p_value numeric,p_priority int,p_component jsonb DEFAULT NULL) RETURNS void AS $fn$
 DECLARE spec jsonb; jdm jsonb;
 BEGIN
   spec := jsonb_build_object('rows',jsonb_build_array(jsonb_build_object('id','match','expr',p_expr)),'cols',jsonb_build_array(jsonb_build_object('id','all','expr','true')),'cells',jsonb_build_object('match:all',p_value),'op','sum','priority',p_priority);
+  IF p_component IS NOT NULL THEN
+    spec := spec || jsonb_build_object('component',p_component);
+  END IF;
   jdm := jsonb_build_object('nodes',jsonb_build_array(
     jsonb_build_object('id','in','type','inputNode','name','Request'),
     jsonb_build_object('id','mtx','type','decisionTableNode','name','Matrix','content',jsonb_build_object('hitPolicy','first','inputs',jsonb_build_array(jsonb_build_object('id','i1','name','cell','field','')),'outputs',jsonb_build_array(jsonb_build_object('id','o1','name','adjustment','field','adjustments[]')),'rules',jsonb_build_array(jsonb_build_object('_id','match:all','i1','(' || p_expr || ') and (true)','o1',p_value::text)))),
@@ -113,4 +119,4 @@ BEGIN
   ON CONFLICT (key) WHERE status='draft' DO UPDATE SET spec=EXCLUDED.spec,jdm=EXCLUDED.jdm,updated_at=now();
 END
 $fn$ LANGUAGE plpgsql;
-SELECT pg_temp.seed_simple_matrix('llpa.usda.guaranteeFee','true',-1.0,70);
+SELECT pg_temp.seed_simple_matrix('llpa.usda.guaranteeFee','true',1.0,70,'{"type":"guaranteeFee","unit":"percentOfLoanAmount","timing":"financed","payer":"borrower"}'::jsonb);

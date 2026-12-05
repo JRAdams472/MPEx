@@ -119,3 +119,44 @@ async fn seeded_program_inventory_has_explicit_source_provenance() {
         "tenant demonstration overlays must stay marked synthetic"
     );
 }
+
+#[tokio::test]
+async fn seeded_matrix_specs_validate_and_fee_artifacts_use_cost_components() {
+    let Some(pool) = pool().await else {
+        return;
+    };
+
+    let rows: Vec<(String, serde_json::Value)> =
+        sqlx::query_as("SELECT key, spec FROM matrices WHERE status = 'draft' ORDER BY key")
+            .fetch_all(&pool)
+            .await
+            .unwrap();
+    assert!(!rows.is_empty());
+    for (key, spec) in &rows {
+        mpex::rules::matrix::MatrixSpec::parse(spec)
+            .unwrap_or_else(|err| panic!("seeded matrix {key} does not validate: {err}"));
+    }
+    let by_key = |key: &str| rows.iter().find(|(k, _)| k == key).map(|(_, spec)| spec);
+    for (key, component_type) in [
+        ("llpa.fha.ufmip", "mortgageInsurance"),
+        ("llpa.va.fundingFee", "fundingFee"),
+        ("llpa.vaIrrrl.fundingFee", "fundingFee"),
+        ("llpa.usda.guaranteeFee", "guaranteeFee"),
+    ] {
+        let spec = by_key(key).unwrap_or_else(|| panic!("missing {key}"));
+        assert_eq!(
+            spec["component"]["type"],
+            serde_json::json!(component_type),
+            "{key} must be a structured cost component"
+        );
+        assert_eq!(spec["component"]["timing"], serde_json::json!("financed"));
+    }
+    for key in ["llpa.homeReady.cap", "llpa.homePossible.cap"] {
+        let spec = by_key(key).unwrap_or_else(|| panic!("missing compatibility no-op {key}"));
+        assert_eq!(
+            spec["cells"],
+            serde_json::json!({}),
+            "{key} must stay neutralized"
+        );
+    }
+}

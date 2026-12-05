@@ -12,8 +12,11 @@ mortgage product eligibility and pricing. Rules are metadata-driven and executed
   decisions stay thin or absent (ARM fixed-period rules, for example). The pipeline composes
   both layers into one verdict — evaluation still runs in parallel across the catalog.
 - **Pricing rules** execute in a single pass: base price from the product's rate sheet, then
-  LLPA (loan-level price adjustment) matrices apply on top — all products priced in parallel
-  in one request.
+  price-adjustment matrices apply on top — all products priced in parallel in one request.
+  Matrix economics distinguish signed price points from structured fixed-dollar, upfront,
+  financed, recurring, insurance/fee, credit, and buydown-subsidy components; non-price
+  components surface in `costComponents[]` with payer/timing/provenance instead of being
+  dimensionally forced into `price`.
 - **Adjustment matrices** are edited excel-style: each row and column is a ZEN expression,
   and each cell is the adjustment that applies when both its row and column rules are true.
   Matrices compile to Zen decision tables at publish time. Single-cell ops edits are also
@@ -206,6 +209,6 @@ determinism/concurrency tests (`tests/hardening.rs`).
 publication; `POST /api/admin/promotions` advances them through
 `dev→qa→uat→prod` lanes; `asOf` resolves point-in-time snapshots; matrix
 specs compile to Zen decision tables; `POST /api/evaluate/pricing` returns
-per-rate pricing lines with an LLPA waterfall per line. See
+per-rate pricing lines with a component-aware waterfall per line. See
 `docs/rules-versioning.md`.
 See Linear team **MPE** for the phased plan.

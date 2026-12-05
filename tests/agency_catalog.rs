@@ -175,10 +175,13 @@ async fn homeready_and_homepossible_price_through_respective_agency_curves() {
         "FNMA HomeReady waives modeled LLPAs without an extra credit: {fnma}"
     );
     assert_eq!(
-        fhlmc_price, 98.875,
-        "FHLMC HomePossible cap pricing: {fhlmc}"
+        fhlmc_price, 99.0,
+        "FHLMC HomePossible waives modeled LLPAs without the retired invented cap: {fhlmc}"
     );
-    assert_ne!(fnma_price, fhlmc_price);
+    assert_eq!(
+        fnma_price, fhlmc_price,
+        "both affordability programs now use waiver provenance rather than fake negative caps"
+    );
 }
 
 #[tokio::test]

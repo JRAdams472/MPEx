@@ -1,4 +1,11 @@
-import type { MatrixSpec, ProgramSpec, RateSheetSpec } from "./api";
+import type {
+  MatrixCap,
+  MatrixComponent,
+  MatrixRounding,
+  MatrixSpec,
+  ProgramSpec,
+  RateSheetSpec,
+} from "./api";
 
 export const MATRIX_OPS = ["sum", "list", "min", "max"] as const;
 
@@ -19,6 +26,15 @@ export function nextUid(): string {
 /** Sparse cell values as typed in the editor (raw text). */
 export type CellDrafts = Record<string, string>;
 
+/** Economics metadata preserved through the matrix editor. Authoring UI for
+ *  these fields is intentionally narrow in MPE-416, but saving must never
+ *  silently downgrade a component-based artifact to legacy price semantics. */
+export interface MatrixEconomicsDraft {
+  component?: MatrixComponent;
+  cap?: MatrixCap;
+  rounding?: MatrixRounding;
+}
+
 export function cellKey(rowId: string, colId: string) {
   return `${rowId}:${colId}`;
 }
@@ -31,6 +47,7 @@ export function specToMatrixDraft(spec: MatrixSpec): {
   op: string;
   priority: string;
   exclusionGroup: string;
+  economics: MatrixEconomicsDraft;
 } {
   const cells: CellDrafts = {};
   for (const [k, v] of Object.entries(spec.cells ?? {})) {
@@ -53,6 +70,11 @@ export function specToMatrixDraft(spec: MatrixSpec): {
     op: spec.op ?? "sum",
     priority: String(spec.priority ?? 100),
     exclusionGroup: spec.exclusionGroup ?? "",
+    economics: {
+      ...(spec.component ? { component: spec.component } : {}),
+      ...(spec.cap ? { cap: spec.cap } : {}),
+      ...(spec.rounding ? { rounding: spec.rounding } : {}),
+    },
   };
 }
 
@@ -83,6 +105,7 @@ export function matrixDraftToSpec(
   op: string,
   priority?: string,
   exclusionGroup?: string,
+  economics?: MatrixEconomicsDraft,
 ): MatrixSpec {
   const out: Record<string, unknown> = {};
   for (const [k, raw] of Object.entries(cells)) {
@@ -106,6 +129,9 @@ export function matrixDraftToSpec(
       ? { priority: Number(priority) }
       : {}),
     ...(exclusionGroup?.trim() ? { exclusionGroup: exclusionGroup.trim() } : {}),
+    ...(economics?.component ? { component: economics.component } : {}),
+    ...(economics?.cap ? { cap: economics.cap } : {}),
+    ...(economics?.rounding ? { rounding: economics.rounding } : {}),
   };
 }
 

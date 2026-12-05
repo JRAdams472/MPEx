@@ -28,5 +28,5 @@ Reference copy: `docs/fha-single-family-housing-policy-handbook-4000-1-2026-08-1
 
 - FHA county/MSA mortgage limits are external reference data and are not hardcoded.
 - Identity-of-interest, tenant-landlord, non-occupying borrower, and exception facts are not canonical inputs.
-- Annual MIP is a recurring monthly fee whose amount depends on term, LTV, amount, and amortization period. MPEx matrix cells are one-time signed price adjustments, so recurring MIP remains a pricing-model gap rather than being represented as a misleading scalar.
-- UFMIP is represented in `llpa.fha.ufmip` as representative pricing content; exact fee placement/financing economics belong to the later pricing-economics phases.
+- Annual MIP is a recurring monthly fee whose amount depends on term, LTV, amount, and amortization period. MPE-416 can classify recurring components, but the exact FHA amount/cancellation basis is not yet canonical, so recurring MIP remains an input/data-gap rather than being approximated as a misleading scalar.
+- UFMIP is represented in `llpa.fha.ufmip` as a financed borrower-paid mortgage-insurance cost component. Canonical `loan.amount` is the caller-supplied conversion basis; exact base-versus-financed loan splitting remains an input-contract gap.
