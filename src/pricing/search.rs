@@ -1,0 +1,1052 @@
+//! Multi-agency product-search evaluation (MPE-413).
+//!
+//! The search path deliberately separates common transaction facts, caller
+//! constraints, catalog product dimensions, and underwriting assumptions.
+//! Every candidate is evaluated against a product-derived context on the same
+//! pure, snapshot-scoped decision spine as legacy eligibility.
+
+use std::collections::BTreeMap;
+
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Map, Value};
+use sqlx::{FromRow, PgPool};
+use zen_engine::{DecisionEngine, EvaluationSerializedOptions};
+
+use crate::error::AppError;
+use crate::pricing::eligibility::{
+    evaluate_product_decisions, json_reason, normalize_reason, EvalRevision, ProductDecisionEval,
+    ProductRef,
+};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub enum SearchMode {
+    // Missing facts fail closed unless the caller explicitly opts into
+    // shopping/conditional interpretation.
+    #[default]
+    Strict,
+    Conditional,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct SearchConstraints {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub products: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub agencies: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub loan_types: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub amortizations: Vec<String>,
+    /// Exact candidate terms in months. This is intentionally not the legacy
+    /// term-bucket anchor stored in products.term_months.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub term_months: Vec<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub min_term_months: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub max_term_months: Option<u32>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub arm_initial_fixed_months: Vec<u32>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub execution_paths: Vec<String>,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct SearchUnderwriting {
+    /// Per-execution-path normalized results or assumptions. Keys are paths
+    /// such as du/lpa/manual/streamline; values merge into the candidate's
+    /// `underwriting` object before its `path` is set.
+    #[serde(default)]
+    pub by_path: BTreeMap<String, Value>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ProductSearchRequest {
+    /// Contract version. Version 1 is the only implemented shape.
+    pub version: u32,
+    /// PII-free common transaction facts in the existing LoanScenario shape.
+    /// Product dimensions in this object are lifted out and treated as
+    /// selected-loan constraints rather than catalog-wide facts.
+    pub common_facts: Value,
+    #[serde(default)]
+    pub constraints: SearchConstraints,
+    #[serde(default)]
+    pub underwriting: SearchUnderwriting,
+    #[serde(default)]
+    pub mode: SearchMode,
+    pub as_of: Option<String>,
+    pub env: Option<String>,
+    #[serde(default)]
+    pub trace: bool,
+    pub include_ineligible: Option<bool>,
+}
+
+#[derive(Debug, Clone, FromRow)]
+struct SearchProductRow {
+    code: String,
+    name: String,
+    eligibility_base: Option<String>,
+    amortization: String,
+    loan_type: String,
+    /// Term-bucket anchor preserved in `product.termMonths` for existing rules.
+    term_months: i32,
+    exact_term_months: Option<i32>,
+    arm_initial_fixed_months: Option<i32>,
+    agency: String,
+    execution_paths: Value,
+}
+
+impl SearchProductRow {
+    fn exact_term(&self) -> i32 {
+        self.exact_term_months.unwrap_or(self.term_months)
+    }
+
+    fn paths(&self) -> Vec<String> {
+        let mut paths: Vec<String> = self
+            .execution_paths
+            .as_array()
+            .map(|items| {
+                items
+                    .iter()
+                    .filter_map(Value::as_str)
+                    .map(str::to_string)
+                    .collect()
+            })
+            .unwrap_or_default();
+        paths.dedup();
+        paths
+    }
+}
+
+#[derive(Debug, Default)]
+struct ImplicitConstraints {
+    loan_type: Option<String>,
+    amortization: Option<String>,
+    term_months: Option<u32>,
+    arm_initial_fixed_months: Option<u32>,
+    execution_path: Option<String>,
+}
+
+impl ImplicitConstraints {
+    fn as_json(&self) -> Value {
+        let mut out = Map::new();
+        if let Some(v) = &self.loan_type {
+            out.insert("loanType".into(), json!(v));
+        }
+        if let Some(v) = &self.amortization {
+            out.insert("amortization".into(), json!(v));
+        }
+        if let Some(v) = self.term_months {
+            out.insert("termMonths".into(), json!(v));
+        }
+        if let Some(v) = self.arm_initial_fixed_months {
+            out.insert("armInitialFixedMonths".into(), json!(v));
+        }
+        if let Some(v) = &self.execution_path {
+            out.insert("executionPath".into(), json!(v));
+        }
+        Value::Object(out)
+    }
+}
+
+#[derive(Debug, Clone)]
+struct Candidate {
+    product: SearchProductRow,
+    execution_path: Option<String>,
+    key: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum SearchOutcomeStatus {
+    Eligible,
+    Conditional,
+    Ineligible,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProductDimensions {
+    pub agency: String,
+    pub loan_type: String,
+    pub amortization: String,
+    /// Exact candidate term in months.
+    pub term_months: i32,
+    /// Legacy rule/pricing bucket anchor.
+    pub term_bucket_months: i32,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub arm_initial_fixed_months: Option<i32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub execution_path: Option<String>,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SearchAssumption {
+    pub path: String,
+    pub value: Value,
+    pub source: String,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SearchOutcome {
+    pub key: String,
+    pub product: ProductRef,
+    pub dimensions: ProductDimensions,
+    pub status: SearchOutcomeStatus,
+    pub reasons: Vec<Value>,
+    #[serde(skip_serializing_if = "Vec::is_empty", default)]
+    pub required_inputs: Vec<Value>,
+    #[serde(skip_serializing_if = "Vec::is_empty", default)]
+    pub assumptions: Vec<SearchAssumption>,
+    #[serde(skip_serializing_if = "Vec::is_empty", default)]
+    pub programs: Vec<Value>,
+    pub execution_context: Value,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub trace: Option<Value>,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SearchGroups {
+    pub by_product: BTreeMap<String, Vec<String>>,
+    pub by_agency: BTreeMap<String, Vec<String>>,
+    pub by_loan_type: BTreeMap<String, Vec<String>>,
+    pub by_amortization: BTreeMap<String, Vec<String>>,
+    pub by_term: BTreeMap<String, Vec<String>>,
+    pub by_execution_path: BTreeMap<String, Vec<String>>,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SearchSummary {
+    pub products_scanned: usize,
+    pub products_excluded: usize,
+    pub candidates_evaluated: usize,
+    pub eligible: usize,
+    pub conditional: usize,
+    pub ineligible: usize,
+    pub returned: usize,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProductSearchReport {
+    pub version: u32,
+    pub revision: String,
+    pub mode: SearchMode,
+    pub applied_constraints: Value,
+    pub summary: SearchSummary,
+    pub results: Vec<SearchOutcome>,
+    pub groups: SearchGroups,
+}
+
+/// Validate and evaluate a version-1 product-search request.
+#[tracing::instrument(
+    name = "eval.product_search",
+    skip(pool, snapshot, engine, req),
+    fields(revision = ?revision, mode = ?req.mode, candidates = tracing::field::Empty)
+)]
+pub async fn evaluate_product_search(
+    pool: &PgPool,
+    snapshot: &crate::rules::snapshot::Snapshot,
+    engine: DecisionEngine,
+    req: &ProductSearchRequest,
+    revision: EvalRevision,
+) -> Result<ProductSearchReport, AppError> {
+    if req.version != 1 {
+        return Err(AppError::BadRequest(format!(
+            "unsupported product-search version {}; expected 1",
+            req.version
+        )));
+    }
+    validate_underwriting(&req.underwriting)?;
+    if req.constraints.min_term_months.is_some()
+        && req.constraints.max_term_months.is_some()
+        && req.constraints.min_term_months > req.constraints.max_term_months
+    {
+        return Err(AppError::BadRequest(
+            "constraints.minTermMonths must be <= constraints.maxTermMonths".into(),
+        ));
+    }
+
+    let (common_facts, implicit) = normalize_common_facts(&req.common_facts)?;
+    let products: Vec<SearchProductRow> = sqlx::query_as(
+        "SELECT code, name, eligibility_base, amortization, loan_type, term_months,
+                exact_term_months, arm_initial_fixed_months, agency, execution_paths
+         FROM products WHERE active ORDER BY code",
+    )
+    .fetch_all(pool)
+    .await?;
+
+    // Resolve the data-driven conforming limit once on the common facts. This
+    // is the same snapshot-scoped pure-eval boundary used by legacy eligibility.
+    let conforming = resolve_conforming_limit(&engine, &common_facts).await;
+    let base_ctx = crate::pricing::overlays::inject_limits(&common_facts, conforming);
+
+    let mut candidates = Vec::new();
+    let mut products_excluded = 0usize;
+    for product in products.iter().cloned() {
+        if !product_matches(&product, &req.constraints, &implicit) {
+            products_excluded += 1;
+            continue;
+        }
+        let mut paths = product.paths();
+        if paths.is_empty() {
+            paths.push(String::new());
+        }
+        paths.retain(|path| {
+            (req.constraints.execution_paths.is_empty()
+                || req.constraints.execution_paths.iter().any(|p| p == path))
+                && implicit
+                    .execution_path
+                    .as_ref()
+                    .is_none_or(|selected| selected == path)
+        });
+        if paths.is_empty() {
+            products_excluded += 1;
+            continue;
+        }
+        for path in paths {
+            let execution_path = (!path.is_empty()).then_some(path);
+            let key = match &execution_path {
+                Some(path) => format!("{}:{path}", product.code),
+                None => product.code.clone(),
+            };
+            candidates.push(Candidate {
+                product: product.clone(),
+                execution_path,
+                key,
+            });
+        }
+    }
+
+    let mut eval_inputs = Vec::with_capacity(candidates.len());
+    let mut eval_meta = Vec::with_capacity(candidates.len());
+    for candidate in candidates {
+        let (context, assumptions) = candidate_context(
+            &base_ctx,
+            &candidate.product,
+            candidate.execution_path.as_deref(),
+            &req.underwriting,
+        );
+        let loan_attachments =
+            crate::pricing::overlays::resolve_attachments(&context, snapshot.programs.as_slice());
+        let attached = crate::pricing::overlays::for_product(
+            &loan_attachments,
+            &context,
+            &candidate.product.amortization,
+            &candidate.product.agency,
+        );
+        let product = ProductRef {
+            code: candidate.product.code.clone(),
+            name: candidate.product.name.clone(),
+        };
+        eval_inputs.push(ProductDecisionEval {
+            span_key: candidate.key.clone(),
+            base_key: candidate.product.eligibility_base.clone(),
+            context,
+            attached,
+            product,
+        });
+        eval_meta.push((candidate, assumptions));
+    }
+
+    tracing::Span::current().record("candidates", eval_inputs.len());
+    let evals = evaluate_product_decisions(engine, eval_inputs, req.trace).await;
+
+    let mut rows = Vec::new();
+    for (join, (candidate, assumptions)) in evals.into_iter().zip(eval_meta.into_iter()) {
+        let row = match join {
+            Ok(output) => outcome_row(
+                candidate,
+                assumptions,
+                output.outcome,
+                output.attached,
+                output.context,
+                req.mode,
+            ),
+            Err(e) => error_row(
+                candidate,
+                assumptions,
+                json!({
+                    "id": "error.evalTask",
+                    "message": format!("eval task failed: {e}"),
+                    "source": "system",
+                }),
+            ),
+        };
+        rows.push(row);
+    }
+
+    let eligible_count = rows
+        .iter()
+        .filter(|r| r.status == SearchOutcomeStatus::Eligible)
+        .count();
+    let conditional_count = rows
+        .iter()
+        .filter(|r| r.status == SearchOutcomeStatus::Conditional)
+        .count();
+    let ineligible_count = rows
+        .iter()
+        .filter(|r| r.status == SearchOutcomeStatus::Ineligible)
+        .count();
+    let candidates_evaluated = rows.len();
+    if !req.include_ineligible.unwrap_or(true) {
+        rows.retain(|r| r.status != SearchOutcomeStatus::Ineligible);
+    }
+    let groups = build_groups(&rows);
+    let mut applied_constraints = serde_json::to_value(&req.constraints).unwrap_or_default();
+    let implicit_json = implicit.as_json();
+    if !implicit_json.as_object().is_none_or(Map::is_empty) {
+        applied_constraints["selectedLoan"] = implicit_json;
+    }
+
+    Ok(ProductSearchReport {
+        version: 1,
+        revision: match revision {
+            EvalRevision::Latest => "latest".to_string(),
+            EvalRevision::Draft => "draft".to_string(),
+            EvalRevision::AsOf(ts) => ts.to_rfc3339(),
+        },
+        mode: req.mode,
+        applied_constraints,
+        summary: SearchSummary {
+            products_scanned: products.len(),
+            products_excluded,
+            candidates_evaluated,
+            eligible: eligible_count,
+            conditional: conditional_count,
+            ineligible: ineligible_count,
+            returned: rows.len(),
+        },
+        results: rows,
+        groups,
+    })
+}
+
+fn validate_underwriting(underwriting: &SearchUnderwriting) -> Result<(), AppError> {
+    // Assumptions become eval context, so they are inside the same no-PII
+    // boundary as common facts rather than a side channel around the guard.
+    crate::security::pii_guard::check_loan(
+        &serde_json::to_value(&underwriting.by_path).unwrap_or_default(),
+    )?;
+    for (path, value) in &underwriting.by_path {
+        if path.trim().is_empty() {
+            return Err(AppError::BadRequest(
+                "underwriting.byPath keys must be non-empty execution paths".into(),
+            ));
+        }
+        let Some(obj) = value.as_object() else {
+            return Err(AppError::BadRequest(format!(
+                "underwriting.byPath.{path} must be an object"
+            )));
+        };
+        if obj.contains_key("path") {
+            return Err(AppError::BadRequest(format!(
+                "underwriting.byPath.{path}.path is reserved; the execution-path dimension supplies it"
+            )));
+        }
+    }
+    Ok(())
+}
+
+/// Lifts legacy scalar product dimensions out of common facts and returns
+/// them as selected-loan constraints. This is the compatibility bridge called
+/// out by the megaplan: caller-supplied loan type/amortization/term/path are
+/// filters, never facts injected across the whole catalog.
+fn normalize_common_facts(input: &Value) -> Result<(Value, ImplicitConstraints), AppError> {
+    if !input.is_object() {
+        return Err(AppError::BadRequest(
+            "commonFacts must be a loan-scenario object".into(),
+        ));
+    }
+    crate::security::pii_guard::check_loan(input)?;
+    crate::domain::loan::LoanScenario::parse(input)
+        .map_err(|e| AppError::BadRequest(format!("invalid commonFacts loan model: {e}")))?;
+
+    let mut facts = input.clone();
+    let mut implicit = ImplicitConstraints::default();
+    if let Some(loan) = facts.get_mut("loan").and_then(Value::as_object_mut) {
+        implicit.loan_type = loan
+            .remove("type")
+            .and_then(|v| v.as_str().map(str::to_string));
+        implicit.amortization = loan
+            .remove("amortization")
+            .and_then(|v| v.as_str().map(str::to_string));
+        implicit.term_months = loan
+            .remove("termMonths")
+            .and_then(|v| v.as_u64())
+            .and_then(|v| u32::try_from(v).ok());
+        if let Some(arm) = loan.get_mut("arm").and_then(Value::as_object_mut) {
+            implicit.arm_initial_fixed_months = arm
+                .remove("initialFixedMonths")
+                .and_then(|v| v.as_u64())
+                .and_then(|v| u32::try_from(v).ok());
+        }
+    }
+    if let Some(underwriting) = facts.get_mut("underwriting").and_then(Value::as_object_mut) {
+        implicit.execution_path = underwriting
+            .remove("path")
+            .and_then(|v| v.as_str().map(str::to_string));
+    }
+    Ok((facts, implicit))
+}
+
+fn product_matches(
+    product: &SearchProductRow,
+    constraints: &SearchConstraints,
+    implicit: &ImplicitConstraints,
+) -> bool {
+    let exact_term_u32 = u32::try_from(product.exact_term()).unwrap_or(0);
+    if !constraints.products.is_empty() && !constraints.products.iter().any(|c| c == &product.code)
+    {
+        return false;
+    }
+    if !constraints.agencies.is_empty()
+        && !constraints.agencies.iter().any(|a| a == &product.agency)
+    {
+        return false;
+    }
+    if !constraints.loan_types.is_empty()
+        && !constraints
+            .loan_types
+            .iter()
+            .any(|t| t == &product.loan_type)
+    {
+        return false;
+    }
+    if implicit
+        .loan_type
+        .as_ref()
+        .is_some_and(|selected| selected != &product.loan_type)
+    {
+        return false;
+    }
+    if !constraints.amortizations.is_empty()
+        && !constraints
+            .amortizations
+            .iter()
+            .any(|a| a == &product.amortization)
+    {
+        return false;
+    }
+    if implicit
+        .amortization
+        .as_ref()
+        .is_some_and(|selected| selected != &product.amortization)
+    {
+        return false;
+    }
+    if !constraints.term_months.is_empty() && !constraints.term_months.contains(&exact_term_u32) {
+        return false;
+    }
+    if implicit
+        .term_months
+        .is_some_and(|selected| selected != exact_term_u32)
+    {
+        return false;
+    }
+    if constraints
+        .min_term_months
+        .is_some_and(|min| exact_term_u32 < min)
+        || constraints
+            .max_term_months
+            .is_some_and(|max| exact_term_u32 > max)
+    {
+        return false;
+    }
+    if !constraints.arm_initial_fixed_months.is_empty() {
+        let months = product
+            .arm_initial_fixed_months
+            .and_then(|v| u32::try_from(v).ok());
+        if !months.is_some_and(|m| constraints.arm_initial_fixed_months.contains(&m)) {
+            return false;
+        }
+    }
+    !implicit.arm_initial_fixed_months.is_some_and(|selected| {
+        product
+            .arm_initial_fixed_months
+            .and_then(|v| u32::try_from(v).ok())
+            != Some(selected)
+    })
+}
+
+async fn resolve_conforming_limit(engine: &DecisionEngine, loan: &Value) -> Option<f64> {
+    let engine = engine.clone();
+    let loan = loan.clone();
+    tokio::task::spawn_blocking(move || {
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("eval runtime");
+        rt.block_on(engine.evaluate_serialized(
+            "limits.conforming",
+            loan.into(),
+            EvaluationSerializedOptions::default(),
+        ))
+        .ok()
+        .and_then(|out| {
+            out.get("result")
+                .and_then(|r| r.get("value"))
+                .and_then(Value::as_f64)
+        })
+    })
+    .await
+    .ok()
+    .flatten()
+}
+
+fn candidate_context(
+    base: &Value,
+    product: &SearchProductRow,
+    execution_path: Option<&str>,
+    underwriting: &SearchUnderwriting,
+) -> (Value, Vec<SearchAssumption>) {
+    let mut ctx = base.clone();
+    let exact_term = product.exact_term();
+    {
+        let loan = ensure_object(&mut ctx, "loan");
+        loan.insert("type".into(), json!(product.loan_type));
+        loan.insert("amortization".into(), json!(product.amortization));
+        loan.insert("termMonths".into(), json!(exact_term));
+        if product.amortization == "arm" {
+            if !loan.get("arm").is_some_and(Value::is_object) {
+                loan.insert("arm".into(), json!({}));
+            }
+            if let Some(months) = product.arm_initial_fixed_months {
+                loan["arm"]["initialFixedMonths"] = json!(months);
+            }
+        } else {
+            loan.remove("arm");
+        }
+    }
+
+    let mut assumptions = Vec::new();
+    {
+        let underwriting_obj = ensure_object(&mut ctx, "underwriting");
+        if let Some(path) = execution_path {
+            if let Some(overlay) = underwriting.by_path.get(path) {
+                let source = format!("underwriting.byPath.{path}");
+                collect_assumptions("underwriting", overlay, &source, &mut assumptions);
+                merge_objects_value(underwriting_obj, overlay);
+            }
+            underwriting_obj.insert("path".into(), json!(path));
+        } else {
+            underwriting_obj.remove("path");
+        }
+    }
+
+    ctx["product"] = json!({
+        "code": product.code,
+        "loanType": product.loan_type,
+        "amortization": product.amortization,
+        // Preserve the legacy meaning: this is the term-bucket anchor used by
+        // seeded shared decisions and pricing matrices.
+        "termMonths": product.term_months,
+        "exactTermMonths": exact_term,
+        "agency": product.agency,
+        "armInitialFixedMonths": product.arm_initial_fixed_months,
+        "executionPath": execution_path,
+    });
+    (ctx, assumptions)
+}
+
+fn ensure_object<'a>(value: &'a mut Value, key: &str) -> &'a mut Map<String, Value> {
+    if !value.get(key).is_some_and(Value::is_object) {
+        value[key] = json!({});
+    }
+    value
+        .get_mut(key)
+        .and_then(Value::as_object_mut)
+        .expect("section object")
+}
+
+fn merge_objects_value(target: &mut Map<String, Value>, overlay: &Value) {
+    if let Some(overlay_obj) = overlay.as_object() {
+        for (key, value) in overlay_obj {
+            match (target.get_mut(key), value) {
+                (Some(Value::Object(target_child)), Value::Object(overlay_child)) => {
+                    merge_objects_value(target_child, &Value::Object(overlay_child.clone()));
+                }
+                _ => {
+                    target.insert(key.clone(), value.clone());
+                }
+            }
+        }
+    }
+}
+
+fn collect_assumptions(prefix: &str, value: &Value, source: &str, out: &mut Vec<SearchAssumption>) {
+    if let Some(obj) = value.as_object() {
+        for (key, child) in obj {
+            collect_assumptions(&format!("{prefix}.{key}"), child, source, out);
+        }
+    } else {
+        out.push(SearchAssumption {
+            path: prefix.to_string(),
+            value: value.clone(),
+            source: source.to_string(),
+        });
+    }
+}
+
+fn outcome_row(
+    candidate: Candidate,
+    assumptions: Vec<SearchAssumption>,
+    outcome: crate::pricing::eligibility::DecisionOutcome,
+    attached: Vec<crate::pricing::overlays::AttachedProgram>,
+    context: Value,
+    mode: SearchMode,
+) -> SearchOutcome {
+    match outcome {
+        Ok(value) => {
+            let result = value.get("result").cloned();
+            let decision_eligible = result
+                .as_ref()
+                .and_then(|r| r.get("eligible"))
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            let reasons: Vec<Value> = result
+                .as_ref()
+                .and_then(|r| r.get("reasons"))
+                .and_then(Value::as_array)
+                .map(|rs| rs.iter().map(normalize_reason).collect())
+                .unwrap_or_default();
+            let reasons = if attached.is_empty() {
+                reasons
+            } else {
+                crate::pricing::overlays::apply_eligibility_deltas(reasons, &attached, &context)
+            };
+            let decision_eligible = if attached.is_empty() {
+                decision_eligible
+            } else {
+                reasons.is_empty()
+            };
+            let (hard_reasons, required_inputs) = partition_missing_inputs(reasons, &context);
+            let mut hard_reasons = hard_reasons;
+            if !decision_eligible && hard_reasons.is_empty() && required_inputs.is_empty() {
+                hard_reasons.push(json!({
+                    "id": "error.verdict",
+                    "message": "decision returned ineligible without a fail reason",
+                    "source": "system",
+                }));
+            }
+            let status = match mode {
+                SearchMode::Strict => {
+                    if decision_eligible && hard_reasons.is_empty() && required_inputs.is_empty() {
+                        SearchOutcomeStatus::Eligible
+                    } else {
+                        SearchOutcomeStatus::Ineligible
+                    }
+                }
+                SearchMode::Conditional => {
+                    if decision_eligible && hard_reasons.is_empty() && required_inputs.is_empty() {
+                        SearchOutcomeStatus::Eligible
+                    } else if hard_reasons.is_empty() {
+                        SearchOutcomeStatus::Conditional
+                    } else {
+                        SearchOutcomeStatus::Ineligible
+                    }
+                }
+            };
+            search_outcome(
+                candidate,
+                assumptions,
+                status,
+                hard_reasons,
+                required_inputs,
+                &attached,
+                &context,
+                value.get("trace").cloned(),
+            )
+        }
+        Err(err) => error_row(candidate, assumptions, json_reason(&err)),
+    }
+}
+
+fn error_row(
+    candidate: Candidate,
+    assumptions: Vec<SearchAssumption>,
+    reason: Value,
+) -> SearchOutcome {
+    search_outcome(
+        candidate,
+        assumptions,
+        SearchOutcomeStatus::Ineligible,
+        vec![reason],
+        Vec::new(),
+        &[],
+        &json!({}),
+        None,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn search_outcome(
+    candidate: Candidate,
+    assumptions: Vec<SearchAssumption>,
+    status: SearchOutcomeStatus,
+    reasons: Vec<Value>,
+    required_inputs: Vec<Value>,
+    attached: &[crate::pricing::overlays::AttachedProgram],
+    context: &Value,
+    trace: Option<Value>,
+) -> SearchOutcome {
+    let product = &candidate.product;
+    let exact_term = product.exact_term();
+    let programs: Vec<Value> = attached
+        .iter()
+        .map(|p| {
+            json!({
+                "code": p.key,
+                "name": p.spec.name,
+                "source": p.source,
+            })
+        })
+        .collect();
+    let mut loan_context = json!({
+        "type": product.loan_type,
+        "amortization": product.amortization,
+        "termMonths": exact_term,
+    });
+    if product.amortization == "arm" {
+        if let Some(months) = product.arm_initial_fixed_months {
+            loan_context["arm"] = json!({"initialFixedMonths": months});
+        }
+    }
+    // Keep the response compact by projecting the candidate-specific loan
+    // dimensions, but use the actual merged underwriting object. The latter
+    // is the evidence that a DU outcome was not smuggled into an LPA lane (or
+    // vice versa) when byPath assumptions are supplied.
+    let underwriting_context = context
+        .get("underwriting")
+        .cloned()
+        .unwrap_or_else(|| json!({}));
+    let execution_context = json!({
+        "loan": loan_context,
+        "underwriting": underwriting_context,
+        "product": context.get("product").cloned().unwrap_or_default(),
+    });
+    SearchOutcome {
+        key: candidate.key,
+        product: ProductRef {
+            code: product.code.clone(),
+            name: product.name.clone(),
+        },
+        dimensions: ProductDimensions {
+            agency: product.agency.clone(),
+            loan_type: product.loan_type.clone(),
+            amortization: product.amortization.clone(),
+            term_months: exact_term,
+            term_bucket_months: product.term_months,
+            arm_initial_fixed_months: product.arm_initial_fixed_months,
+            execution_path: candidate.execution_path.clone(),
+        },
+        status,
+        reasons,
+        required_inputs,
+        assumptions,
+        programs,
+        execution_context,
+        trace,
+    }
+}
+
+/// Splits decision/overlay reasons into hard failures and facts that are
+/// currently unknown. Rule content can opt in explicitly with a
+/// `missingInput` (or `inputPath`) field; current agency content is bridged
+/// through stable `input.required.*` reason ids and a conservative canonical
+/// mapping that only fires when the fact is actually absent/null.
+fn partition_missing_inputs(reasons: Vec<Value>, context: &Value) -> (Vec<Value>, Vec<Value>) {
+    let mut hard = Vec::new();
+    let mut required = Vec::new();
+    for reason in reasons {
+        if let Some(path) = missing_input_path(&reason, context) {
+            required.push(json!({
+                "path": path,
+                "reasonId": reason.get("id").cloned().unwrap_or(Value::Null),
+                "message": reason.get("message").cloned().unwrap_or(Value::Null),
+                "source": reason.get("source").cloned().unwrap_or(Value::Null),
+            }));
+        } else {
+            hard.push(reason);
+        }
+    }
+    (hard, required)
+}
+
+fn missing_input_path(reason: &Value, context: &Value) -> Option<String> {
+    for key in ["missingInput", "inputPath"] {
+        if let Some(path) = reason.get(key).and_then(Value::as_str) {
+            if fact_missing(context, path) {
+                return Some(path.to_string());
+            }
+        }
+    }
+    let id = reason.get("id").and_then(Value::as_str)?;
+    let explicit = id
+        .strip_prefix("input.required.")
+        .map(|suffix| match suffix {
+            "loan.totaldti" => "loan.totalDti",
+            "existingloan" => "existingLoan",
+            "existingloan.monthsseasoned" => "existingLoan.monthsSeasoned",
+            "refinancebenefit.paymentreduction" => {
+                "transaction.refinanceBenefit.paymentReductionAmount"
+            }
+            "refinancebenefit.ratereduction" => "transaction.refinanceBenefit.rateReductionPercent",
+            other => other,
+        });
+    if let Some(path) = explicit {
+        if fact_missing(context, path) {
+            return Some(path.to_string());
+        }
+    }
+    let canonical = match id {
+        "aus.approveeligible" | "lpa.accept.required" => Some("underwriting.ausRecommendation"),
+        "creditscore.required" => Some("borrower.creditScore"),
+        "coe.required" => Some("borrower.va.coeStatus"),
+        "rural.eligibility" => Some("property.ruralEligible"),
+        "occupancy.primary" => Some("property.occupancy"),
+        "units.max" | "units.min" => Some("loan.units"),
+        "renovation.required" | "renovation.cost.required" => Some("transaction.renovationCost"),
+        "energyimprovement.required" | "energy.cost.required" => {
+            Some("transaction.energyImprovementCost")
+        }
+        _ => None,
+    }?;
+    if fact_missing(context, canonical) {
+        Some(canonical.to_string())
+    } else {
+        None
+    }
+}
+
+fn fact_missing(context: &Value, path: &str) -> bool {
+    let mut current = context;
+    for segment in path.split('.') {
+        let Some(next) = current.get(segment) else {
+            return true;
+        };
+        if next.is_null() {
+            return true;
+        }
+        current = next;
+    }
+    false
+}
+
+fn build_groups(rows: &[SearchOutcome]) -> SearchGroups {
+    let mut groups = SearchGroups {
+        by_product: BTreeMap::new(),
+        by_agency: BTreeMap::new(),
+        by_loan_type: BTreeMap::new(),
+        by_amortization: BTreeMap::new(),
+        by_term: BTreeMap::new(),
+        by_execution_path: BTreeMap::new(),
+    };
+    for row in rows {
+        insert_group(&mut groups.by_product, row.product.code.clone(), &row.key);
+        insert_group(
+            &mut groups.by_agency,
+            row.dimensions.agency.clone(),
+            &row.key,
+        );
+        insert_group(
+            &mut groups.by_loan_type,
+            row.dimensions.loan_type.clone(),
+            &row.key,
+        );
+        insert_group(
+            &mut groups.by_amortization,
+            row.dimensions.amortization.clone(),
+            &row.key,
+        );
+        insert_group(
+            &mut groups.by_term,
+            row.dimensions.term_months.to_string(),
+            &row.key,
+        );
+        insert_group(
+            &mut groups.by_execution_path,
+            row.dimensions
+                .execution_path
+                .clone()
+                .unwrap_or_else(|| "unspecified".into()),
+            &row.key,
+        );
+    }
+    groups
+}
+
+fn insert_group(map: &mut BTreeMap<String, Vec<String>>, key: String, outcome_key: &str) {
+    map.entry(key).or_default().push(outcome_key.to_string());
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn product_dimensions_lift_out_of_common_facts() {
+        let input = json!({
+            "loan": {"purpose": "rateTermRefi", "type": "conventional", "amount": 400000,
+                     "termMonths": 360, "amortization": "fixed", "ltv": 80},
+            "underwriting": {"path": "du", "ausRecommendation": "approveEligible"}
+        });
+        let (facts, implicit) = normalize_common_facts(&input).unwrap();
+        assert!(facts["loan"].get("type").is_none());
+        assert!(facts["loan"].get("termMonths").is_none());
+        assert!(facts["underwriting"].get("path").is_none());
+        assert_eq!(implicit.loan_type.as_deref(), Some("conventional"));
+        assert_eq!(implicit.term_months, Some(360));
+        assert_eq!(implicit.execution_path.as_deref(), Some("du"));
+        assert_eq!(facts["loan"]["purpose"], "rateTermRefi");
+    }
+
+    #[test]
+    fn input_required_reason_becomes_required_input_only_when_fact_is_absent() {
+        let reason =
+            json!({"id":"input.required.loan.ltv","message":"ltv required","source":"base"});
+        let missing = json!({"loan": {}});
+        let present = json!({"loan": {"ltv": 80}});
+        assert_eq!(
+            missing_input_path(&reason, &missing),
+            Some("loan.ltv".to_string())
+        );
+        assert_eq!(missing_input_path(&reason, &present), None);
+    }
+
+    #[test]
+    fn explicit_missing_input_metadata_wins() {
+        let reason = json!({
+            "id":"ratio.max",
+            "message":"ratio required",
+            "source":"base",
+            "missingInput":"loan.totalDti"
+        });
+        let ctx = json!({"loan": {}});
+        assert_eq!(
+            missing_input_path(&reason, &ctx),
+            Some("loan.totalDti".to_string())
+        );
+    }
+
+    #[test]
+    fn conditional_partition_preserves_hard_failures() {
+        let reasons = vec![
+            json!({"id":"input.required.loan.ltv","message":"ltv required","source":"base"}),
+            json!({"id":"dti.max","message":"dti too high","source":"base"}),
+        ];
+        let (hard, required) = partition_missing_inputs(reasons, &json!({"loan": {}}));
+        assert_eq!(hard.len(), 1);
+        assert_eq!(required.len(), 1);
+        assert_eq!(required[0]["path"], "loan.ltv");
+    }
+}

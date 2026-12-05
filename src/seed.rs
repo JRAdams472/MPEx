@@ -19,14 +19,26 @@ pub async fn run(pool: &PgPool, dir: &str) -> anyhow::Result<()> {
         .collect();
     files.sort();
 
+    // Tests and local stacked services can invoke seeding concurrently. Serialize
+    // those runs inside the target database and keep the catalog atomic; a
+    // partially observed seed is not a valid rules revision for evaluation.
+    // The key is scoped to MPEx seeding and is transaction-scoped, so cancellation
+    // or failure releases it with the transaction rather than leaking a session lock.
+    const SEED_LOCK_KEY: i64 = 7_304_413;
+    let mut tx = pool.begin().await?;
+    sqlx::query("SELECT pg_advisory_xact_lock($1)")
+        .bind(SEED_LOCK_KEY)
+        .execute(&mut *tx)
+        .await?;
     for file in files {
         let sql =
             std::fs::read_to_string(&file).with_context(|| format!("read {}", file.display()))?;
         sqlx::raw_sql(&sql)
-            .execute(pool)
+            .execute(&mut *tx)
             .await
             .with_context(|| format!("seed {}", file.display()))?;
         tracing::info!(file = %file.display(), "seeded");
     }
+    tx.commit().await?;
     Ok(())
 }

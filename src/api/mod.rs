@@ -86,6 +86,10 @@ pub fn router(state: AppState) -> Router {
     // Authenticated callers (viewer+ or service): evaluation + products.
     let eval = Router::new()
         .route("/api/evaluate/eligibility", post(evaluate::eligibility))
+        .route(
+            "/api/evaluate/product-search",
+            post(evaluate::product_search),
+        )
         .route("/api/evaluate/pricing", post(evaluate::pricing))
         .route("/api/products", get(products::list))
         .route_layer(middleware::from_fn_with_state(

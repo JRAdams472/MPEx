@@ -95,6 +95,12 @@ export interface Product {
   /** Shared base eligibility decision key composed at eval time (MPE-343);
    *  null = product decision alone decides. */
   eligibilityBase: string | null;
+  /** Exact candidate term; null inherits the legacy term-bucket anchor. */
+  exactTermMonths: number | null;
+  /** ARM initial fixed period when the product is an ARM. */
+  armInitialFixedMonths: number | null;
+  /** Catalog-supported underwriting execution lanes (MPE-413). */
+  executionPaths: string[];
 }
 
 export interface IndexRate {
@@ -568,6 +574,132 @@ export interface EvalOptions {
   includeIneligible?: boolean;
 }
 
+export type ProductSearchMode = "strict" | "conditional";
+
+export interface ProductSearchConstraints {
+  products?: string[];
+  agencies?: string[];
+  loanTypes?: string[];
+  amortizations?: string[];
+  /** Exact candidate terms in months (not term-bucket anchors). */
+  termMonths?: number[];
+  minTermMonths?: number;
+  maxTermMonths?: number;
+  armInitialFixedMonths?: number[];
+  executionPaths?: string[];
+}
+
+export interface ProductSearchRequest {
+  version: 1;
+  commonFacts: LoanScenario;
+  constraints?: ProductSearchConstraints;
+  underwriting?: {
+    /** Per-path normalized outcomes/assumptions merged into underwriting. */
+    byPath?: Record<string, Record<string, unknown>>;
+  };
+  mode?: ProductSearchMode;
+  asOf?: string;
+  env?: Env;
+  trace?: boolean;
+  includeIneligible?: boolean;
+}
+
+export interface ProductSearchDimensions {
+  agency: string;
+  loanType: string;
+  amortization: string;
+  termMonths: number;
+  termBucketMonths: number;
+  armInitialFixedMonths?: number;
+  executionPath?: string;
+}
+
+export interface RequiredInput {
+  path: string;
+  reasonId: string;
+  message: string;
+  source: string;
+}
+
+export interface SearchAssumption {
+  path: string;
+  value: unknown;
+  source: string;
+}
+
+export interface AppliedProductSearchConstraints extends ProductSearchConstraints {
+  /** Legacy scalar loan dimensions lifted out of commonFacts as filters. */
+  selectedLoan?: {
+    loanType?: string;
+    amortization?: string;
+    termMonths?: number;
+    armInitialFixedMonths?: number;
+    executionPath?: string;
+  };
+}
+
+export interface ProductExecutionContext {
+  /** Compact candidate-specific loan-dimension projection in canonical shape. */
+  loan: {
+    type: string;
+    amortization: string;
+    termMonths: number;
+    arm?: { initialFixedMonths?: number };
+  };
+  /** Actual merged per-path underwriting object used by this candidate. */
+  underwriting: Record<string, unknown>;
+  /** Catalog metadata injected as `product` in the rule context. */
+  product: {
+    code: string;
+    loanType: string;
+    amortization: string;
+    termMonths: number;
+    exactTermMonths: number;
+    agency: string;
+    armInitialFixedMonths: number | null;
+    executionPath: string | null;
+  };
+}
+
+export interface ProductSearchOutcome {
+  key: string;
+  product: { code: string; name: string };
+  dimensions: ProductSearchDimensions;
+  status: "eligible" | "conditional" | "ineligible";
+  reasons: Reason[];
+  requiredInputs?: RequiredInput[];
+  assumptions?: SearchAssumption[];
+  programs?: ProgramAttachment[];
+  executionContext: ProductExecutionContext;
+  trace?: unknown;
+}
+
+export interface ProductSearchReport {
+  version: 1;
+  revision: string;
+  mode: ProductSearchMode;
+  appliedConstraints: AppliedProductSearchConstraints;
+  summary: {
+    productsScanned: number;
+    productsExcluded: number;
+    candidatesEvaluated: number;
+    eligible: number;
+    conditional: number;
+    ineligible: number;
+    returned: number;
+  };
+  results: ProductSearchOutcome[];
+  groups: Record<
+    | "byProduct"
+    | "byAgency"
+    | "byLoanType"
+    | "byAmortization"
+    | "byTerm"
+    | "byExecutionPath",
+    Record<string, string[]>
+  >;
+}
+
 export const endpoints = {
   products: () => apiGet<{ products: Product[] }>("/api/products"),
   programs: (asOf?: string, env?: Env) =>
@@ -720,4 +852,6 @@ export const endpoints = {
       env: opts?.env,
       trace: opts?.trace,
     }),
+  evaluateProductSearch: (request: ProductSearchRequest) =>
+    apiPost<ProductSearchReport>("/api/evaluate/product-search", request),
 };

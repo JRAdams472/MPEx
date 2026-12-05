@@ -2,6 +2,7 @@ pub mod curve;
 pub mod eligibility;
 pub mod overlays;
 pub mod pipeline;
+pub mod search;
 pub mod settings;
 
 /// Injects the product being evaluated into the rule context (MPE-346).
