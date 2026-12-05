@@ -21,21 +21,26 @@ INSERT INTO products (code,name,loan_type,amortization,term_months,description,m
 ('VA15','VA 15-Year Fixed','va','fixed',180,'VA-guaranteed fixed-rate, 15y — derived off VA30',NULL,'VA30',-0.25,'eligibility.base.va','gnma-va',180,NULL,'["manual","streamline"]'),
 ('VA5ARM','VA 5/1 ARM','va','arm',360,'VA 5/1 adjustable-rate representative GNMA ARM curve',NULL,'VA30',-0.375,'eligibility.base.va','gnma-va',360,60,'["manual","streamline"]'),
 ('USDA30','USDA 30-Year Fixed','usda','fixed',360,'USDA Section 502 Guaranteed fixed-rate, 30y','30 Yr. FHA',NULL,0,'eligibility.base.usda','gnma-usda',360,NULL,'["manual","streamline"]')
-ON CONFLICT (code) DO UPDATE SET agency=EXCLUDED.agency, eligibility_base=EXCLUDED.eligibility_base, description=EXCLUDED.description,
+ON CONFLICT (code) DO UPDATE SET name=EXCLUDED.name, loan_type=EXCLUDED.loan_type, amortization=EXCLUDED.amortization,
+  term_months=EXCLUDED.term_months, description=EXCLUDED.description, mnd_label=EXCLUDED.mnd_label,
+  base_product_code=EXCLUDED.base_product_code, rate_adjustment=EXCLUDED.rate_adjustment,
+  eligibility_base=EXCLUDED.eligibility_base, agency=EXCLUDED.agency,
   exact_term_months=EXCLUDED.exact_term_months, arm_initial_fixed_months=EXCLUDED.arm_initial_fixed_months,
-  execution_paths=EXCLUDED.execution_paths;
+  execution_paths=EXCLUDED.execution_paths, catalog_lane='live';
 
 -- Seed-order normalization: migration 0017 runs before 001_demo.sql on fresh
 -- databases, so the original demo rows arrive with the column default. The
 -- legacy CONV/JUMBO rows remain non-agency regression fixtures; government
 -- rows are part of the real agency catalog.
 UPDATE products SET agency='non-agency' WHERE code IN ('CONV30','CONV15','CONV75ARM','JUMBO30');
+UPDATE products SET catalog_lane='test' WHERE code IN ('CONV30','CONV15','CONV75ARM');
 UPDATE products SET agency='gnma-fha' WHERE code IN ('FHA30','FHA15');
 UPDATE products SET agency='gnma-va' WHERE code='VA30';
 
--- Legacy/demo rows predate the search-dimension columns. Fresh databases insert
--- them after migration 0022, so backfill the same catalog metadata here rather
--- than relying on migration-time rows that do not yet exist.
+-- Seeded rows can predate the search-dimension columns. Fresh databases insert
+-- them after migration 0022, so backfill missing catalog metadata here rather
+-- than relying on migration-time rows that do not yet exist. The WHERE list is
+-- deliberate: test-lane fixtures are outside the source-controlled catalog.
 UPDATE products
 SET exact_term_months = COALESCE(exact_term_months, term_months),
     arm_initial_fixed_months = CASE
@@ -69,17 +74,37 @@ SET exact_term_months = COALESCE(exact_term_months, term_months),
     arm_index = CASE
       WHEN amortization = 'arm' THEN COALESCE(arm_index, 'SOFR')
       ELSE arm_index
-    END;
+    END
+WHERE code IN (
+  'CONV30','CONV15','CONV75ARM','FHA30','FHA15','VA30','JUMBO30',
+  'FNMA30','FNMA20','FNMA15','FNMA10','FNMA5ARM','FNMA7ARM','FNMA10ARM',
+  'FHLMC30','FHLMC20','FHLMC15','FHLMC10','FHLMC5ARM','FHLMC7ARM','FHLMC10ARM',
+  'FHA5ARM','VA15','VA5ARM','USDA30'
+);
 
 -- The legacy demo high-balance overlay predates agency-scoped mandatory
 -- features. Keep it as a non-agency regression fixture so it does not layer a
 -- duplicate overlay onto FNMA/FHLMC variants in databases seeded before the
--- agency catalog existed. Phase 3 owns broader demo-catalog isolation.
+-- agency catalog existed.
 UPDATE programs
 SET spec = jsonb_set(spec, '{appliesTo,agencies}', '["non-agency"]'::jsonb, true)
 WHERE key = 'highBalance'
   AND status = 'draft'
   AND ((spec->'appliesTo' ? 'agencies') IS NOT TRUE);
+
+-- The legacy overlay predates agency source metadata. Mark it explicitly as
+-- a regression fixture rather than leaving an untraceable program in the
+-- source-controlled catalog.
+UPDATE programs
+SET spec = jsonb_set(
+  jsonb_set(spec, '{metadata}', COALESCE(spec->'metadata', '{}'::jsonb), true),
+  '{metadata,source}',
+  '{"type":"regression-fixture","document":"MPEx legacy demo high-balance overlay","note":"not agency guidance; scoped to non-agency/test compatibility"}'::jsonb,
+  true
+)
+WHERE key = 'highBalance'
+  AND status = 'draft'
+  AND (spec->'metadata'->'source') IS NULL;
 
 -- USDA base eligibility: 100% LTV ceiling, 580 floor, wide government 30yr
 -- bucket (16-30yr) and 10-15yr bucket. Product decisions stay thin-or-absent.
@@ -99,7 +124,7 @@ INSERT INTO decisions (key,kind,product_code,status,jdm) VALUES
 {"id":"out","type":"outputNode","name":"Response"}],
 "edges":[{"id":"e1","sourceId":"in","targetId":"termBucket"},{"id":"e1b","sourceId":"termBucket","targetId":"tbl"},{"id":"e2","sourceId":"tbl","targetId":"fin"},{"id":"e3","sourceId":"fin","targetId":"out"}]
 }$jdm$)
-ON CONFLICT (key) WHERE status = 'draft' DO UPDATE SET jdm=EXCLUDED.jdm;
+ON CONFLICT (key) WHERE status = 'draft' DO UPDATE SET jdm=EXCLUDED.jdm,updated_at=now();
 
 -- ARM product thin decisions: fixed-period identity is product-specific.
 CREATE OR REPLACE FUNCTION pg_temp.seed_arm_decision(p_code text, p_months int) RETURNS void AS $fn$
@@ -112,7 +137,7 @@ BEGIN
       jsonb_build_object('id','fin','type','expressionNode','name','Verdict','content',jsonb_build_object('expressions',jsonb_build_array(jsonb_build_object('id','e1','key','eligible','value','len(reasons ?? []) == 0'),jsonb_build_object('id','e2','key','reasons','value','reasons ?? []')))),
       jsonb_build_object('id','out','type','outputNode','name','Response')),
     'edges',jsonb_build_array(jsonb_build_object('id','e1','sourceId','in','targetId','tbl'),jsonb_build_object('id','e2','sourceId','tbl','targetId','fin'),jsonb_build_object('id','e3','sourceId','fin','targetId','out')))
-  ) ON CONFLICT (key) WHERE status='draft' DO UPDATE SET jdm=EXCLUDED.jdm;
+  ) ON CONFLICT (key) WHERE status='draft' DO UPDATE SET jdm=EXCLUDED.jdm,updated_at=now();
 END
 $fn$ LANGUAGE plpgsql;
 SELECT pg_temp.seed_arm_decision(code, CAST(regexp_replace(code,'^[^0-9]*([0-9]+)ARM$','\1') AS int) * 12)
@@ -142,7 +167,7 @@ INSERT INTO programs (key,status,spec) VALUES
 ('vaEem','draft',$p${"code":"vaEem","name":"VA Energy Efficient Mortgage","kind":"program","appliesTo":{"loanTypes":["va"],"agencies":["gnma-va"]},"attachment":{"mode":"manual"},"variant":{"attachment":"optional","behavior":"producesVariants"}}$p$),
 ('usda502','draft',$p${"code":"usda502","name":"USDA Section 502 Guaranteed","kind":"program","appliesTo":{"loanTypes":["usda"],"amortization":["fixed"],"agencies":["gnma-usda"]},"attachment":{"mode":"both","autoWhen":"borrower.amiRatio <= 115 and loan.purpose == 'purchase'"},"eligibility":{"additionalRules":[{"when":"borrower.amiRatio > 115","reasonId":"ami.max","message":"USDA requires AMI <= 115%"}]},"pricing":{"matrices":["llpa.usda.guaranteeFee"]},"variant":{"attachment":"optional","behavior":"alwaysApplied"}}$p$),
 ('usdaStreamline','draft',$p${"code":"usdaStreamline","name":"USDA Streamlined-Assist Refinance","kind":"program","appliesTo":{"loanTypes":["usda"],"amortization":["fixed"],"agencies":["gnma-usda"]},"attachment":{"mode":"both","autoWhen":"loan.purpose == 'rateTermRefi' or loan.purpose == 'streamlineRefi'"},"eligibility":{"suppressReasons":["fico.min"]},"variant":{"attachment":"optional","behavior":"producesVariants"}}$p$)
-ON CONFLICT (key) WHERE status='draft' DO UPDATE SET spec=EXCLUDED.spec;
+ON CONFLICT (key) WHERE status='draft' DO UPDATE SET spec=EXCLUDED.spec,updated_at=now();
 
 -- Simple representative overlay matrices. The helper writes spec + compiled
 -- JDM in the exact matrix-runtime shape.
@@ -157,7 +182,7 @@ BEGIN
     jsonb_build_object('id','out','type','outputNode','name','Response')),
     'edges',jsonb_build_array(jsonb_build_object('id','e1','sourceId','in','targetId','mtx'),jsonb_build_object('id','e2','sourceId','mtx','targetId','agg'),jsonb_build_object('id','e3','sourceId','agg','targetId','out')));
   INSERT INTO matrices (key,kind,product_code,status,spec,jdm) VALUES (p_key,'llpa',NULL,'draft',spec,jdm)
-  ON CONFLICT (key) WHERE status='draft' DO UPDATE SET spec=EXCLUDED.spec,jdm=EXCLUDED.jdm;
+  ON CONFLICT (key) WHERE status='draft' DO UPDATE SET spec=EXCLUDED.spec,jdm=EXCLUDED.jdm,updated_at=now();
 END
 $fn$ LANGUAGE plpgsql;
 SELECT pg_temp.seed_simple_matrix('llpa.homeReady.cap','borrower.amiRatio <= 80',-0.25,60);
@@ -170,5 +195,6 @@ SELECT pg_temp.seed_simple_matrix('llpa.usda.guaranteeFee','true',1.0,70);
 -- replaces them with live index-anchored ladders when run.
 INSERT INTO rate_sheets (key,status,spec)
 SELECT code,'draft','{"rates":[5.0,5.125,5.25,5.375,5.5,5.625,5.75,5.875,6.0,6.125,6.25,6.375,6.5,6.625,6.75,6.875,7.0,7.125,7.25,7.375,7.5,7.625,7.75,7.875,8.0],"lockTerms":[15,30,45,60],"prices":{"5:15":93.075,"5:30":92.95,"5:45":92.825,"5:60":92.7,"5.125:15":93.625,"5.125:30":93.5,"5.125:45":93.375,"5.125:60":93.25,"5.25:15":94.175,"5.25:30":94.05,"5.25:45":93.925,"5.25:60":93.8,"5.375:15":94.725,"5.375:30":94.6,"5.375:45":94.475,"5.375:60":94.35,"5.5:15":95.275,"5.5:30":95.15,"5.5:45":95.025,"5.5:60":94.9,"5.625:15":95.825,"5.625:30":95.7,"5.625:45":95.575,"5.625:60":95.45,"5.75:15":96.325,"5.75:30":96.2,"5.75:45":96.075,"5.75:60":95.95,"5.875:15":96.825,"5.875:30":96.7,"5.875:45":96.575,"5.875:60":96.45,"6:15":97.325,"6:30":97.2,"6:45":97.075,"6:60":96.95,"6.125:15":97.825,"6.125:30":97.7,"6.125:45":97.575,"6.125:60":97.45,"6.25:15":98.275,"6.25:30":98.15,"6.25:45":98.025,"6.25:60":97.9,"6.375:15":98.725,"6.375:30":98.6,"6.375:45":98.475,"6.375:60":98.35,"6.5:15":99.125,"6.5:30":99.0,"6.5:45":98.875,"6.5:60":98.75,"6.625:15":99.45,"6.625:30":99.325,"6.625:45":99.2,"6.625:60":99.075,"6.75:15":99.725,"6.75:30":99.6,"6.75:45":99.475,"6.75:60":99.35,"6.875:15":99.975,"6.875:30":99.85,"6.875:45":99.725,"6.875:60":99.6,"7:15":100.2,"7:30":100.075,"7:45":99.95,"7:60":99.825,"7.125:15":100.4,"7.125:30":100.275,"7.125:45":100.15,"7.125:60":100.025,"7.25:15":100.575,"7.25:30":100.45,"7.25:45":100.325,"7.25:60":100.2,"7.375:15":100.725,"7.375:30":100.6,"7.375:45":100.475,"7.375:60":100.35,"7.5:15":100.85,"7.5:30":100.725,"7.5:45":100.6,"7.5:60":100.475,"7.625:15":100.95,"7.625:30":100.825,"7.625:45":100.7,"7.625:60":100.575,"7.75:15":101.05,"7.75:30":100.925,"7.75:45":100.8,"7.75:60":100.675,"7.875:15":101.15,"7.875:30":101.025,"7.875:45":100.9,"7.875:60":100.775,"8:15":101.25,"8:30":101.125,"8:45":101.0,"8:60":100.875}}'::jsonb
-FROM products WHERE agency <> 'non-agency'
-ON CONFLICT (key) WHERE status='draft' DO UPDATE SET spec=EXCLUDED.spec;
+FROM products
+WHERE catalog_lane = 'live' AND agency <> 'non-agency'
+ON CONFLICT (key) WHERE status='draft' DO UPDATE SET spec=EXCLUDED.spec,updated_at=now();

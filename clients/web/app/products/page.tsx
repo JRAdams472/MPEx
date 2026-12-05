@@ -48,6 +48,7 @@ export default function ProductsPage() {
               <TableCell>Name</TableCell>
               <TableCell>Loan type</TableCell>
               <TableCell>Agency</TableCell>
+              <TableCell>Catalog lane</TableCell>
               <TableCell>Amortization</TableCell>
               <TableCell align="right">Bucket anchor (mo)</TableCell>
               <TableCell>Rate source</TableCell>
@@ -55,7 +56,7 @@ export default function ProductsPage() {
             </TableRow>
           </TableHead>
           <TableBody>
-            {isLoading && <TableLoadingRows columns={8} />}
+            {isLoading && <TableLoadingRows columns={9} />}
             {data?.products.map((p) => (
               <TableRow key={p.code} hover>
                 <TableCell>
@@ -69,6 +70,14 @@ export default function ProductsPage() {
                 <TableCell>{p.name}</TableCell>
                 <TableCell>{p.loanType}</TableCell>
                 <TableCell>{p.agency ?? "—"}</TableCell>
+                <TableCell>
+                  <Chip
+                    label={p.catalogLane}
+                    size="small"
+                    color={p.catalogLane === "test" ? "warning" : "info"}
+                    variant="outlined"
+                  />
+                </TableCell>
                 <TableCell>{p.amortization}</TableCell>
                 <TableCell align="right">{p.termMonths}</TableCell>
                 <TableCell>
@@ -88,7 +97,7 @@ export default function ProductsPage() {
             ))}
             {data && data.products.length === 0 && (
               <TableEmptyRow
-                columns={8}
+                columns={9}
                 title="No products in the catalog"
                 description="Products are seeded by the backend catalog. If you expected entries here, verify the catalog seed or contact an administrator."
               />

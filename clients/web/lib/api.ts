@@ -113,6 +113,8 @@ export interface Product {
   armCapFamily: string | null;
   /** Interest-only behavior: none, optional, or required. */
   interestOnly: "none" | "optional" | "required" | string;
+  /** Source-catalog lane: live realistic products or explicit test fixtures. */
+  catalogLane: "live" | "test" | string;
 }
 
 export interface IndexRate {
@@ -608,6 +610,8 @@ export interface ProductSearchConstraints {
   maxTermMonths?: number;
   armInitialFixedMonths?: number[];
   executionPaths?: string[];
+  /** omitted/live scans the realistic catalog; test additively opts in fixtures. */
+  catalogLane?: "live" | "test";
 }
 
 export interface ProductSearchRequest {

@@ -30,6 +30,23 @@ point-in-time view over it.
   `(revision, env)`; publishing or promoting inserts rows, which bumps the
   fingerprint and invalidates the cached loader with no explicit eviction.
 
+## Seed/release convergence
+
+Seed SQL is source-controlled draft content. Seeds use idempotent draft upserts
+so a repeated `RUN_SEED=1` boot converges long-lived dev databases to the same
+source bytes as a fresh database. This never updates immutable published rows;
+when a published row already exists for a key, operators must publish the seed
+change intentionally so history and audit attribution remain explicit.
+
+For release validation, set `SEED_REQUIRE_PUBLISHED_CONVERGENCE=1` in the seeding
+environment. After seeds run, boot fails if any dev draft decision, matrix,
+rate sheet, or program differs from the latest published row for the same key —
+the stale-published-shadow case that draft-fill otherwise hides. Draft-only
+keys are allowed because a first publication is still a normal lifecycle step.
+The validation is opt-in because ordinary dev lanes may intentionally carry
+unpublished operator edits. Products are not versioned artifacts, and tenant
+expressions/overrides are customization content rather than agency seed truth.
+
 ## Environment lanes
 
 Every artifact row and publication carries `env ∈ {dev, qa, uat, prod}`

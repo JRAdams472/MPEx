@@ -30,6 +30,7 @@ struct ProductRow {
     arm_margin: Option<f64>,
     arm_cap_family: Option<String>,
     interest_only: String,
+    catalog_lane: String,
 }
 
 pub async fn list(State(state): State<AppState>) -> Result<Json<Value>, AppError> {
@@ -37,7 +38,8 @@ pub async fn list(State(state): State<AppState>) -> Result<Json<Value>, AppError
         "SELECT code, name, loan_type, amortization, term_months, description, active,
                 mnd_label, base_product_code, rate_adjustment, eligibility_base, agency,
                 margin, exact_term_months, arm_initial_fixed_months, execution_paths,
-                product_family, investor, arm_index, arm_margin, arm_cap_family, interest_only
+                product_family, investor, arm_index, arm_margin, arm_cap_family, interest_only,
+                catalog_lane
          FROM products ORDER BY code",
     )
     .fetch_all(&state.pool)
@@ -69,6 +71,7 @@ pub async fn list(State(state): State<AppState>) -> Result<Json<Value>, AppError
                 "armMargin": row.arm_margin,
                 "armCapFamily": row.arm_cap_family,
                 "interestOnly": row.interest_only,
+                "catalogLane": row.catalog_lane,
             })
         })
         .collect();

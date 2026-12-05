@@ -120,8 +120,8 @@ fn strip_timing(v: &Value) -> Value {
 /// Pricing still accepts the code via `products[]` (no active filter there).
 async fn seed(pool: &PgPool, fx: &Fixture) -> Router {
     sqlx::query(
-        "INSERT INTO products (code, name, loan_type, amortization, term_months, active)
-         VALUES ($1, 'P7 Hardening', 'conventional', 'fixed', 360, false)
+        "INSERT INTO products (code, name, loan_type, amortization, term_months, active, catalog_lane)
+         VALUES ($1, 'P7 Hardening', 'conventional', 'fixed', 360, false, 'test')
          ON CONFLICT (code) DO UPDATE SET active = false",
     )
     .bind(fx.product)

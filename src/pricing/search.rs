@@ -51,6 +51,12 @@ pub struct SearchConstraints {
     pub arm_initial_fixed_months: Vec<u32>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub execution_paths: Vec<String>,
+    /// Catalog lane selector. Omitted/`live` scans the realistic catalog;
+    /// `test` is additive and includes regression-fixture products as well.
+    /// Explicit `constraints.products` requests may name a test product in
+    /// either mode because the caller has already selected it deliberately.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub catalog_lane: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]
@@ -105,6 +111,7 @@ struct SearchProductRow {
     arm_margin: Option<f64>,
     arm_cap_family: Option<String>,
     interest_only: String,
+    catalog_lane: String,
 }
 
 impl SearchProductRow {
@@ -322,12 +329,23 @@ pub async fn evaluate_product_search(
             "constraints.minTermMonths must be <= constraints.maxTermMonths".into(),
         ));
     }
+    if req
+        .constraints
+        .catalog_lane
+        .as_deref()
+        .is_some_and(|lane| !matches!(lane, "live" | "test"))
+    {
+        return Err(AppError::BadRequest(
+            "constraints.catalogLane must be 'live' or 'test'".into(),
+        ));
+    }
 
     let (common_facts, implicit) = normalize_common_facts(&req.common_facts)?;
     let products: Vec<SearchProductRow> = sqlx::query_as(
         "SELECT code, name, eligibility_base, amortization, loan_type, term_months,
                 exact_term_months, arm_initial_fixed_months, agency, execution_paths,
-                product_family, investor, arm_index, arm_margin, arm_cap_family, interest_only
+                product_family, investor, arm_index, arm_margin, arm_cap_family, interest_only,
+                catalog_lane
          FROM products WHERE active ORDER BY code",
     )
     .fetch_all(pool)
@@ -647,7 +665,16 @@ fn product_matches(
     implicit: &ImplicitConstraints,
 ) -> bool {
     let exact_term_u32 = u32::try_from(product.exact_term()).unwrap_or(0);
-    if !constraints.products.is_empty() && !constraints.products.iter().any(|c| c == &product.code)
+    let explicitly_requested = constraints.products.iter().any(|c| c == &product.code);
+    if !constraints.products.is_empty() && !explicitly_requested {
+        return false;
+    }
+    // Regression fixtures inserted into shared test databases must never
+    // contaminate realistic wide-open search. Selecting the additive test
+    // lane (or explicitly naming the product) is the deliberate opt-in.
+    if product.catalog_lane == "test"
+        && !explicitly_requested
+        && constraints.catalog_lane.as_deref() != Some("test")
     {
         return false;
     }

@@ -205,9 +205,9 @@ async fn setup() -> Option<(PgPool, Router, Arc<SnapshotStore>)> {
     testkit::ensure_grants(&pool).await;
     cleanup(&pool).await;
     sqlx::query(
-        "INSERT INTO products (code, name, loan_type, amortization, term_months, active)
-         VALUES ($1, 'Override Test', 'conventional', 'fixed', 360, true)
-         ON CONFLICT (code) DO UPDATE SET active = true",
+        "INSERT INTO products (code, name, loan_type, amortization, term_months, active, catalog_lane)
+         VALUES ($1, 'Override Test', 'conventional', 'fixed', 360, true, 'test')
+         ON CONFLICT (code) DO UPDATE SET active = true, eligibility_base = NULL",
     )
     .bind(PRODUCT)
     .execute(&pool)

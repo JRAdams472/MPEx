@@ -70,8 +70,8 @@ async fn seed_products(pool: &PgPool) {
     ] {
         sqlx::query(
             "INSERT INTO products (code, name, loan_type, amortization, term_months,
-                                   description, mnd_label, base_product_code, rate_adjustment)
-             VALUES ($1, $1, 'conventional', 'fixed', 360, '', $2, $3, $4)
+                                   description, mnd_label, base_product_code, rate_adjustment, catalog_lane)
+             VALUES ($1, $1, 'conventional', 'fixed', 360, '', $2, $3, $4, 'test')
              ON CONFLICT (code) DO UPDATE
                SET mnd_label = EXCLUDED.mnd_label,
                    base_product_code = EXCLUDED.base_product_code,

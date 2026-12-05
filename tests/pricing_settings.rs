@@ -74,8 +74,8 @@ async fn call(
 /// Deterministic product for margin tests.
 async fn seed_product(pool: &PgPool) {
     sqlx::query(
-        "INSERT INTO products (code, name, loan_type, amortization, term_months, description)
-         VALUES ('MARGINTEST', 'Margin test product', 'conventional', 'fixed', 360, '')
+        "INSERT INTO products (code, name, loan_type, amortization, term_months, description, catalog_lane)
+         VALUES ('MARGINTEST', 'Margin test product', 'conventional', 'fixed', 360, '', 'test')
          ON CONFLICT (code) DO NOTHING",
     )
     .execute(pool)

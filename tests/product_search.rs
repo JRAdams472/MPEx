@@ -614,3 +614,61 @@ async fn v2_variant_programs_do_not_cross_agency_boundaries() {
         .iter()
         .any(|program| program == "homePossible" || program == "refiPossible")));
 }
+
+#[tokio::test]
+async fn test_lane_products_are_hidden_unless_selected_or_explicit() {
+    let Ok(url) = std::env::var("DATABASE_URL") else {
+        return;
+    };
+    let pool = PgPool::connect(&url).await.unwrap();
+    let app = app_with_seed(&pool).await;
+    sqlx::query(
+        "INSERT INTO products (code, name, loan_type, amortization, term_months,
+                               description, active, catalog_lane)
+         VALUES ('LANETEST', 'Catalog lane fixture', 'conventional', 'fixed', 360,
+                 'regression fixture', true, 'test')
+         ON CONFLICT (code) DO UPDATE SET catalog_lane = 'test', active = true",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+
+    let default_report = post(
+        &app,
+        "/api/evaluate/product-search",
+        search_request(common_refinance()),
+    )
+    .await;
+    assert!(
+        !default_report["results"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|row| row["product"]["code"] == "LANETEST"),
+        "test-lane fixture leaked into default live search"
+    );
+
+    let mut test_lane = search_request(common_refinance());
+    test_lane["constraints"] = json!({"catalogLane": "test"});
+    let test_report = post(&app, "/api/evaluate/product-search", test_lane).await;
+    assert!(
+        test_report["results"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|row| row["product"]["code"] == "LANETEST"),
+        "selected test lane did not include fixture"
+    );
+
+    let mut explicit = search_request(common_refinance());
+    explicit["constraints"] = json!({"products": ["LANETEST"]});
+    let explicit_report = post(&app, "/api/evaluate/product-search", explicit).await;
+    assert!(
+        explicit_report["results"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|row| row["product"]["code"] == "LANETEST"),
+        "explicit product selection did not include test fixture"
+    );
+}
