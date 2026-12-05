@@ -147,7 +147,7 @@ INSERT INTO programs (key,status,spec) VALUES
     ]
   }
 }$p$)
-ON CONFLICT (key) WHERE status='draft' DO UPDATE SET spec=EXCLUDED.spec;
+ON CONFLICT (key) WHERE status='draft' DO UPDATE SET spec=EXCLUDED.spec,updated_at=now();
 
 -- One-cell pricing matrix in the canonical MatrixSpec/JDM shape. Because the
 -- key is declared only by tenantAlphaPricingOverlay, normal pricing never
@@ -183,4 +183,4 @@ INSERT INTO matrices (key,kind,product_code,status,spec,jdm) VALUES
     {"id": "e3", "sourceId": "agg", "targetId": "out"}
   ]
 }$jdm$)
-ON CONFLICT (key) WHERE status='draft' DO UPDATE SET spec=EXCLUDED.spec,jdm=EXCLUDED.jdm;
+ON CONFLICT (key) WHERE status='draft' DO UPDATE SET spec=EXCLUDED.spec,jdm=EXCLUDED.jdm,updated_at=now();

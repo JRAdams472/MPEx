@@ -50,7 +50,8 @@ Phase 1 consumers do not experience a semantic break.
     "maxTermMonths": 360,
     "armInitialFixedMonths": [60, 84],
     "executionPaths": ["du", "lpa"],
-    "products": ["FNMA30", "FHLMC30"]
+    "products": ["FNMA30", "FHLMC30"],
+    "catalogLane": "live"
   },
   "underwriting": {
     "byPath": {
@@ -72,7 +73,10 @@ Phase 1 consumers do not experience a semantic break.
   and ratio facts that are common across candidates.
 - `constraints` are caller-side search filters. Empty/omitted arrays impose no
   filter. `termMonths` means the exact product term, distinct from the legacy
-  term-bucket anchor.
+  term-bucket anchor. `catalogLane` defaults to `live`; `test` is an additive
+  opt-in that also scans regression fixtures. Explicitly naming a product in
+  `constraints.products` remains a deliberate selection even when that product
+  is in the test lane.
 - Product dimensions come from catalog metadata: loan type, agency/investor,
   amortization, product family, exact term, term-bucket anchor, ARM initial
   fixed period, ARM index/margin/cap-family fields, interest-only behavior,

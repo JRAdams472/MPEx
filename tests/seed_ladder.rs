@@ -21,3 +21,95 @@ fn seed_ladder_matches_rust_generation() {
         "seed ladder drifted from rust curve generation"
     );
 }
+
+#[tokio::test]
+async fn release_convergence_validation_detects_published_rows_shadowing_seed_drafts() {
+    let Ok(url) = std::env::var("DATABASE_URL") else {
+        return;
+    };
+    let pool = sqlx::PgPool::connect(&url).await.unwrap();
+    sqlx::migrate!("./migrations").run(&pool).await.unwrap();
+
+    // Harmless fixture key: no pricing test selects it, and the final draft is
+    // left byte-identical to the latest published row so the shared database is
+    // not left in a drifting state.
+    sqlx::query(
+        "INSERT INTO products (code, name, loan_type, amortization, term_months, active, catalog_lane)
+         VALUES ('SEEDDRIFT', 'Seed drift validator fixture', 'conventional', 'fixed', 360, false, 'test')
+         ON CONFLICT (code) DO UPDATE SET catalog_lane = 'test', active = false",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO rate_sheets (key, status, published_at, spec)
+         VALUES ('SEEDDRIFT', 'published', clock_timestamp(), '{\"old\":true}'::jsonb)",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO rate_sheets (key, status, spec)
+         VALUES ('SEEDDRIFT', 'draft', '{\"old\":false}'::jsonb)
+         ON CONFLICT (key) WHERE status = 'draft' DO UPDATE SET spec = EXCLUDED.spec",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+
+    let drift = mpex::seed::validate_published_convergence(&pool)
+        .await
+        .unwrap();
+    assert!(
+        drift.iter().any(|key| key == "rate_sheet:SEEDDRIFT"),
+        "validator missed stale published shadow: {drift:?}"
+    );
+
+    sqlx::query(
+        "UPDATE rate_sheets SET spec = '{\"old\":true}'::jsonb
+         WHERE key = 'SEEDDRIFT' AND status = 'draft'",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    let drift = mpex::seed::validate_published_convergence(&pool)
+        .await
+        .unwrap();
+    assert!(
+        !drift.iter().any(|key| key == "rate_sheet:SEEDDRIFT"),
+        "validator still reports converged fixture: {drift:?}"
+    );
+}
+
+#[test]
+fn seed_artifact_content_uses_upserts_not_first_write_wins_guards() {
+    for entry in std::fs::read_dir("seed").unwrap() {
+        let path = entry.unwrap().path();
+        if path.extension().and_then(|ext| ext.to_str()) != Some("sql") {
+            continue;
+        }
+        let sql = std::fs::read_to_string(&path).unwrap();
+        let has_artifact_insert = [
+            "INSERT INTO decisions",
+            "INSERT INTO programs",
+            "INSERT INTO matrices",
+            "INSERT INTO rate_sheets",
+        ]
+        .iter()
+        .any(|needle| sql.contains(needle));
+        if !has_artifact_insert {
+            continue;
+        }
+        assert!(
+            !sql.contains("WHERE NOT EXISTS"),
+            "{} uses a first-write-wins artifact guard",
+            path.display()
+        );
+        assert!(
+            sql.contains("ON CONFLICT (key) WHERE status = 'draft'")
+                || sql.contains("ON CONFLICT (key) WHERE status='draft'"),
+            "{} artifact content must use draft upserts",
+            path.display()
+        );
+    }
+}

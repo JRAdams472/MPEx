@@ -288,8 +288,8 @@ async fn clean(pool: &PgPool) {
 /// + rate sheet, published so published-resolution paths exercise too.
 async fn seed_artifacts(app: &Router, pool: &PgPool) {
     sqlx::query(
-        "INSERT INTO products (code, name, loan_type, amortization, term_months, eligibility_base)
-         VALUES ($1, 'P45 Test', 'conventional', 'fixed', 360, $2)
+        "INSERT INTO products (code, name, loan_type, amortization, term_months, eligibility_base, catalog_lane)
+         VALUES ($1, 'P45 Test', 'conventional', 'fixed', 360, $2, 'test')
          ON CONFLICT (code) DO UPDATE SET eligibility_base = EXCLUDED.eligibility_base",
     )
     .bind(PRODUCT)

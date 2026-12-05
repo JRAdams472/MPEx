@@ -165,8 +165,8 @@ async fn expressions_resolve_into_eval_snapshot() {
     cleanup(&pool).await;
 
     sqlx::query(
-        "INSERT INTO products (code, name, loan_type, amortization, term_months, active)
-         VALUES ($1, 'P8 Expr Test', 'conventional', 'fixed', 360, true)
+        "INSERT INTO products (code, name, loan_type, amortization, term_months, active, catalog_lane)
+         VALUES ($1, 'P8 Expr Test', 'conventional', 'fixed', 360, true, 'test')
          ON CONFLICT (code) DO UPDATE SET active = true",
     )
     .bind(PRODUCT)

@@ -1,22 +1,32 @@
 -- Demo seed: products + per-product eligibility decisions.
 -- Runs via `RUN_SEED=1` on the api service after sqlx migrations (idempotent).
 
--- Per-row idempotent: migration 0009 pre-inserts VA30 before seeding, so a
--- whole-table guard would skip everything on fresh databases. Rate-source
--- columns mirror the migration's mapping: `mnd_label` = MND index base
+-- Per-row upsert idempotent: migration 0009 pre-inserts VA30 before seeding,
+-- so inserts must converge existing rows rather than skip the whole catalog.
+-- Rate-source columns mirror the migration's mapping: `mnd_label` = MND index base
 -- product, `base_product_code`+`rate_adjustment` = derived (FHA15 demos
 -- this), neither = manual sheet.
 INSERT INTO products (code, name, loan_type, amortization, term_months, description,
-                      mnd_label, base_product_code, rate_adjustment, eligibility_base)
+                      mnd_label, base_product_code, rate_adjustment, eligibility_base, catalog_lane)
 VALUES
-  ('CONV30',  'Conventional 30-Year Fixed', 'conventional', 'fixed', 360, 'Conforming conventional fixed-rate, 30y', '30 Yr. Fixed', NULL, 0, 'eligibility.base.conventionalFixed'),
-  ('CONV15',  'Conventional 15-Year Fixed', 'conventional', 'fixed', 180, 'Conforming conventional fixed-rate, 15y', '15 Yr. Fixed', NULL, 0, 'eligibility.base.conventionalFixed'),
-  ('CONV75ARM','Conventional 7/6 ARM',      'conventional', 'arm',   360, 'Conforming conventional ARM, 7y fixed then 6mo adj', '7/6 SOFR ARM', NULL, 0, 'eligibility.base.conventionalArm'),
-  ('FHA30',   'FHA 30-Year Fixed',          'fha',          'fixed', 360, 'FHA-insured fixed-rate, 30y', '30 Yr. FHA', NULL, 0, 'eligibility.base.fha'),
-  ('JUMBO30', 'Jumbo 30-Year Fixed',        'jumbo',        'fixed', 360, 'Non-conforming jumbo fixed-rate, 30y', '30 Yr. Jumbo', NULL, 0, 'eligibility.base.jumbo'),
-  ('VA30',    'VA 30-Year Fixed',           'va',           'fixed', 360, 'VA-guaranteed fixed-rate, 30y', '30 Yr. VA', NULL, 0, 'eligibility.base.va'),
-  ('FHA15',   'FHA 15-Year Fixed',          'fha',          'fixed', 180, 'FHA-insured fixed-rate, 15y — derived off FHA30', NULL, 'FHA30', -0.25, 'eligibility.base.fha')
-ON CONFLICT (code) DO NOTHING;
+  ('CONV30',  'Conventional 30-Year Fixed', 'conventional', 'fixed', 360, 'Conforming conventional fixed-rate, 30y', '30 Yr. Fixed', NULL, 0, 'eligibility.base.conventionalFixed', 'test'),
+  ('CONV15',  'Conventional 15-Year Fixed', 'conventional', 'fixed', 180, 'Conforming conventional fixed-rate, 15y', '15 Yr. Fixed', NULL, 0, 'eligibility.base.conventionalFixed', 'test'),
+  ('CONV75ARM','Conventional 7/6 ARM',      'conventional', 'arm',   360, 'Conforming conventional ARM, 7y fixed then 6mo adj', '7/6 SOFR ARM', NULL, 0, 'eligibility.base.conventionalArm', 'test'),
+  ('FHA30',   'FHA 30-Year Fixed',          'fha',          'fixed', 360, 'FHA-insured fixed-rate, 30y', '30 Yr. FHA', NULL, 0, 'eligibility.base.fha', 'live'),
+  ('JUMBO30', 'Jumbo 30-Year Fixed',        'jumbo',        'fixed', 360, 'Non-conforming jumbo fixed-rate, 30y', '30 Yr. Jumbo', NULL, 0, 'eligibility.base.jumbo', 'live'),
+  ('VA30',    'VA 30-Year Fixed',           'va',           'fixed', 360, 'VA-guaranteed fixed-rate, 30y', '30 Yr. VA', NULL, 0, 'eligibility.base.va', 'live'),
+  ('FHA15',   'FHA 15-Year Fixed',          'fha',          'fixed', 180, 'FHA-insured fixed-rate, 15y — derived off FHA30', NULL, 'FHA30', -0.25, 'eligibility.base.fha', 'live')
+ON CONFLICT (code) DO UPDATE SET
+  name = EXCLUDED.name,
+  loan_type = EXCLUDED.loan_type,
+  amortization = EXCLUDED.amortization,
+  term_months = EXCLUDED.term_months,
+  description = EXCLUDED.description,
+  mnd_label = EXCLUDED.mnd_label,
+  base_product_code = EXCLUDED.base_product_code,
+  rate_adjustment = EXCLUDED.rate_adjustment,
+  eligibility_base = EXCLUDED.eligibility_base,
+  catalog_lane = EXCLUDED.catalog_lane;
 
 -- Eligibility composition (MPE-343): shared base decisions
 -- (eligibility.base.<group>) carry the group's fail conditions with
@@ -1002,7 +1012,51 @@ $$),
 }
 $$)
 ) AS v(key, kind, product_code, status, jdm)
-WHERE NOT EXISTS (SELECT 1 FROM decisions WHERE decisions.key = v.key);
+ON CONFLICT (key) WHERE status = 'draft' DO UPDATE SET
+  kind = EXCLUDED.kind,
+  product_code = EXCLUDED.product_code,
+  jdm = EXCLUDED.jdm,
+  updated_at = now();
+
+-- MPE-415 migration compatibility: legacy seeds used product decisions that
+-- fresh catalogs no longer create. Pre-composition copies emitted bare-string
+-- reasons; later thin product layers are now redundant with catalog/search
+-- dimensions. Published/draft copies can survive in migrated dev databases and
+-- cannot be removed from immutable history. Where such a legacy key already
+-- exists, converge the draft to a structured no-op product layer so it composes
+-- exactly like the absent product decision in a fresh catalog. Publishing that
+-- draft is the intentional immutable-history step.
+WITH retired(product_code) AS (
+  VALUES ('CONV30'), ('CONV15'), ('FHA30'), ('FHA15'), ('JUMBO30'), ('VA30')
+)
+INSERT INTO decisions (key, kind, product_code, status, jdm)
+SELECT 'eligibility.' || product_code, 'eligibility', product_code, 'draft', $jdm${
+  "nodes": [
+    {"id": "in", "type": "inputNode", "name": "Request"},
+    {"id": "fin", "type": "expressionNode", "name": "No-op product layer", "content": {
+      "expressions": [
+        {"id": "e1", "key": "eligible", "value": "true"},
+        {"id": "e2", "key": "reasons", "value": "reasons ?? []"}
+      ]
+    }},
+    {"id": "out", "type": "outputNode", "name": "Response"}
+  ],
+  "edges": [
+    {"id": "e1", "sourceId": "in", "targetId": "fin"},
+    {"id": "e2", "sourceId": "fin", "targetId": "out"}
+  ]
+}$jdm$
+FROM retired
+WHERE EXISTS (
+  SELECT 1 FROM decisions existing
+  WHERE existing.key = 'eligibility.' || retired.product_code
+    AND existing.env = 'dev'
+)
+ON CONFLICT (key) WHERE status = 'draft' DO UPDATE SET
+  kind = EXCLUDED.kind,
+  product_code = EXCLUDED.product_code,
+  jdm = EXCLUDED.jdm,
+  updated_at = now();
 
 -- ---------------------------------------------------------------------------
 -- MPE-345: program/feature overlays + the matrices they orchestrate.
@@ -1089,7 +1143,7 @@ SELECT key, status, spec::jsonb FROM (VALUES
   }
 }$$)
 ) AS v(key, status, spec)
-WHERE NOT EXISTS (SELECT 1 FROM programs WHERE programs.key = v.key);
+ON CONFLICT (key) WHERE status = 'draft' DO UPDATE SET spec = EXCLUDED.spec, updated_at = now();
 
 INSERT INTO matrices (key, kind, product_code, status, spec, jdm)
 SELECT key, kind, product_code, status, spec::jsonb, jdm::jsonb FROM (VALUES
@@ -1614,7 +1668,12 @@ SELECT key, kind, product_code, status, spec::jsonb, jdm::jsonb FROM (VALUES
   ]
 }$$)
 ) AS v(key, kind, product_code, status, spec, jdm)
-WHERE NOT EXISTS (SELECT 1 FROM matrices WHERE matrices.key = v.key);
+ON CONFLICT (key) WHERE status = 'draft' DO UPDATE SET
+  kind = EXCLUDED.kind,
+  product_code = EXCLUDED.product_code,
+  spec = EXCLUDED.spec,
+  jdm = EXCLUDED.jdm,
+  updated_at = now();
 
 -- MPE-346: exact-term pricing deltas within bucket-anchored curves. CONV30
 -- is the 21-30yr conventional bucket anchor; a 25-year scenario uses its base
@@ -1739,4 +1798,9 @@ SELECT key, kind, product_code, status, spec::jsonb, jdm::jsonb FROM (VALUES
   ]
 }$$)
 ) AS v(key, kind, product_code, status, spec, jdm)
-WHERE NOT EXISTS (SELECT 1 FROM matrices WHERE matrices.key = v.key);
+ON CONFLICT (key) WHERE status = 'draft' DO UPDATE SET
+  kind = EXCLUDED.kind,
+  product_code = EXCLUDED.product_code,
+  spec = EXCLUDED.spec,
+  jdm = EXCLUDED.jdm,
+  updated_at = now();

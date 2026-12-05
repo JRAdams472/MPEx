@@ -104,8 +104,8 @@ async fn seed_products(pool: &PgPool) {
     ] {
         sqlx::query(
             "INSERT INTO products (code, name, loan_type, amortization, term_months,
-                                   description, mnd_label, base_product_code, rate_adjustment)
-             VALUES ($1, $2, 'conventional', 'fixed', 360, '', $3, $4, $5)
+                                   description, mnd_label, base_product_code, rate_adjustment, catalog_lane)
+             VALUES ($1, $2, 'conventional', 'fixed', 360, '', $3, $4, $5, 'test')
              ON CONFLICT (code) DO UPDATE
                SET mnd_label = EXCLUDED.mnd_label,
                    base_product_code = EXCLUDED.base_product_code,
@@ -268,6 +268,10 @@ async fn import_writes_sheets_publishes_and_audits() {
     .await
     .unwrap();
 
+    // Long-lived dev databases may carry a pre-existing manual sheet; capture
+    // it so this test proves the import leaves MANUALX untouched without
+    // deleting immutable artifact history.
+    let manual_before = published_rate(&pool, "MANUALX").await;
     let (status, body) = call(
         &app,
         "POST",
@@ -278,8 +282,13 @@ async fn import_writes_sheets_publishes_and_audits() {
     .await;
     assert_eq!(status, StatusCode::CREATED, "{body}");
 
-    // Full ladder sheets anchored at each product's par rate.
-    assert_eq!(published_rate(&pool, "MANUALX").await, None);
+    // Full ladder sheets anchored at each product's par rate. MANUALX has no
+    // rate source, so it is skipped and its prior sheet state is unchanged.
+    assert!(body["skipped"]
+        .as_array()
+        .unwrap()
+        .contains(&json!("MANUALX")));
+    assert_eq!(published_rate(&pool, "MANUALX").await, manual_before);
 
     let spec: Value = sqlx::query_scalar(
         "SELECT spec FROM rate_sheets WHERE key = 'CONV30' AND status = 'published'
@@ -537,8 +546,8 @@ async fn overrides_survive_reimport_at_delta() {
     // shared labels, and no other test touches this sheet.
     sqlx::query(
         "INSERT INTO products (code, name, loan_type, amortization, term_months,
-                               description, mnd_label)
-         VALUES ('OVRT30', 'Override test 30', 'conventional', 'fixed', 360, '', '30 Yr. Fixed')
+                               description, mnd_label, catalog_lane)
+         VALUES ('OVRT30', 'Override test 30', 'conventional', 'fixed', 360, '', '30 Yr. Fixed', 'test')
          ON CONFLICT (code) DO UPDATE SET mnd_label = EXCLUDED.mnd_label,
              base_product_code = NULL, rate_adjustment = 0",
     )

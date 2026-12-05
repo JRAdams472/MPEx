@@ -199,8 +199,8 @@ async fn promote_stamps_changed_artifacts_into_next_lane() {
         .unwrap();
     }
     sqlx::query(
-        "INSERT INTO products (code, name, loan_type, amortization, term_months)
-         VALUES ($1, 'Env Test', 'conventional', 'fixed', 360)
+        "INSERT INTO products (code, name, loan_type, amortization, term_months, catalog_lane)
+         VALUES ($1, 'Env Test', 'conventional', 'fixed', 360, 'test')
          ON CONFLICT (code) DO NOTHING",
     )
     .bind(PRODUCT)

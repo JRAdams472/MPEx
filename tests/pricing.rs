@@ -208,8 +208,8 @@ async fn pricing_lifecycle() {
         .await
         .unwrap();
     sqlx::query(
-        "INSERT INTO products (code, name, loan_type, amortization, term_months)
-         VALUES ($1, 'P4 Test', 'conventional', 'fixed', 360)
+        "INSERT INTO products (code, name, loan_type, amortization, term_months, catalog_lane)
+         VALUES ($1, 'P4 Test', 'conventional', 'fixed', 360, 'test')
          ON CONFLICT (code) DO NOTHING",
     )
     .bind(PRODUCT)
@@ -562,8 +562,8 @@ async fn rate_sheet_cell_patch() {
     // Inactive product: pricing accepts it via products[] without leaking
     // into concurrent eligibility scans.
     sqlx::query(
-        "INSERT INTO products (code, name, loan_type, amortization, term_months, active)
-         VALUES ($1, 'P4 Patch', 'conventional', 'fixed', 360, false)
+        "INSERT INTO products (code, name, loan_type, amortization, term_months, active, catalog_lane)
+         VALUES ($1, 'P4 Patch', 'conventional', 'fixed', 360, false, 'test')
          ON CONFLICT (code) DO UPDATE SET active = false",
     )
     .bind(PATCH_PRODUCT)
@@ -760,8 +760,8 @@ async fn warm_path_pricing_under_15ms() {
         .await
         .unwrap();
     sqlx::query(
-        "INSERT INTO products (code, name, loan_type, amortization, term_months)
-         VALUES ($1, 'P4 Bench', 'conventional', 'fixed', 360)
+        "INSERT INTO products (code, name, loan_type, amortization, term_months, catalog_lane)
+         VALUES ($1, 'P4 Bench', 'conventional', 'fixed', 360, 'test')
          ON CONFLICT (code) DO NOTHING",
     )
     .bind(BENCH_PRODUCT)

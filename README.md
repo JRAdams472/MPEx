@@ -70,7 +70,9 @@ mortgage product eligibility and pricing. Rules are metadata-driven and executed
   `POST /api/evaluate/product-search` is the versioned multi-agency shopping contract: it
   separates common facts, constraints, catalog product dimensions, and per-path underwriting
   assumptions, then returns grouped candidates across agencies, fixed/ARM structures, terms,
-  and execution lanes (`docs/product-search-api.md`).
+  and execution lanes (`docs/product-search-api.md`). Wide-open search scans the realistic
+  `live` catalog lane; legacy/demo regression fixtures stay in the explicit additive `test`
+  lane so they cannot masquerade as sellable inventory.
 - **Environment lanes**: artifacts and publications carry `env` (`dev`/`qa`/`uat`/`prod`).
   Drafts and publishes stay in `dev`; `POST /api/admin/promotions` copies changed artifacts
   one lane forward (`dev→qa→uat→prod`, audited, atomic). Eval requests select a lane with
@@ -187,7 +189,7 @@ cd clients/web && npm run e2e    # specs in e2e/, auto-starts `next dev`
 - `src/` — Rust binary (`api/`, `domain/`, `rules/`, `pricing/`)
 - `migrations/` — sqlx migrations
 - `clients/web/` — Next.js admin app
-- `seed/` — demo/platform fixtures plus versioned agency baseline rules content
+- `seed/` — lane-tagged demo/platform fixtures plus versioned agency baseline rules content
 - `docs/` — loan model schema, agency rules/input/golden-scenario catalogs, tenant customization, architecture notes
 
 ## Status
