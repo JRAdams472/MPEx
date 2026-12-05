@@ -1,4 +1,4 @@
-# Product-search API contract (v1)
+# Product-search API contract (v1/v2)
 
 `POST /api/evaluate/product-search` evaluates one common transaction across the
 active catalog without requiring the caller to preselect agency, loan type,
@@ -11,11 +11,23 @@ evaluation: candidate outcomes depend only on the request body and the resolved
 artifact revision. Database access happens before evaluation; rule evaluation
 runs on pure worker threads.
 
+## Contract versions
+
+- **Version 1** is the Phase 1 compatibility contract. It returns one outcome
+  per product/execution path. Program overlays attach through the legacy
+  manual/auto mechanism and mutate that outcome in place.
+- **Version 2** is the variant-first contract. Optional variant-producing
+  programs become explicit program-set rows, mandatory features layer onto
+  every affected row, and conflicting optional programs never combine.
+
+New shopping integrations should use version 2. Version 1 remains available so
+Phase 1 consumers do not experience a semantic break.
+
 ## Request
 
 ```jsonc
 {
-  "version": 1,
+  "version": 2,
   "mode": "conditional",          // strict (default) | conditional
   "commonFacts": {
     "loan": {
@@ -62,9 +74,10 @@ runs on pure worker threads.
   filter. `termMonths` means the exact product term, distinct from the legacy
   term-bucket anchor.
 - Product dimensions come from catalog metadata: loan type, agency/investor,
-  amortization, exact term, term-bucket anchor, ARM initial fixed period, and
-  supported execution paths. They are injected separately into each candidate's
-  evaluation context.
+  amortization, product family, exact term, term-bucket anchor, ARM initial
+  fixed period, ARM index/margin/cap-family fields, interest-only behavior,
+  and supported execution paths. They are injected separately into each
+  candidate's evaluation context.
 - `underwriting.byPath` supplies normalized path-specific outcomes or explicit
   assumptions. The object for the candidate path is merged into
   `underwriting`, after which the catalog execution path supplies
@@ -83,26 +96,67 @@ The normalized constraints are echoed in `appliedConstraints.selectedLoan`.
 New integrations should prefer explicit `constraints` and leave those scalar
 fields out of `commonFacts`.
 
+## Version-2 variant expansion
+
+Program artifacts carry two pieces of platform metadata:
+
+```jsonc
+{
+  "variant": {
+    "attachment": "optional",        // optional | mandatory
+    "behavior": "producesVariants"   // alwaysApplied | producesVariants
+  },
+  "compatibility": {
+    "conflictsWith": ["otherProgram"]
+  }
+}
+```
+
+Semantics:
+
+- `optional` + `producesVariants`: the search enumerates the baseline and
+  compatible program subsets. Enumeration is deliberately independent of the
+  program's legacy `autoWhen`; the variant row itself is the shopping
+  hypothesis, and that program's eligibility rules decide whether it is viable.
+  This is what allows a failed HomeReady row to coexist with an eligible
+  standard FNMA baseline.
+- `optional` + `alwaysApplied`: legacy behavior. Manual/auto attachment mutates
+  every variant in place but does not create a new branch. This remains the
+  default for existing tenant/investor overlays.
+- `mandatory` + `alwaysApplied`: the program must use auto attachment. When
+  its `autoWhen` is true in the candidate context, it layers onto every variant
+  for that product/path. High-balance and super-conforming use this behavior.
+- `compatibility.conflictsWith` is symmetric at evaluation time even when only
+  one program declares the pair. Conflicting optional programs may each produce
+  single-program rows but never a combined row.
+
+Expansion is bounded and explainable. Version 2 considers at most two optional
+programs per variant and at most eight rows per product/execution path,
+including the baseline. Ordering is deterministic: baseline first, then
+single-program variants in key order, then compatible pairs in lexicographic
+key order. `variantExpansion` reports the limits and any truncated
+product/path keys.
+
 ## Response
 
 ```jsonc
 {
-  "version": 1,
+  "version": 2,
   "revision": "draft",
   "mode": "conditional",
   "appliedConstraints": {"selectedLoan": {"loanType": "conventional"}},
   "summary": {
     "productsScanned": 28,
     "productsExcluded": 20,
-    "candidatesEvaluated": 8,
-    "eligible": 3,
+    "candidatesEvaluated": 16,
+    "eligible": 5,
     "conditional": 2,
-    "ineligible": 3,
-    "returned": 8
+    "ineligible": 9,
+    "returned": 16
   },
   "results": [
     {
-      "key": "FNMA30:du",
+      "key": "FNMA30:du@fnmaHighBalance+homeReady",
       "product": {"code": "FNMA30", "name": "Fannie Mae 30-Year Fixed"},
       "dimensions": {
         "agency": "fnma",
@@ -110,31 +164,55 @@ fields out of `commonFacts`.
         "amortization": "fixed",
         "termMonths": 360,
         "termBucketMonths": 360,
-        "executionPath": "du"
+        "executionPath": "du",
+        "productFamily": "conforming",
+        "investor": "fannie-mae",
+        "interestOnly": "none"
       },
       "status": "conditional",
       "reasons": [],
-      "requiredInputs": [
-        {"path": "loan.ltv", "reasonId": "input.required.loan.ltv", "message": "…", "source": "base"}
-      ],
+      "requiredInputs": [],
       "assumptions": [
         {"path": "underwriting.ausRecommendation", "value": "approveEligible", "source": "underwriting.byPath.du"}
       ],
-      "programs": [],
+      "programs": [
+        {"code": "fnmaHighBalance", "name": "Fannie Mae High Balance", "source": "mandatory"},
+        {"code": "homeReady", "name": "Fannie Mae HomeReady", "source": "variant"}
+      ],
+      "variant": {
+        "programSet": ["fnmaHighBalance", "homeReady"],
+        "optionalPrograms": ["homeReady"],
+        "mandatoryPrograms": ["fnmaHighBalance"],
+        "alwaysAppliedPrograms": [],
+        "optionalProgramCount": 6,
+        "expansionTruncated": true
+      },
       "executionContext": {
         "loan": {"type": "conventional", "amortization": "fixed", "termMonths": 360},
         "underwriting": {"path": "du", "ausRecommendation": "approveEligible"},
-        "product": {"code": "FNMA30", "termMonths": 360, "exactTermMonths": 360}
+        "product": {"code": "FNMA30", "termMonths": 360, "exactTermMonths": 360},
+        "variant": {
+          "key": "FNMA30:du@fnmaHighBalance+homeReady",
+          "programSet": ["fnmaHighBalance", "homeReady"],
+          "optionalPrograms": ["homeReady"],
+          "mandatoryPrograms": ["fnmaHighBalance"],
+          "alwaysAppliedPrograms": []
+        }
       }
     }
   ],
+  "variantExpansion": {
+    "maxOptionalProgramsPerVariant": 2,
+    "maxVariantsPerProductPath": 8,
+    "truncatedProductPaths": ["FNMA30:du"]
+  },
   "groups": {
-    "byProduct": {"FNMA30": ["FNMA30:du"]},
-    "byAgency": {"fnma": ["FNMA30:du"]},
-    "byLoanType": {"conventional": ["FNMA30:du"]},
-    "byAmortization": {"fixed": ["FNMA30:du"]},
-    "byTerm": {"360": ["FNMA30:du"]},
-    "byExecutionPath": {"du": ["FNMA30:du"]}
+    "byProduct": {"FNMA30": ["FNMA30:du@fnmaHighBalance+homeReady"]},
+    "byAgency": {"fnma": ["FNMA30:du@fnmaHighBalance+homeReady"]},
+    "byLoanType": {"conventional": ["FNMA30:du@fnmaHighBalance+homeReady"]},
+    "byAmortization": {"fixed": ["FNMA30:du@fnmaHighBalance+homeReady"]},
+    "byTerm": {"360": ["FNMA30:du@fnmaHighBalance+homeReady"]},
+    "byExecutionPath": {"du": ["FNMA30:du@fnmaHighBalance+homeReady"]}
   }
 }
 ```
@@ -142,13 +220,23 @@ fields out of `commonFacts`.
 `executionContext` is a compact candidate-context projection: product-derived
 loan dimensions use the canonical nested loan shape (`arm.initialFixedMonths`
 for ARMs), `underwriting` is the actual merged per-path underwriting object,
-and `product` carries catalog metadata. Redundant common facts are not echoed
-per row.
+`product` carries catalog metadata, and v2 rows also carry the exact variant
+identity evaluated.
 
-Candidate keys are deterministic. A candidate with catalog execution metadata
-is `<productCode>:<executionPath>`; a product with no execution metadata keeps
-`<productCode>`. Results are ordered by product code and catalog execution-path
-order.
+### Key stability
+
+Keys are deterministic and suitable for correlating a later pricing call:
+
+- without an execution path: `<productCode>`
+- with an execution path: `<productCode>:<executionPath>`
+- in v2, a non-empty canonical program set appends `@` plus sorted program keys
+  joined by `+`
+
+Examples: `FNMA30:du`, `FNMA30:du@homeReady`,
+`FNMA30:du@fnmaHighBalance+homeReady`. The empty-program baseline does not
+carry `@`; mandatory programs are part of the canonical program set when they
+apply. Results are ordered by product code, catalog execution-path order, and
+variant-expansion order.
 
 ### Status semantics
 
@@ -163,23 +251,28 @@ facts with the reason provenance that identified them. Rule content can make
 this explicit by adding `missingInput` (or `inputPath`) to a structured reason;
 current agency content is also recognized through stable `input.required.*`
 ids and conservative canonical-input mappings. This is deliberately basic
-plumbing in phase 1, not a complete unknown-fact dependency solver.
+plumbing, not a complete unknown-fact dependency solver.
 
 `includeIneligible: false` suppresses hard-ineligible rows. Eligible and
 conditional rows remain because both are viable shopping outcomes.
 
 ## Catalog metadata
 
-Migration `0022_product_search_dimensions` adds product metadata used by the
-search context builder:
+Migration `0022_product_search_dimensions` adds exact terms, ARM initial fixed
+periods, and execution paths. Migration `0023_product_variant_dimensions` adds
+the remaining product-dimension carriers:
 
-- `exact_term_months` — exact candidate term; `term_months` remains the legacy
-  term-bucket anchor exposed to existing rules as `product.termMonths`.
-- `arm_initial_fixed_months` — ARM initial fixed period injected into
-  `loan.arm.initialFixedMonths` for ARM candidates.
-- `execution_paths` — JSON array of supported normalized lanes such as `du`,
-  `lpa`, `manual`, or `streamline`.
+- `product_family` — coarse catalog family such as conforming, FHA, VA, USDA,
+  jumbo, or non-agency.
+- `investor` — investor/execution-owner metadata where configured.
+- `arm_index`, `arm_margin`, `arm_cap_family` — nullable ARM structure fields;
+  the seed catalog currently populates the SOFR index but leaves margin/cap
+  details null until source-driven agency catalog phases provide authoritative
+  values.
+- `interest_only` — `none`, `optional`, or `required`.
 
-The seeded catalog marks FNMA as DU/manual, FHLMC as LPA/manual, government
+`term_months` remains the legacy term-bucket anchor exposed to existing rules
+as `product.termMonths`; `exact_term_months` is the actual candidate term. The
+seeded catalog marks FNMA as DU/manual, FHLMC as LPA/manual, government
 products as manual/streamline, and non-agency rows as manual. This is catalog
 metadata, not Rust agency branching.

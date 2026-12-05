@@ -157,6 +157,8 @@ describe("program spec round-trip (MPE-348)", () => {
         mode: "both" as const,
         autoWhen: "borrower.amiRatio <= 80 and loan.purpose == 'purchase'",
       },
+      variant: { attachment: "optional" as const, behavior: "producesVariants" as const },
+      compatibility: { conflictsWith: ["homeStyleRenovation"] },
       eligibility: {
         suppressReasons: ["ltv.max"],
         relax: [{ reasonId: "ltv.max", when: "loan.ltv > 97", message: "ltv exceeds 97%" }],
@@ -201,5 +203,19 @@ describe("program spec round-trip (MPE-348)", () => {
     expect(errors.join("\n")).toContain("lowercase dot-namespaced");
     expect(errors.join("\n")).toContain("camelCase alphanumeric");
     expect(errors.join("\n")).toContain("must also appear in suppressReasons");
+  });
+
+  it("validates mandatory and self-conflicting variant metadata", async () => {
+    const { programDraftToSpec, specToProgramDraft, starterProgramSpec } = await import("@/lib/specs");
+    const draft = specToProgramDraft(starterProgramSpec("bad"));
+    draft.name = "Bad";
+    draft.variantAttachment = "mandatory";
+    draft.variantBehavior = "producesVariants";
+    draft.conflictsWith = "otherProgram, bad";
+    const { spec, errors } = programDraftToSpec(draft);
+    expect(spec).toBeUndefined();
+    expect(errors.join("\n")).toContain("mandatory variant programs must use attachment mode auto");
+    expect(errors.join("\n")).toContain("cannot be variant-producing");
+    expect(errors.join("\n")).toContain("may not contain the program itself");
   });
 });

@@ -215,6 +215,9 @@ export interface ProgramDraft {
   agencies: string[];
   attachmentMode: "manual" | "auto" | "both";
   autoWhen: string;
+  variantAttachment: "optional" | "mandatory";
+  variantBehavior: "alwaysApplied" | "producesVariants";
+  conflictsWith: string;
   suppressReasons: string;
   relax: ProgramRuleDraft[];
   additionalRules: ProgramRuleDraft[];
@@ -237,6 +240,9 @@ export function specToProgramDraft(spec: ProgramSpec): ProgramDraft {
     agencies: spec.appliesTo?.agencies ?? [],
     attachmentMode: spec.attachment.mode,
     autoWhen: spec.attachment.autoWhen ?? "",
+    variantAttachment: spec.variant?.attachment ?? "optional",
+    variantBehavior: spec.variant?.behavior ?? "alwaysApplied",
+    conflictsWith: (spec.compatibility?.conflictsWith ?? []).join(", "),
     suppressReasons: (spec.eligibility?.suppressReasons ?? []).join(", "),
     relax: (spec.eligibility?.relax ?? []).map((r) => ({
       uid: nextUid(),
@@ -304,6 +310,18 @@ export function programDraftToSpec(draft: ProgramDraft): {
   if (draft.attachmentMode === "manual" && autoWhen) {
     errors.push("autoWhen is meaningless when attachment mode is manual");
   }
+  if (draft.variantAttachment === "mandatory") {
+    if (draft.attachmentMode !== "auto") {
+      errors.push("mandatory variant programs must use attachment mode auto");
+    }
+    if (draft.variantBehavior === "producesVariants") {
+      errors.push("mandatory programs apply to every affected variant and cannot be variant-producing");
+    }
+  }
+  const conflictsWith = csvList(draft.conflictsWith);
+  if (conflictsWith.includes(code)) {
+    errors.push("conflictsWith may not contain the program itself");
+  }
 
   const suppressReasons = csvList(draft.suppressReasons);
   for (const id of suppressReasons) {
@@ -351,6 +369,11 @@ export function programDraftToSpec(draft: ProgramDraft): {
           ...(matrices.length > 0 ? { matrices } : {}),
         }
       : undefined;
+  const variant =
+    draft.variantAttachment !== "optional" || draft.variantBehavior !== "alwaysApplied"
+      ? { attachment: draft.variantAttachment, behavior: draft.variantBehavior }
+      : undefined;
+  const compatibility = conflictsWith.length > 0 ? { conflictsWith } : undefined;
 
   if (errors.length > 0) return { errors };
   return {
@@ -363,6 +386,8 @@ export function programDraftToSpec(draft: ProgramDraft): {
         mode: draft.attachmentMode,
         ...(draft.attachmentMode === "manual" ? {} : { autoWhen }),
       },
+      ...(variant ? { variant } : {}),
+      ...(compatibility ? { compatibility } : {}),
       ...(eligibility ? { eligibility } : {}),
       ...(pricing ? { pricing } : {}),
       ...(draft.metadata !== undefined ? { metadata: draft.metadata } : {}),

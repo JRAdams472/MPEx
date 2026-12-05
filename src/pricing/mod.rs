@@ -4,6 +4,7 @@ pub mod overlays;
 pub mod pipeline;
 pub mod search;
 pub mod settings;
+pub mod variants;
 
 /// Injects the product being evaluated into the rule context (MPE-346).
 /// `products.term_months` is the product's term-bucket anchor, so shared base

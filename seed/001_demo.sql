@@ -1064,6 +1064,9 @@ SELECT key, status, spec::jsonb FROM (VALUES
   "appliesTo": {
     "loanTypes": [
       "conventional"
+    ],
+    "agencies": [
+      "non-agency"
     ]
   },
   "attachment": {

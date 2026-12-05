@@ -123,6 +123,12 @@ fn result_keys(report: &Value) -> Vec<&str> {
         .collect()
 }
 
+fn search_request_v2(common_facts: Value) -> Value {
+    let mut request = search_request(common_facts);
+    request["version"] = json!(2);
+    request
+}
+
 #[tokio::test]
 async fn wide_open_refinance_search_spans_agencies_and_execution_paths() {
     let Ok(url) = std::env::var("DATABASE_URL") else {
@@ -332,4 +338,279 @@ async fn strict_and_conditional_modes_classify_missing_inputs() {
         .unwrap()
         .iter()
         .any(|input| input["path"] == "loan.ltv"));
+}
+
+#[tokio::test]
+async fn v2_failed_optional_homeready_variant_does_not_poison_fnma_baseline() {
+    let Ok(url) = std::env::var("DATABASE_URL") else {
+        return;
+    };
+    let pool = PgPool::connect(&url).await.unwrap();
+    let app = app_with_seed(&pool).await;
+    let mut request = search_request_v2(common_refinance());
+    request["constraints"] = json!({"products": ["FNMA30"], "executionPaths": ["du"]});
+    let report = post(&app, "/api/evaluate/product-search", request).await;
+
+    assert_eq!(report["version"], 2);
+    let baseline = outcome(&report, "FNMA30:du").expect("plain FNMA30 baseline variant");
+    assert_eq!(
+        baseline["status"], "eligible",
+        "optional-program failure must leave the baseline outcome independent: {baseline}"
+    );
+    assert_eq!(baseline["variant"]["programSet"], json!([]));
+
+    let home_ready =
+        outcome(&report, "FNMA30:du@homeReady").expect("distinct HomeReady variant row");
+    assert_eq!(home_ready["status"], "ineligible");
+    assert_eq!(
+        home_ready["variant"]["optionalPrograms"],
+        json!(["homeReady"])
+    );
+    assert!(home_ready["reasons"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|reason| reason["id"] == "ami.max"));
+
+    let keys = result_keys(&report);
+    assert_eq!(
+        keys.iter().collect::<std::collections::BTreeSet<_>>().len(),
+        keys.len(),
+        "variant keys must be deduplicated and stable"
+    );
+    assert!(keys
+        .iter()
+        .filter(|key| key.contains('@'))
+        .all(
+            |key| !outcome(&report, key).unwrap()["variant"]["programSet"]
+                .as_array()
+                .unwrap()
+                .is_empty()
+        ));
+}
+
+#[tokio::test]
+async fn v2_attached_homeready_variant_is_distinct_and_can_pass() {
+    let Ok(url) = std::env::var("DATABASE_URL") else {
+        return;
+    };
+    let pool = PgPool::connect(&url).await.unwrap();
+    let app = app_with_seed(&pool).await;
+    let mut facts = common_refinance();
+    facts["borrower"]["amiRatio"] = json!(75);
+    let mut request = search_request_v2(facts);
+    request["constraints"] = json!({"products": ["FNMA30"], "executionPaths": ["du"]});
+    let report = post(&app, "/api/evaluate/product-search", request).await;
+
+    let baseline = outcome(&report, "FNMA30:du").expect("FNMA30 baseline row");
+    let home_ready = outcome(&report, "FNMA30:du@homeReady").expect("HomeReady row");
+    assert_eq!(baseline["status"], "eligible");
+    assert_eq!(
+        home_ready["status"], "eligible",
+        "a complete HomeReady-conforming scenario should pass its variant: {home_ready}"
+    );
+    assert_ne!(baseline["key"], home_ready["key"]);
+    assert!(home_ready["programs"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|program| program["code"] == "homeReady" && program["source"] == "variant"));
+    assert_eq!(
+        home_ready["executionContext"]["variant"]["programSet"],
+        json!(["homeReady"])
+    );
+}
+
+#[tokio::test]
+async fn v2_mandatory_high_balance_layers_across_every_variant() {
+    let Ok(url) = std::env::var("DATABASE_URL") else {
+        return;
+    };
+    let pool = PgPool::connect(&url).await.unwrap();
+    let app = app_with_seed(&pool).await;
+    let mut facts = common_refinance();
+    facts["loan"]["amount"] = json!(900000);
+    let mut request = search_request_v2(facts);
+    request["constraints"] = json!({"products": ["FNMA30"], "executionPaths": ["du"]});
+    let report = post(&app, "/api/evaluate/product-search", request).await;
+
+    assert!(
+        outcome(&report, "FNMA30:du").is_none(),
+        "a high-balance loan may not produce an unlayered conforming baseline row"
+    );
+    let mandatory = outcome(&report, "FNMA30:du@fnmaHighBalance").unwrap_or_else(|| {
+        panic!(
+            "mandatory high-balance baseline variant missing from keys: {}",
+            result_keys(&report).join(",")
+        )
+    });
+    assert_eq!(
+        mandatory["variant"]["mandatoryPrograms"],
+        json!(["fnmaHighBalance"])
+    );
+    assert!(mandatory["programs"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|program| program["code"] == "fnmaHighBalance" && program["source"] == "mandatory"));
+
+    let layered_home_ready = outcome(&report, "FNMA30:du@fnmaHighBalance+homeReady")
+        .expect("HomeReady variant must also carry mandatory high-balance");
+    assert_eq!(
+        layered_home_ready["variant"]["programSet"],
+        json!(["fnmaHighBalance", "homeReady"])
+    );
+    assert!(report["results"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|row| row["product"]["code"] == "FNMA30")
+        .all(|row| row["variant"]["programSet"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|program| program == "fnmaHighBalance")));
+}
+
+fn variant_test_program(code: &str, conflicts_with: &[&str]) -> Value {
+    json!({
+        "code": code,
+        "name": format!("Variant test {code}"),
+        "kind": "program",
+        "appliesTo": {
+            "loanTypes": ["conventional"],
+            "amortization": ["fixed"],
+            "agencies": ["non-agency"]
+        },
+        "attachment": {"mode": "manual"},
+        "variant": {"attachment": "optional", "behavior": "producesVariants"},
+        "compatibility": {"conflictsWith": conflicts_with}
+    })
+}
+
+#[tokio::test]
+async fn v2_conflicting_programs_do_not_produce_impossible_combinations() {
+    let Ok(url) = std::env::var("DATABASE_URL") else {
+        return;
+    };
+    let pool = PgPool::connect(&url).await.unwrap();
+    let app = app_with_seed(&pool).await;
+    for (code, conflicts) in [
+        ("variantTestA", vec!["variantTestB"]),
+        ("variantTestB", vec![]),
+    ] {
+        sqlx::query(
+            "INSERT INTO programs (key,status,spec) VALUES ($1,'draft',$2)
+             ON CONFLICT (key) WHERE status='draft' DO UPDATE SET spec=EXCLUDED.spec",
+        )
+        .bind(code)
+        .bind(variant_test_program(code, &conflicts))
+        .execute(&pool)
+        .await
+        .unwrap();
+    }
+
+    let mut request = search_request_v2(common_refinance());
+    request["constraints"] = json!({"products": ["CONV30"], "executionPaths": ["manual"]});
+    let report = post(&app, "/api/evaluate/product-search", request).await;
+    let keys = result_keys(&report);
+
+    assert!(keys.contains(&"CONV30:manual"));
+    assert!(keys.contains(&"CONV30:manual@variantTestA"));
+    assert!(keys.contains(&"CONV30:manual@variantTestB"));
+    assert!(
+        !keys.contains(&"CONV30:manual@variantTestA+variantTestB"),
+        "conflicting programs must not combine: {}",
+        keys.join(",")
+    );
+    assert_eq!(
+        keys.len(),
+        3,
+        "the small synthetic catalog should produce exactly baseline plus the two non-combinable singles: {}",
+        keys.join(",")
+    );
+
+    sqlx::query(
+        "DELETE FROM programs WHERE key IN ('variantTestA', 'variantTestB') AND status = 'draft'",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
+async fn v2_program_variants_expand_across_every_supported_execution_path() {
+    let Ok(url) = std::env::var("DATABASE_URL") else {
+        return;
+    };
+    let pool = PgPool::connect(&url).await.unwrap();
+    let app = app_with_seed(&pool).await;
+    let mut request = search_request_v2(common_refinance());
+    request["constraints"] = json!({"products": ["FNMA30"]});
+    let report = post(&app, "/api/evaluate/product-search", request).await;
+
+    for key in [
+        "FNMA30:du",
+        "FNMA30:manual",
+        "FNMA30:du@homeReady",
+        "FNMA30:manual@homeReady",
+    ] {
+        assert!(
+            outcome(&report, key).is_some(),
+            "{key} missing from execution-path variant expansion: {}",
+            result_keys(&report).join(",")
+        );
+    }
+    assert_eq!(
+        outcome(&report, "FNMA30:du").unwrap()["executionContext"]["underwriting"]["path"],
+        "du"
+    );
+    assert_eq!(
+        outcome(&report, "FNMA30:manual").unwrap()["executionContext"]["underwriting"]["path"],
+        "manual"
+    );
+    assert_eq!(
+        outcome(&report, "FNMA30:du").unwrap()["executionContext"]["underwriting"]
+            ["ausRecommendation"],
+        "approveEligible"
+    );
+    assert!(
+        outcome(&report, "FNMA30:manual").unwrap()["executionContext"]["underwriting"]
+            .get("ausRecommendation")
+            .is_none()
+    );
+}
+
+#[tokio::test]
+async fn v2_variant_programs_do_not_cross_agency_boundaries() {
+    let Ok(url) = std::env::var("DATABASE_URL") else {
+        return;
+    };
+    let pool = PgPool::connect(&url).await.unwrap();
+    let app = app_with_seed(&pool).await;
+    let mut request = search_request_v2(common_refinance());
+    request["constraints"] = json!({
+        "products": ["FNMA30", "FHLMC30"],
+        "executionPaths": ["du", "lpa"]
+    });
+    let report = post(&app, "/api/evaluate/product-search", request).await;
+
+    assert!(outcome(&report, "FNMA30:du@homeReady").is_some());
+    let fhlmc_rows: Vec<&Value> = report["results"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|row| row["product"]["code"] == "FHLMC30")
+        .collect();
+    assert!(!fhlmc_rows.is_empty(), "FHLMC rows missing");
+    assert!(fhlmc_rows.iter().all(|row| !row["variant"]["programSet"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|program| program == "homeReady")));
+    assert!(fhlmc_rows.iter().any(|row| row["variant"]["programSet"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|program| program == "homePossible" || program == "refiPossible")));
 }

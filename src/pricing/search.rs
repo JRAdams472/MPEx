@@ -5,7 +5,7 @@
 //! Every candidate is evaluated against a product-derived context on the same
 //! pure, snapshot-scoped decision spine as legacy eligibility.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
@@ -66,7 +66,8 @@ pub struct SearchUnderwriting {
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ProductSearchRequest {
-    /// Contract version. Version 1 is the only implemented shape.
+    /// Contract version. v1 is the single-lane compatibility shape; v2 is
+    /// the explicit variant-expansion shape.
     pub version: u32,
     /// PII-free common transaction facts in the existing LoanScenario shape.
     /// Product dimensions in this object are lifted out and treated as
@@ -98,6 +99,12 @@ struct SearchProductRow {
     arm_initial_fixed_months: Option<i32>,
     agency: String,
     execution_paths: Value,
+    product_family: String,
+    investor: Option<String>,
+    arm_index: Option<String>,
+    arm_margin: Option<f64>,
+    arm_cap_family: Option<String>,
+    interest_only: String,
 }
 
 impl SearchProductRow {
@@ -158,6 +165,7 @@ struct Candidate {
     product: SearchProductRow,
     execution_path: Option<String>,
     key: String,
+    variant: Option<VariantInfo>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -182,14 +190,50 @@ pub struct ProductDimensions {
     pub arm_initial_fixed_months: Option<i32>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub execution_path: Option<String>,
+    pub product_family: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub investor: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub arm_index: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub arm_margin: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub arm_cap_family: Option<String>,
+    pub interest_only: String,
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SearchAssumption {
     pub path: String,
     pub value: Value,
     pub source: String,
+}
+
+/// Complete program-set identity for a v2 execution variant. `programSet` is
+/// canonical sorted order and is exactly the set encoded after `@` in the
+/// outcome key; the role-specific arrays explain how each program entered the
+/// variant.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct VariantInfo {
+    pub program_set: Vec<String>,
+    pub optional_programs: Vec<String>,
+    pub mandatory_programs: Vec<String>,
+    pub always_applied_programs: Vec<String>,
+    pub optional_program_count: usize,
+    pub expansion_truncated: bool,
+}
+
+/// Product-path expansion bounds and truncation locations. Limits are platform
+/// constants in v2 so the caller can explain the shape of the result set
+/// without tuning implementation internals.
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct VariantExpansionReport {
+    pub max_optional_programs_per_variant: usize,
+    pub max_variants_per_product_path: usize,
+    pub truncated_product_paths: Vec<String>,
 }
 
 #[derive(Debug, Serialize)]
@@ -206,6 +250,8 @@ pub struct SearchOutcome {
     pub assumptions: Vec<SearchAssumption>,
     #[serde(skip_serializing_if = "Vec::is_empty", default)]
     pub programs: Vec<Value>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub variant: Option<VariantInfo>,
     pub execution_context: Value,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub trace: Option<Value>,
@@ -244,6 +290,8 @@ pub struct ProductSearchReport {
     pub summary: SearchSummary,
     pub results: Vec<SearchOutcome>,
     pub groups: SearchGroups,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub variant_expansion: Option<VariantExpansionReport>,
 }
 
 /// Validate and evaluate a version-1 product-search request.
@@ -259,9 +307,9 @@ pub async fn evaluate_product_search(
     req: &ProductSearchRequest,
     revision: EvalRevision,
 ) -> Result<ProductSearchReport, AppError> {
-    if req.version != 1 {
+    if !(1..=2).contains(&req.version) {
         return Err(AppError::BadRequest(format!(
-            "unsupported product-search version {}; expected 1",
+            "unsupported product-search version {}; expected 1 or 2",
             req.version
         )));
     }
@@ -278,7 +326,8 @@ pub async fn evaluate_product_search(
     let (common_facts, implicit) = normalize_common_facts(&req.common_facts)?;
     let products: Vec<SearchProductRow> = sqlx::query_as(
         "SELECT code, name, eligibility_base, amortization, loan_type, term_months,
-                exact_term_months, arm_initial_fixed_months, agency, execution_paths
+                exact_term_months, arm_initial_fixed_months, agency, execution_paths,
+                product_family, investor, arm_index, arm_margin, arm_cap_family, interest_only
          FROM products WHERE active ORDER BY code",
     )
     .fetch_all(pool)
@@ -322,39 +371,120 @@ pub async fn evaluate_product_search(
                 product: product.clone(),
                 execution_path,
                 key,
+                variant: None,
             });
         }
     }
 
+    let v2 = req.version == 2;
+    let mut truncated_product_paths = BTreeSet::new();
+    let mut expansion_limits = None;
     let mut eval_inputs = Vec::with_capacity(candidates.len());
     let mut eval_meta = Vec::with_capacity(candidates.len());
-    for candidate in candidates {
-        let (context, assumptions) = candidate_context(
+    for base_candidate in candidates {
+        let (base_context, assumptions) = candidate_context(
             &base_ctx,
-            &candidate.product,
-            candidate.execution_path.as_deref(),
+            &base_candidate.product,
+            base_candidate.execution_path.as_deref(),
             &req.underwriting,
         );
-        let loan_attachments =
-            crate::pricing::overlays::resolve_attachments(&context, snapshot.programs.as_slice());
-        let attached = crate::pricing::overlays::for_product(
-            &loan_attachments,
-            &context,
-            &candidate.product.amortization,
-            &candidate.product.agency,
+
+        if !v2 {
+            // Version 1 preserves the Phase 1 contract exactly: overlays attach
+            // once per product/path and mutate that single outcome in place.
+            let loan_attachments = crate::pricing::overlays::resolve_attachments(
+                &base_context,
+                snapshot.programs.as_slice(),
+            );
+            let attached = crate::pricing::overlays::for_product(
+                &loan_attachments,
+                &base_context,
+                &base_candidate.product.amortization,
+                &base_candidate.product.agency,
+            );
+            let product = ProductRef {
+                code: base_candidate.product.code.clone(),
+                name: base_candidate.product.name.clone(),
+            };
+            eval_inputs.push(ProductDecisionEval {
+                span_key: base_candidate.key.clone(),
+                base_key: base_candidate.product.eligibility_base.clone(),
+                context: base_context,
+                attached,
+                product,
+            });
+            eval_meta.push((base_candidate, assumptions));
+            continue;
+        }
+
+        // Version 2 is variant-first. Optional variant-producing programs are
+        // enumerated as compatible subsets; mandatory overlays layer onto every
+        // subset; legacy always-applied overlays retain their manual/auto
+        // behavior without splitting the outcome.
+        let expansion = crate::pricing::variants::expand_product_variants(
+            &base_context,
+            snapshot.programs.as_slice(),
+            &base_candidate.product.amortization,
+            &base_candidate.product.agency,
         );
-        let product = ProductRef {
-            code: candidate.product.code.clone(),
-            name: candidate.product.name.clone(),
-        };
-        eval_inputs.push(ProductDecisionEval {
-            span_key: candidate.key.clone(),
-            base_key: candidate.product.eligibility_base.clone(),
-            context,
-            attached,
-            product,
-        });
-        eval_meta.push((candidate, assumptions));
+        if expansion.truncated {
+            truncated_product_paths.insert(base_candidate.key.clone());
+        }
+        expansion_limits = Some((
+            expansion.max_optional_programs_per_variant,
+            expansion.max_variants_per_product_path,
+        ));
+
+        for plan in expansion.plans {
+            let program_set = plan.program_set();
+            let optional_programs: Vec<String> = plan
+                .optional_programs
+                .iter()
+                .map(|program| program.key.clone())
+                .collect();
+            let mandatory_programs: Vec<String> = plan
+                .mandatory_programs
+                .iter()
+                .map(|program| program.key.clone())
+                .collect();
+            let always_applied_programs: Vec<String> = plan
+                .always_applied_programs
+                .iter()
+                .map(|program| program.key.clone())
+                .collect();
+            let mut candidate = base_candidate.clone();
+            candidate.key = format!("{}{}", candidate.key, plan.key_suffix());
+            candidate.variant = Some(VariantInfo {
+                program_set: program_set.clone(),
+                optional_programs: optional_programs.clone(),
+                mandatory_programs: mandatory_programs.clone(),
+                always_applied_programs: always_applied_programs.clone(),
+                optional_program_count: expansion.optional_program_count,
+                expansion_truncated: expansion.truncated,
+            });
+
+            let mut context = base_context.clone();
+            context["variant"] = json!({
+                "key": candidate.key,
+                "programSet": program_set,
+                "optionalPrograms": optional_programs,
+                "mandatoryPrograms": mandatory_programs,
+                "alwaysAppliedPrograms": always_applied_programs,
+            });
+            let attached = plan.attached_programs();
+            let product = ProductRef {
+                code: candidate.product.code.clone(),
+                name: candidate.product.name.clone(),
+            };
+            eval_inputs.push(ProductDecisionEval {
+                span_key: candidate.key.clone(),
+                base_key: candidate.product.eligibility_base.clone(),
+                context,
+                attached,
+                product,
+            });
+            eval_meta.push((candidate, assumptions.clone()));
+        }
     }
 
     tracing::Span::current().record("candidates", eval_inputs.len());
@@ -407,8 +537,20 @@ pub async fn evaluate_product_search(
         applied_constraints["selectedLoan"] = implicit_json;
     }
 
+    let variant_expansion = v2.then(|| {
+        let (max_optional, max_variants) = expansion_limits.unwrap_or((
+            crate::pricing::variants::MAX_OPTIONAL_PROGRAMS_PER_VARIANT,
+            crate::pricing::variants::MAX_VARIANTS_PER_PRODUCT_PATH,
+        ));
+        VariantExpansionReport {
+            max_optional_programs_per_variant: max_optional,
+            max_variants_per_product_path: max_variants,
+            truncated_product_paths: truncated_product_paths.into_iter().collect(),
+        }
+    });
+
     Ok(ProductSearchReport {
-        version: 1,
+        version: req.version,
         revision: match revision {
             EvalRevision::Latest => "latest".to_string(),
             EvalRevision::Draft => "draft".to_string(),
@@ -427,6 +569,7 @@ pub async fn evaluate_product_search(
         },
         results: rows,
         groups,
+        variant_expansion,
     })
 }
 
@@ -653,6 +796,12 @@ fn candidate_context(
         "agency": product.agency,
         "armInitialFixedMonths": product.arm_initial_fixed_months,
         "executionPath": execution_path,
+        "productFamily": product.product_family,
+        "investor": product.investor,
+        "armIndex": product.arm_index,
+        "armMargin": product.arm_margin,
+        "armCapFamily": product.arm_cap_family,
+        "interestOnly": product.interest_only,
     });
     (ctx, assumptions)
 }
@@ -828,11 +977,14 @@ fn search_outcome(
         .get("underwriting")
         .cloned()
         .unwrap_or_else(|| json!({}));
-    let execution_context = json!({
+    let mut execution_context = json!({
         "loan": loan_context,
         "underwriting": underwriting_context,
         "product": context.get("product").cloned().unwrap_or_default(),
     });
+    if let Some(variant) = context.get("variant") {
+        execution_context["variant"] = variant.clone();
+    }
     SearchOutcome {
         key: candidate.key,
         product: ProductRef {
@@ -847,12 +999,19 @@ fn search_outcome(
             term_bucket_months: product.term_months,
             arm_initial_fixed_months: product.arm_initial_fixed_months,
             execution_path: candidate.execution_path.clone(),
+            product_family: product.product_family.clone(),
+            investor: product.investor.clone(),
+            arm_index: product.arm_index.clone(),
+            arm_margin: product.arm_margin,
+            arm_cap_family: product.arm_cap_family.clone(),
+            interest_only: product.interest_only.clone(),
         },
         status,
         reasons,
         required_inputs,
         assumptions,
         programs,
+        variant: candidate.variant,
         execution_context,
         trace,
     }
