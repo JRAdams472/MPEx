@@ -550,6 +550,408 @@ async fn v2_fnma_program_feature_golden_matrix() {
     }
 }
 
+#[tokio::test]
+async fn v2_fhlmc_program_feature_golden_matrix() {
+    let Ok(url) = std::env::var("DATABASE_URL") else {
+        return;
+    };
+    let pool = PgPool::connect(&url).await.unwrap();
+    let app = app_with_seed(&pool).await;
+
+    let mut purchase = common_refinance();
+    purchase["loan"]["purpose"] = json!("purchase");
+    for field in ["ltv", "cltv", "hcltv", "tltv"] {
+        purchase["loan"][field] = json!(97.0);
+    }
+    purchase["borrower"]["amiRatio"] = json!(75.0);
+
+    let mut request = search_request_v2(purchase.clone());
+    request["constraints"] = json!({"products": ["FHLMC30"], "executionPaths": ["lpa"]});
+    let report = post(&app, "/api/evaluate/product-search", request).await;
+    let home_possible = outcome(&report, "FHLMC30:lpa@homePossible").expect("HomePossible variant");
+    assert_eq!(
+        home_possible["status"], "eligible",
+        "fixed-rate one-unit HomePossible supports 97% ratios: {home_possible}"
+    );
+
+    let mut request = search_request_v2(purchase.clone());
+    request["constraints"] = json!({"products": ["FHLMC7ARM"], "executionPaths": ["lpa"]});
+    let report = post(&app, "/api/evaluate/product-search", request).await;
+    let arm_home_possible =
+        outcome(&report, "FHLMC7ARM:lpa@homePossible").expect("ARM HomePossible variant");
+    assert!(
+        arm_home_possible["reasons"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|r| r["id"] == "ltv.max"),
+        "one-unit ARM HomePossible must remain capped at 95%: {arm_home_possible}"
+    );
+
+    let mut home_one = purchase.clone();
+    home_one["borrower"]["firstTimeBuyer"] = json!(true);
+    home_one["borrower"]["homeownershipEducationComplete"] = json!(true);
+    let mut request = search_request_v2(home_one);
+    request["constraints"] = json!({"products": ["FHLMC30"], "executionPaths": ["lpa", "manual"]});
+    let report = post(&app, "/api/evaluate/product-search", request).await;
+    assert_eq!(
+        outcome(&report, "FHLMC30:lpa@homeOne").unwrap()["status"],
+        "eligible"
+    );
+    let manual_home_one =
+        outcome(&report, "FHLMC30:manual@homeOne").expect("manual HomeOne variant");
+    assert!(manual_home_one["requiredInputs"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|r| r["reasonId"] == "lpa.accept.required"));
+
+    let mut standard_ratio = purchase.clone();
+    for field in ["ltv", "cltv", "hcltv", "tltv"] {
+        standard_ratio["loan"][field] = json!(95.0);
+    }
+    standard_ratio["borrower"]["firstTimeBuyer"] = json!(true);
+    standard_ratio["borrower"]["homeownershipEducationComplete"] = json!(true);
+    let mut request = search_request_v2(standard_ratio);
+    request["constraints"] = json!({"products": ["FHLMC30"], "executionPaths": ["lpa"]});
+    let report = post(&app, "/api/evaluate/product-search", request).await;
+    assert!(outcome(&report, "FHLMC30:lpa@homeOne").unwrap()["reasons"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|r| r["id"] == "ltv.min"));
+
+    let mut hp_manual = purchase.clone();
+    hp_manual["borrower"]["creditScore"] = json!(659);
+    let mut request = search_request_v2(hp_manual.clone());
+    request["constraints"] = json!({"products": ["FHLMC30"], "executionPaths": ["manual"]});
+    let report = post(&app, "/api/evaluate/product-search", request).await;
+    assert!(
+        outcome(&report, "FHLMC30:manual@homePossible").unwrap()["reasons"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|r| r["id"] == "fico.min")
+    );
+    hp_manual["borrower"]["creditScore"] = json!(660);
+    let mut request = search_request_v2(hp_manual);
+    request["constraints"] = json!({"products": ["FHLMC30"], "executionPaths": ["manual"]});
+    let report = post(&app, "/api/evaluate/product-search", request).await;
+    assert_eq!(
+        outcome(&report, "FHLMC30:manual@homePossible").unwrap()["status"],
+        "eligible",
+        "Home Possible manual fixed purchase boundary should pass at its 660 Indicator Score proxy"
+    );
+
+    let mut hp_three_unit = purchase.clone();
+    hp_three_unit["loan"]["units"] = json!(3);
+    for field in ["ltv", "cltv", "hcltv", "tltv"] {
+        hp_three_unit["loan"][field] = json!(75.0);
+    }
+    hp_three_unit["loan"]["arm"] = json!({"index": "SOFR", "margin": 2.0});
+    let mut request = search_request_v2(hp_three_unit.clone());
+    request["constraints"] = json!({"products": ["FHLMC7ARM"], "executionPaths": ["lpa"]});
+    let report = post(&app, "/api/evaluate/product-search", request).await;
+    assert_eq!(
+        outcome(&report, "FHLMC7ARM:lpa@homePossible").unwrap()["status"],
+        "eligible",
+        "3-4 unit ARM Home Possible boundary should pass at 75%"
+    );
+    for field in ["ltv", "cltv", "hcltv", "tltv"] {
+        hp_three_unit["loan"][field] = json!(76.0);
+    }
+    let mut request = search_request_v2(hp_three_unit);
+    request["constraints"] = json!({"products": ["FHLMC7ARM"], "executionPaths": ["lpa"]});
+    let report = post(&app, "/api/evaluate/product-search", request).await;
+    assert!(
+        outcome(&report, "FHLMC7ARM:lpa@homePossible").unwrap()["reasons"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|r| r["id"] == "ltv.max")
+    );
+
+    let mut refi = common_refinance();
+    refi["borrower"]["amiRatio"] = json!(100.0);
+    refi["existingLoan"]["agency"] = json!("fhlmc");
+    let mut request = search_request_v2(refi.clone());
+    request["constraints"] = json!({"products": ["FHLMC30"], "executionPaths": ["lpa"]});
+    let report = post(&app, "/api/evaluate/product-search", request).await;
+    assert_eq!(
+        outcome(&report, "FHLMC30:lpa@refiPossible").unwrap()["status"],
+        "eligible"
+    );
+    refi["transaction"]["refinanceBenefit"]["rateReductionPercent"] = json!(0.25);
+    let mut request = search_request_v2(refi);
+    request["constraints"] = json!({"products": ["FHLMC30"], "executionPaths": ["lpa"]});
+    let report = post(&app, "/api/evaluate/product-search", request).await;
+    assert!(
+        outcome(&report, "FHLMC30:lpa@refiPossible").unwrap()["reasons"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|r| r["id"] == "refinance.benefit.rate")
+    );
+
+    let mut refi_missing = common_refinance();
+    refi_missing["borrower"]["amiRatio"] = json!(100.0);
+    refi_missing["existingLoan"]["agency"] = json!("fhlmc");
+    refi_missing["transaction"]["refinanceBenefit"]
+        .as_object_mut()
+        .unwrap()
+        .remove("paymentReductionAmount");
+    let mut request = search_request_v2(refi_missing);
+    request["constraints"] = json!({"products": ["FHLMC30"], "executionPaths": ["lpa"]});
+    let report = post(&app, "/api/evaluate/product-search", request).await;
+    assert!(
+        outcome(&report, "FHLMC30:lpa@refiPossible").unwrap()["requiredInputs"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|r| r["path"] == "transaction.refinanceBenefit.paymentReductionAmount")
+    );
+
+    let mut refi_two_unit = common_refinance();
+    refi_two_unit["borrower"]["amiRatio"] = json!(100.0);
+    refi_two_unit["existingLoan"]["agency"] = json!("fhlmc");
+    refi_two_unit["loan"]["units"] = json!(2);
+    let mut request = search_request_v2(refi_two_unit);
+    request["constraints"] = json!({"products": ["FHLMC30"], "executionPaths": ["lpa"]});
+    let report = post(&app, "/api/evaluate/product-search", request).await;
+    assert!(
+        outcome(&report, "FHLMC30:lpa@refiPossible").unwrap()["reasons"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|r| r["id"] == "occupancy.primary")
+    );
+
+    let mut refi_buydown = common_refinance();
+    refi_buydown["borrower"]["amiRatio"] = json!(100.0);
+    refi_buydown["existingLoan"]["agency"] = json!("fhlmc");
+    refi_buydown["transaction"]["temporaryBuydown"] =
+        json!({"type": "2-1", "termMonths": 24, "fundingSource": "seller"});
+    let mut request = search_request_v2(refi_buydown);
+    request["constraints"] = json!({"products": ["FHLMC30"], "executionPaths": ["lpa"]});
+    let report = post(&app, "/api/evaluate/product-search", request).await;
+    assert!(
+        outcome(&report, "FHLMC30:lpa@fhlmcTemporaryBuydown+refiPossible").unwrap_or_else(
+            || panic!(
+                "missing mandatory buydown plus Refi Possible row: {}",
+                result_keys(&report).join(",")
+            )
+        )["reasons"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|r| r["id"] == "buydown.refipossible")
+    );
+
+    let mut high_cost = common_refinance();
+    high_cost["loan"]["amount"] = json!(900000);
+    let mut request = search_request_v2(high_cost);
+    request["constraints"] = json!({"products": ["FHLMC30"], "executionPaths": ["lpa"]});
+    let report = post(&app, "/api/evaluate/product-search", request).await;
+    assert!(outcome(&report, "FHLMC30:lpa").is_none());
+    assert_eq!(
+        outcome(&report, "FHLMC30:lpa@superConforming").unwrap()["variant"]["mandatoryPrograms"],
+        json!(["superConforming"])
+    );
+
+    let mut two_unit = common_refinance();
+    two_unit["loan"]["units"] = json!(2);
+    two_unit["loan"]["amount"] = json!(900000);
+    let mut request = search_request_v2(two_unit.clone());
+    request["constraints"] = json!({"products": ["FHLMC30"], "executionPaths": ["lpa"]});
+    let report = post(&app, "/api/evaluate/product-search", request).await;
+    assert!(
+        outcome(&report, "FHLMC30:lpa").is_some(),
+        "900k is still inside the 2026 two-unit baseline conforming limit"
+    );
+    two_unit["loan"]["amount"] = json!(1100000);
+    let mut request = search_request_v2(two_unit);
+    request["constraints"] = json!({"products": ["FHLMC30"], "executionPaths": ["lpa"]});
+    let report = post(&app, "/api/evaluate/product-search", request).await;
+    assert!(outcome(&report, "FHLMC30:lpa").is_none());
+    assert_eq!(
+        outcome(&report, "FHLMC30:lpa@superConforming").unwrap()["variant"]["mandatoryPrograms"],
+        json!(["superConforming"])
+    );
+
+    let mut features = common_refinance();
+    features["loan"]["purpose"] = json!("purchase");
+    features["transaction"] = json!({"renovationCost": 50000, "energyImprovementCost": 10000});
+    features["property"]["appraisedValue"] = json!(500000);
+    let mut request = search_request_v2(features.clone());
+    request["constraints"] = json!({"products": ["FHLMC30"], "executionPaths": ["lpa"]});
+    let report = post(&app, "/api/evaluate/product-search", request).await;
+    for key in ["FHLMC30:lpa@choiceRenovation", "FHLMC30:lpa@greenChoice"] {
+        assert!(
+            outcome(&report, key).is_some(),
+            "missing {key}: {}",
+            result_keys(&report).join(",")
+        );
+    }
+    assert_eq!(
+        outcome(&report, "FHLMC30:lpa@greenChoice").unwrap()["status"],
+        "eligible"
+    );
+
+    let mut green_too_costly = features.clone();
+    green_too_costly["transaction"]["energyImprovementCost"] = json!(80000);
+    let mut request = search_request_v2(green_too_costly);
+    request["constraints"] = json!({"products": ["FHLMC30"], "executionPaths": ["lpa"]});
+    let report = post(&app, "/api/evaluate/product-search", request).await;
+    assert!(
+        outcome(&report, "FHLMC30:lpa@greenChoice").unwrap()["reasons"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|r| r["id"] == "energyimprovement.max")
+    );
+
+    let mut green_missing_value = features.clone();
+    green_missing_value["property"]
+        .as_object_mut()
+        .unwrap()
+        .remove("appraisedValue");
+    let mut request = search_request_v2(green_missing_value);
+    request["constraints"] = json!({"products": ["FHLMC30"], "executionPaths": ["lpa"]});
+    let report = post(&app, "/api/evaluate/product-search", request).await;
+    assert!(
+        outcome(&report, "FHLMC30:lpa@greenChoice").unwrap()["requiredInputs"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|r| r["path"] == "property.appraisedValue")
+    );
+
+    let mut reno_investment = features.clone();
+    reno_investment["property"]["occupancy"] = json!("investment");
+    reno_investment["loan"]["units"] = json!(2);
+    let mut request = search_request_v2(reno_investment);
+    request["constraints"] = json!({"products": ["FHLMC30"], "executionPaths": ["lpa"]});
+    let report = post(&app, "/api/evaluate/product-search", request).await;
+    assert!(
+        outcome(&report, "FHLMC30:lpa@choiceRenovation").unwrap()["reasons"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|r| r["id"] == "units.investment")
+    );
+
+    let mut choice = features.clone();
+    choice["transaction"] = json!({});
+    choice["property"]["type"] = json!("manufactured");
+    choice["property"]["manufacturedHomeClass"] = json!("multiWide");
+    for field in ["ltv", "hcltv", "tltv"] {
+        choice["loan"][field] = json!(95.0);
+    }
+    let mut request = search_request_v2(choice.clone());
+    request["constraints"] = json!({"products": ["FHLMC30"], "executionPaths": ["lpa"]});
+    let report = post(&app, "/api/evaluate/product-search", request).await;
+    assert_eq!(
+        outcome(&report, "FHLMC30:lpa@choiceHome").unwrap()["status"],
+        "eligible"
+    );
+
+    let mut choice_arm = choice.clone();
+    choice_arm["borrower"]["amiRatio"] = json!(75.0);
+    choice_arm["loan"]["arm"] = json!({"index": "SOFR", "margin": 2.0});
+    let mut request = search_request_v2(choice_arm);
+    request["constraints"] = json!({"products": ["FHLMC5ARM"], "executionPaths": ["lpa"]});
+    let report = post(&app, "/api/evaluate/product-search", request).await;
+    assert_eq!(
+        outcome(&report, "FHLMC5ARM:lpa@choiceHome").unwrap()["status"],
+        "eligible",
+        "CHOICEHome permits 5/6 ARMs when not combined with fixed-only programs"
+    );
+    assert!(
+        outcome(&report, "FHLMC5ARM:lpa@homePossible").unwrap()["reasons"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|r| r["id"] == "arm.manufactured")
+    );
+
+    let mut non_choice_home_one = choice.clone();
+    for field in ["ltv", "cltv", "hcltv", "tltv"] {
+        non_choice_home_one["loan"][field] = json!(97.0);
+    }
+    non_choice_home_one["borrower"]["firstTimeBuyer"] = json!(true);
+    non_choice_home_one["borrower"]["homeownershipEducationComplete"] = json!(true);
+    let mut request = search_request_v2(non_choice_home_one);
+    request["constraints"] = json!({"products": ["FHLMC30"], "executionPaths": ["lpa"]});
+    let report = post(&app, "/api/evaluate/product-search", request).await;
+    assert!(outcome(&report, "FHLMC30:lpa@homeOne").unwrap()["reasons"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|r| r["id"] == "property.manufactured"));
+
+    let mut buydown = purchase.clone();
+    for field in ["ltv", "cltv", "hcltv", "tltv"] {
+        buydown["loan"][field] = json!(80.0);
+    }
+    buydown["transaction"] =
+        json!({"temporaryBuydown": {"type": "2-1", "termMonths": 24, "fundingSource": "seller"}});
+    let mut request = search_request_v2(buydown.clone());
+    request["constraints"] = json!({"products": ["FHLMC30"], "executionPaths": ["lpa"]});
+    let report = post(&app, "/api/evaluate/product-search", request).await;
+    assert_eq!(
+        outcome(&report, "FHLMC30:lpa@fhlmcTemporaryBuydown").unwrap()["status"],
+        "eligible"
+    );
+
+    buydown["loan"]["purpose"] = json!("cashOutRefi");
+    let mut request = search_request_v2(buydown.clone());
+    request["constraints"] = json!({"products": ["FHLMC30"], "executionPaths": ["lpa"]});
+    let report = post(&app, "/api/evaluate/product-search", request).await;
+    assert!(
+        outcome(&report, "FHLMC30:lpa@fhlmcTemporaryBuydown").unwrap()["reasons"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|r| r["id"] == "buydown.cashout")
+    );
+
+    buydown["loan"]["purpose"] = json!("purchase");
+    buydown["loan"]["units"] = json!(3);
+    let mut request = search_request_v2(buydown);
+    request["constraints"] = json!({"products": ["FHLMC5ARM"], "executionPaths": ["lpa"]});
+    let report = post(&app, "/api/evaluate/product-search", request).await;
+    assert!(
+        outcome(&report, "FHLMC5ARM:lpa@fhlmcTemporaryBuydown").unwrap()["reasons"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|r| r["id"] == "buydown.arm.units")
+    );
+
+    let mut cashout_manual = common_refinance();
+    cashout_manual["loan"]["purpose"] = json!("cashOutRefi");
+    for field in ["ltv", "cltv", "hcltv", "tltv"] {
+        cashout_manual["loan"][field] = json!(75.0);
+    }
+    cashout_manual["borrower"]["creditScore"] = json!(719);
+    let mut request = search_request_v2(cashout_manual.clone());
+    request["constraints"] = json!({"products": ["FHLMC30"], "executionPaths": ["manual"]});
+    let report = post(&app, "/api/evaluate/product-search", request).await;
+    assert!(outcome(&report, "FHLMC30:manual").unwrap()["reasons"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|r| r["id"] == "fico.min"));
+    cashout_manual["borrower"]["creditScore"] = json!(720);
+    let mut request = search_request_v2(cashout_manual);
+    request["constraints"] = json!({"products": ["FHLMC30"], "executionPaths": ["manual"]});
+    let report = post(&app, "/api/evaluate/product-search", request).await;
+    assert_eq!(
+        outcome(&report, "FHLMC30:manual").unwrap()["status"],
+        "eligible"
+    );
+}
+
 fn variant_test_program(code: &str, conflicts_with: &[&str]) -> Value {
     json!({
         "code": code,

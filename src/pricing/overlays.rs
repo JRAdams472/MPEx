@@ -150,13 +150,21 @@ pub fn apply_eligibility_deltas(
             .collect()
     };
     // 2. Relax + additional rules, per program in key order.
+    let mut rule_ctx = loan_ctx.clone();
+    if !rule_ctx.get("variant").is_some_and(Value::is_object) {
+        let program_set: Vec<Value> = attached
+            .iter()
+            .map(|program| Value::String(program.key.clone()))
+            .collect();
+        rule_ctx["variant"] = serde_json::json!({"programSet": program_set});
+    }
     for program in attached {
         let Some(delta) = &program.spec.eligibility else {
             continue;
         };
         let source = format!("program:{}", program.key);
         for relax in &delta.relax {
-            if eval_when(&relax.when, loan_ctx) {
+            if eval_when(&relax.when, &rule_ctx) {
                 out.push(serde_json::json!({
                     "id": relax.reason_id,
                     "message": relax.message,
@@ -165,7 +173,7 @@ pub fn apply_eligibility_deltas(
             }
         }
         for rule in &delta.additional_rules {
-            if eval_when(&rule.when, loan_ctx) {
+            if eval_when(&rule.when, &rule_ctx) {
                 out.push(serde_json::json!({
                     "id": rule.reason_id,
                     "message": rule.message,
@@ -296,6 +304,48 @@ mod tests {
         assert_eq!(out.len(), 1);
         assert_eq!(out[0]["id"], "ami.max");
         assert_eq!(out[0]["source"], "program:homeReady");
+    }
+
+    #[test]
+    fn legacy_overlay_rules_see_attached_program_set() {
+        let spec = json!({
+            "code": "interaction",
+            "name": "interaction",
+            "attachment": {"mode": "manual"},
+            "eligibility": {
+                "additionalRules": [{
+                    "when": "contains(variant.programSet ?? [], 'choiceHome') == false",
+                    "reasonId": "interaction.required",
+                    "message": "interaction required"
+                }]
+            }
+        });
+        let choice_spec = json!({
+            "code": "choiceHome",
+            "name": "choiceHome",
+            "attachment": {"mode": "manual"}
+        });
+        let programs = vec![
+            ProgramMeta {
+                key: "interaction".into(),
+                spec: ProgramSpec::parse(&spec, "interaction").unwrap(),
+            },
+            ProgramMeta {
+                key: "choiceHome".into(),
+                spec: ProgramSpec::parse(&choice_spec, "choiceHome").unwrap(),
+            },
+        ];
+        let loan = json!({"scenario": {"programs": ["interaction", "choiceHome"]}});
+        let attached = resolve_attachments(&loan, &programs);
+        let out = apply_eligibility_deltas(vec![], &attached, &loan);
+        assert_eq!(out, Vec::<Value>::new());
+        let attached = attached
+            .into_iter()
+            .filter(|program| program.key == "interaction")
+            .collect::<Vec<_>>();
+        let out = apply_eligibility_deltas(vec![], &attached, &loan);
+        assert_eq!(out.len(), 1);
+        assert_eq!(out[0]["id"], "interaction.required");
     }
 
     #[test]

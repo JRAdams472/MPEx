@@ -1081,7 +1081,14 @@ fn missing_input_path(reason: &Value, context: &Value) -> Option<String> {
         .map(|suffix| match suffix {
             "loan.totaldti" => "loan.totalDti",
             "existingloan" => "existingLoan",
+            "existingloan.agency" => "existingLoan.agency",
+            "existingloan.type" => "existingLoan.type",
             "existingloan.monthsseasoned" => "existingLoan.monthsSeasoned",
+            "existingloan.paymenthistory.latepayments12months" => {
+                "existingLoan.paymentHistory.latePayments12Months"
+            }
+            "borrower.amiratio" => "borrower.amiRatio",
+            "property.appraisedvalue" => "property.appraisedValue",
             "refinancebenefit.paymentreduction" => {
                 "transaction.refinanceBenefit.paymentReductionAmount"
             }
