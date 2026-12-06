@@ -13,8 +13,12 @@ test("programs list → editor loads the seeded overlay spec", async ({ page }) 
     "borrower.amiRatio <= 80 and (loan.purpose == 'purchase' or loan.purpose == 'rateTermRefi')",
   );
   await expect(page.getByLabel("Suppress reason ids")).toHaveValue("ltv97.firsttime");
-  await expect(page.getByLabel("Suppress exclusion groups")).toHaveValue("ficoLtv");
-  await expect(page.getByLabel("Overlay-scoped matrices")).toHaveValue("");
+  await expect(page.getByLabel("Suppress exclusion groups")).toHaveValue(
+    "ficoLtv, fnmaLlpa, fnmaManufacturedHome",
+  );
+  await expect(page.getByLabel("Overlay-scoped matrices")).toHaveValue(
+    "llpa.fnma.credit.homeReadyHousingCounseling, llpa.fnma.credit.homeReadyVeryLowIncome",
+  );
   await expect(page.getByLabel("fnma")).toBeChecked();
   await expect(page.getByLabel("fhlmc")).not.toBeChecked();
 
