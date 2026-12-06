@@ -224,6 +224,67 @@ async fn seeded_matrix_specs_validate_and_fee_artifacts_use_cost_components() {
         assert_eq!(spec["component"]["payer"], serde_json::json!("investor"));
     }
 
+    for (key, purposes) in [
+        (
+            "llpa.fnma.creditLtv.purchase",
+            serde_json::json!(["purchase"]),
+        ),
+        (
+            "llpa.fnma.creditLtv.rateTerm",
+            serde_json::json!(["rateTermRefi"]),
+        ),
+        (
+            "llpa.fnma.creditLtv.cashOut",
+            serde_json::json!(["cashOutRefi"]),
+        ),
+        (
+            "llpa.fnma.features.standard",
+            serde_json::json!(["purchase", "rateTermRefi"]),
+        ),
+        (
+            "llpa.fnma.features.cashOut",
+            serde_json::json!(["cashOutRefi"]),
+        ),
+        (
+            "llpa.fhlmc.creditLtv.purchase",
+            serde_json::json!(["purchase"]),
+        ),
+        (
+            "llpa.fhlmc.creditLtv.noCashOut",
+            serde_json::json!(["rateTermRefi"]),
+        ),
+        (
+            "llpa.fhlmc.creditLtv.cashOut",
+            serde_json::json!(["cashOutRefi"]),
+        ),
+        (
+            "llpa.fhlmc.features.standard",
+            serde_json::json!(["purchase", "rateTermRefi"]),
+        ),
+        (
+            "llpa.fhlmc.features.cashOut",
+            serde_json::json!(["cashOutRefi"]),
+        ),
+    ] {
+        let spec = by_key(key).unwrap_or_else(|| panic!("missing {key}"));
+        assert_eq!(
+            spec["activation"]["purposes"], purposes,
+            "{key} must declare its purpose activation gate"
+        );
+    }
+    for (key, loan_type) in [
+        ("llpa.fha.ufmip", "fha"),
+        ("llpa.va.fundingFee", "va"),
+        ("llpa.usda.guaranteeFee", "usda"),
+    ] {
+        let spec = by_key(key).unwrap_or_else(|| panic!("missing {key}"));
+        assert_eq!(
+            spec["activation"]["loanTypes"],
+            serde_json::json!([loan_type]),
+            "{key} must declare its loan-type activation gate"
+        );
+    }
+
     for key in ["llpa.homeReady.cap", "llpa.homePossible.cap"] {
         let spec = by_key(key).unwrap_or_else(|| panic!("missing compatibility no-op {key}"));
         assert_eq!(

@@ -689,6 +689,41 @@ fn cost_component_for_line(line: &AdjustmentLine, ctx: &Value) -> CostComponentL
     }
 }
 
+fn gate_dimension_matches(allowed: Option<&[String]>, actual: Option<&str>) -> bool {
+    match allowed {
+        None => true,
+        Some(values) => actual
+            .map(|actual| values.iter().any(|value| value == actual))
+            .unwrap_or(false),
+    }
+}
+
+/// Structured activation gate: dimensions AND together; within one dimension
+/// the product/loan fact may match any listed value. An absent dimension is
+/// unconstrained for backwards compatibility, while a present dimension with
+/// a missing fact cannot match.
+fn gate_matches(meta: &crate::rules::snapshot::MatrixMeta, ctx: &Value) -> bool {
+    let product = ctx.get("product");
+    let product_fact = |key: &str| product.and_then(|p| p.get(key)).and_then(Value::as_str);
+    let purpose = ctx
+        .get("loan")
+        .and_then(|loan| loan.get("purpose"))
+        .and_then(Value::as_str);
+    // Products always inject agency; the fallback preserves the original
+    // agency-gate behavior for synthetic/non-agency contexts.
+    let agency = product_fact("agency").unwrap_or("non-agency");
+    gate_dimension_matches(meta.activation_agencies.as_deref(), Some(agency))
+        && gate_dimension_matches(meta.activation_purposes.as_deref(), purpose)
+        && gate_dimension_matches(
+            meta.activation_amortization.as_deref(),
+            product_fact("amortization"),
+        )
+        && gate_dimension_matches(
+            meta.activation_loan_types.as_deref(),
+            product_fact("loanType"),
+        )
+}
+
 fn eval_matrix(
     rt: &tokio::runtime::Runtime,
     engine: &DecisionEngine,
@@ -740,37 +775,29 @@ fn eval_matrix(
             };
         }
     }
-    // Structured activation gate: a matrix declaring `activation.agencies`
-    // whose priced product's agency is not listed can never match (every row
-    // is agency-scoped), so it is waterfall-inactive without paying the
-    // engine-eval cost. This keeps warm-path scaling proportional to the
-    // matrices that can actually apply rather than the whole catalog.
-    if let Some(agencies) = &meta.activation_agencies {
-        let product_agency = ctx
-            .get("product")
-            .and_then(|p| p.get("agency"))
-            .and_then(Value::as_str)
-            .unwrap_or("non-agency");
-        if !agencies.iter().any(|a| a == product_agency) {
-            mspan.record("ok", true);
-            return AdjustmentLine {
-                matrix: meta.key.clone(),
-                economics_version: matrix_economics_version(meta),
-                priority: meta.priority,
-                status: "inactive".to_string(),
-                value: None,
-                adjustments: vec![],
-                exclusion_group: meta.exclusion_group.clone(),
-                suppressed_by: None,
-                performance: None,
-                trace: None,
-                error: None,
-                component: component.clone(),
-                program: program.clone(),
-                raw_value: None,
-                transformations: vec![],
-            };
-        }
+    // A matrix whose structured activation gate cannot match the priced
+    // product/loan is waterfall-inactive without paying the engine-eval cost.
+    // This keeps warm-path scaling proportional to the matrices that can
+    // actually apply rather than the whole catalog.
+    if !gate_matches(meta, &ctx) {
+        mspan.record("ok", true);
+        return AdjustmentLine {
+            matrix: meta.key.clone(),
+            economics_version: matrix_economics_version(meta),
+            priority: meta.priority,
+            status: "inactive".to_string(),
+            value: None,
+            adjustments: vec![],
+            exclusion_group: meta.exclusion_group.clone(),
+            suppressed_by: None,
+            performance: None,
+            trace: None,
+            error: None,
+            component: component.clone(),
+            program: program.clone(),
+            raw_value: None,
+            transformations: vec![],
+        };
     }
     match rt.block_on(engine.evaluate_serialized(meta.key.as_str(), ctx.into(), opts)) {
         Ok(out) => {
@@ -840,5 +867,89 @@ fn eval_matrix(
                 transformations: vec![],
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::rules::snapshot::MatrixMeta;
+
+    fn meta() -> MatrixMeta {
+        MatrixMeta {
+            key: "matrix.test".into(),
+            kind: "llpa".into(),
+            product_code: None,
+            priority: 100,
+            exclusion_group: None,
+            component: None,
+            cap: None,
+            rounding: None,
+            activation_agencies: None,
+            activation_purposes: None,
+            activation_amortization: None,
+            activation_loan_types: None,
+        }
+    }
+
+    fn ctx() -> Value {
+        json!({
+            "product": {
+                "agency": "fnma",
+                "amortization": "fixed",
+                "loanType": "conventional"
+            },
+            "loan": {"purpose": "purchase"}
+        })
+    }
+
+    #[test]
+    fn activation_gate_absent_dimensions_are_unconstrained() {
+        assert!(gate_matches(&meta(), &json!({})));
+    }
+
+    #[test]
+    fn activation_gate_matches_agency() {
+        let mut meta = meta();
+        meta.activation_agencies = Some(vec!["fnma".into()]);
+        assert!(gate_matches(&meta, &ctx()));
+
+        let mut other = ctx();
+        other["product"]["agency"] = json!("fhlmc");
+        assert!(!gate_matches(&meta, &other));
+    }
+
+    #[test]
+    fn activation_gate_ands_purpose_amortization_and_loan_type() {
+        let mut meta = meta();
+        meta.activation_purposes = Some(vec!["purchase".into(), "rateTermRefi".into()]);
+        meta.activation_amortization = Some(vec!["fixed".into()]);
+        meta.activation_loan_types = Some(vec!["conventional".into()]);
+        assert!(gate_matches(&meta, &ctx()));
+
+        let mut purpose = ctx();
+        purpose["loan"]["purpose"] = json!("cashOutRefi");
+        assert!(!gate_matches(&meta, &purpose));
+
+        let mut amortization = ctx();
+        amortization["product"]["amortization"] = json!("arm");
+        assert!(!gate_matches(&meta, &amortization));
+
+        let mut loan_type = ctx();
+        loan_type["product"]["loanType"] = json!("fha");
+        assert!(!gate_matches(&meta, &loan_type));
+    }
+
+    #[test]
+    fn activation_gate_missing_constrained_fact_cannot_match() {
+        let mut meta = meta();
+        meta.activation_purposes = Some(vec!["purchase".into()]);
+        assert!(!gate_matches(&meta, &json!({"product": {}})));
+
+        meta.activation_purposes = Some(vec![]);
+        assert!(
+            !gate_matches(&meta, &ctx()),
+            "an empty allow-list matches nothing"
+        );
     }
 }

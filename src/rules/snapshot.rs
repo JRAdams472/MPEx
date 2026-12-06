@@ -28,9 +28,12 @@ pub struct MatrixMeta {
     pub cap: Option<crate::rules::matrix::MatrixCap>,
     /// Post-cap rounding in the component unit.
     pub rounding: Option<crate::rules::matrix::MatrixRounding>,
-    /// Structured activation gate — when present, only the listed agency
-    /// dimensions enter the engine for this matrix.
+    /// Structured activation gate dimensions — when present, only facts
+    /// matching every listed dimension enter the engine for this matrix.
     pub activation_agencies: Option<Vec<String>>,
+    pub activation_purposes: Option<Vec<String>>,
+    pub activation_amortization: Option<Vec<String>>,
+    pub activation_loan_types: Option<Vec<String>>,
 }
 
 /// A resolved program overlay: key + validated spec. Invalid rows are
@@ -552,10 +555,18 @@ impl SnapshotStore {
                     .as_ref()
                     .and_then(|sp| sp.get("rounding"))
                     .and_then(|value| serde_json::from_value(value.clone()).ok());
-                let activation_agencies = spec
-                    .as_ref()
-                    .and_then(|sp| sp.get("activation"))
+                let activation = spec.as_ref().and_then(|sp| sp.get("activation"));
+                let activation_agencies = activation
                     .and_then(|a| a.get("agencies"))
+                    .and_then(|v| serde_json::from_value(v.clone()).ok());
+                let activation_purposes = activation
+                    .and_then(|a| a.get("purposes"))
+                    .and_then(|v| serde_json::from_value(v.clone()).ok());
+                let activation_amortization = activation
+                    .and_then(|a| a.get("amortization"))
+                    .and_then(|v| serde_json::from_value(v.clone()).ok());
+                let activation_loan_types = activation
+                    .and_then(|a| a.get("loanTypes"))
                     .and_then(|v| serde_json::from_value(v.clone()).ok());
                 MatrixMeta {
                     key,
@@ -567,6 +578,9 @@ impl SnapshotStore {
                     cap,
                     rounding,
                     activation_agencies,
+                    activation_purposes,
+                    activation_amortization,
+                    activation_loan_types,
                 }
             })
             .collect();

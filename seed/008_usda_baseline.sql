@@ -102,12 +102,15 @@ ON CONFLICT (key) WHERE status='draft' DO UPDATE SET spec=EXCLUDED.spec,updated_
 --   guarantee-fee cost magnitude; recurring annual-fee support now exists, but the
 --   average-scheduled-UPB basis still is not the canonical loan.amount basis, so the
 --   annual fee remains documented rather than approximated.
-CREATE OR REPLACE FUNCTION pg_temp.seed_simple_matrix(p_key text,p_expr text,p_value numeric,p_priority int,p_component jsonb DEFAULT NULL) RETURNS void AS $fn$
+CREATE OR REPLACE FUNCTION pg_temp.seed_simple_matrix(p_key text,p_expr text,p_value numeric,p_priority int,p_component jsonb DEFAULT NULL,p_activation jsonb DEFAULT NULL) RETURNS void AS $fn$
 DECLARE spec jsonb; jdm jsonb;
 BEGIN
   spec := jsonb_build_object('rows',jsonb_build_array(jsonb_build_object('id','match','expr',p_expr)),'cols',jsonb_build_array(jsonb_build_object('id','all','expr','true')),'cells',jsonb_build_object('match:all',p_value),'op','sum','priority',p_priority);
   IF p_component IS NOT NULL THEN
     spec := spec || jsonb_build_object('component',p_component);
+  END IF;
+  IF p_activation IS NOT NULL THEN
+    spec := spec || jsonb_build_object('activation',p_activation);
   END IF;
   jdm := jsonb_build_object('nodes',jsonb_build_array(
     jsonb_build_object('id','in','type','inputNode','name','Request'),
@@ -119,4 +122,4 @@ BEGIN
   ON CONFLICT (key) WHERE status='draft' DO UPDATE SET spec=EXCLUDED.spec,jdm=EXCLUDED.jdm,updated_at=now();
 END
 $fn$ LANGUAGE plpgsql;
-SELECT pg_temp.seed_simple_matrix('llpa.usda.guaranteeFee','true',1.0,70,'{"type":"guaranteeFee","unit":"percentOfLoanAmount","timing":"financed","payer":"borrower"}'::jsonb);
+SELECT pg_temp.seed_simple_matrix('llpa.usda.guaranteeFee','true',1.0,70,'{"type":"guaranteeFee","unit":"percentOfLoanAmount","timing":"financed","payer":"borrower"}'::jsonb,'{"loanTypes":["usda"]}'::jsonb);
