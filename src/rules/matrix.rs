@@ -37,6 +37,11 @@ pub struct MatrixSpec {
     /// Post-cap rounding in the component's declared unit.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rounding: Option<MatrixRounding>,
+    /// Descriptive source/provenance metadata. Never interpreted by the
+    /// pricing engine; carried with the immutable artifact so agency grids
+    /// remain traceable to their authoritative publication.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub metadata: Option<Value>,
 }
 
 /// Economic classification for a matrix artifact. The numeric cell values are
@@ -161,6 +166,11 @@ impl MatrixSpec {
     }
 
     fn validate(&self) -> Result<(), String> {
+        if let Some(metadata) = &self.metadata {
+            if !metadata.is_object() {
+                return Err("metadata must be an object when present".into());
+            }
+        }
         let op = self.op();
         if !OPS.contains(&op.as_str()) {
             return Err(format!("op must be one of {OPS:?}, got {op:?}"));

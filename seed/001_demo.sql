@@ -1269,11 +1269,11 @@ SELECT key, kind, product_code, status, spec::jsonb, jdm::jsonb FROM (VALUES
   "rows": [
     {
       "id": "hi",
-      "expr": "borrower.creditScore >= 740"
+      "expr": "(product.agency ?? 'non-agency') != 'fnma' and borrower.creditScore >= 740"
     },
     {
       "id": "mid",
-      "expr": "borrower.creditScore >= 700 and borrower.creditScore < 740"
+      "expr": "(product.agency ?? 'non-agency') != 'fnma' and borrower.creditScore >= 700 and borrower.creditScore < 740"
     }
   ],
   "cols": [
@@ -1325,22 +1325,22 @@ SELECT key, kind, product_code, status, spec::jsonb, jdm::jsonb FROM (VALUES
         "rules": [
           {
             "_id": "hi:ltv80",
-            "i1": "(borrower.creditScore >= 740) and (loan.ltv <= 80)",
+            "i1": "((product.agency ?? 'non-agency') != 'fnma' and borrower.creditScore >= 740) and (loan.ltv <= 80)",
             "o1": "-0.25"
           },
           {
             "_id": "hi:ltv90",
-            "i1": "(borrower.creditScore >= 740) and (loan.ltv <= 90)",
+            "i1": "((product.agency ?? 'non-agency') != 'fnma' and borrower.creditScore >= 740) and (loan.ltv <= 90)",
             "o1": "0.0"
           },
           {
             "_id": "mid:ltv80",
-            "i1": "(borrower.creditScore >= 700 and borrower.creditScore < 740) and (loan.ltv <= 80)",
+            "i1": "((product.agency ?? 'non-agency') != 'fnma' and borrower.creditScore >= 700 and borrower.creditScore < 740) and (loan.ltv <= 80)",
             "o1": "-0.125"
           },
           {
             "_id": "mid:ltv90",
-            "i1": "(borrower.creditScore >= 700 and borrower.creditScore < 740) and (loan.ltv <= 90)",
+            "i1": "((product.agency ?? 'non-agency') != 'fnma' and borrower.creditScore >= 700 and borrower.creditScore < 740) and (loan.ltv <= 90)",
             "o1": "0.25"
           }
         ]

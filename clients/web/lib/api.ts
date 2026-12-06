@@ -456,6 +456,8 @@ export interface MatrixSpec {
   cap?: MatrixCap;
   /** Post-cap rounding in the component unit. */
   rounding?: MatrixRounding;
+  /** Non-evaluated source/provenance metadata preserved with the artifact. */
+  metadata?: Record<string, unknown>;
 }
 
 export interface ProgramSpec {

@@ -47,9 +47,10 @@ The test lane is additive because fixtures often depend on the same live rules/r
 | `homeReady` | FNMA | Executable/variant-producing overlay sourced to Selling Guide B5-6 and the Eligibility/LLPA matrices. Income, occupancy, purpose, >95% behavior, and LLPA waiver scope documented in `docs/agency-fnma-source-notes.md`. |
 | `refiNow` | FNMA | Executable/variant-producing overlay sourced to the official RefiNow matrix and LL 2021-10. Cash-out-dollar, non-occupant, valuation, borrower-identity, and delivery facts remain gaps. |
 | `homeStyleRenovation` | FNMA | Manual variant overlay; executable scope where canonical facts exist. Renovation escrow/draw/completion workflow is process-only. |
-| `homeStyleEnergy` | FNMA | Process-heavy manual variant; standalone retired/ambiguous content is not invented. Documented as supported-through-renovation/process-only in FNMA notes. |
+| `homeStyleEnergy` | FNMA | Process-heavy manual variant; standalone retired/ambiguous eligibility content is not invented. The authoritative fixed $500 LLPA credit is represented as a program-scoped cost component. |
 | `mhAdvantage` | FNMA | Manufactured-housing variant. Sticker/label certification is an input gap; executable manufactured-home class and matrix constraints remain in base/overlay. |
-| `fnmaHighBalance` | FNMA | Mandatory high-balance layer. Uses published LLPA magnitudes where modeled; county/unit ceilings are external reference-data gaps. |
+| `fnmaHighBalance` | FNMA | Mandatory high-balance layer. Uses published fixed/ARM LLPA magnitudes through `llpa.fnma.highBalance.adder`; county/unit ceilings are external reference-data gaps. |
+| `fnmaFirstTimeHomebuyerLlpaWaiver` | FNMA | Mandatory automatic waiver feature for the executable <=100% AMI first-time-buyer purchase branch of LLPA Matrix page 5. The <=120% high-cost-area branch and minimum-MI coverage-option input are documented gaps. |
 | `temporaryBuydown` | FNMA/shared mechanics | Agency-constrained buydown feature. Subsidy accounting and economics remain a later pricing-phase item. |
 | `homePossible`, `homeOne`, `refiPossible` | FHLMC | Variant-producing affordability/refinance overlays sourced to Guide chapters 4501/4605/4302. Indicator Score selection, Affordable Second, and non-occupant facts are documented gaps. |
 | `choiceRenovation`, `choiceHome`, `greenChoice` | FHLMC | Manual/conditional variant overlays sourced to chapters 4607/5703.12/4606. Completion, certification, appraisal, escrow, and project-review work remains process-only. |
@@ -65,10 +66,14 @@ The test lane is additive because fixtures often depend on the same live rules/r
 | Matrix/key group | Disposition and source |
 | --- | --- |
 | `limits.conforming` | Shared baseline conforming limit reference value. County-level high-cost limits are external reference data and remain a gap. |
-| `llpa.fico-ltv` | Legacy representative FICO/LTV adjustment grid retained for pricing mechanics and tests; not represented as a current agency-published complete grid. |
-| `llpa.fnma.highBalance.adder` | FNMA LLPA Matrix high-balance percentage magnitudes, sign-inverted for MPEx price adjustments. Sparse publication scope is intentional. |
+| `llpa.fico-ltv` | Legacy representative FICO/LTV adjustment grid retained for pricing mechanics and non-FNMA regression tests; it is explicitly scoped away from FNMA products and is not represented as a current agency-published complete grid. |
+| `llpa.fnma.creditLtv.*` | Complete FNMA purchase, limited-cash-out, and cash-out representative-credit-score/LTV grids from LLPA Matrix 2026-09-30 pages 2-4. Positive source charges are sign-inverted MPEx price adjustments; purchase/limited-cash-out apply only above 15-year terms while cash-out applies to all terms. |
+| `llpa.fnma.features.*` | FNMA ARM, condo, investment/second-home, unit-count, and subordinate-financing LLPAs from LLPA Matrix pages 2-4. Rows are cumulative and share the `fnmaLlpa` waiver group. Detached condo, co-op, Community Seconds, and student-loan cash-out footnote exceptions remain canonical-input gaps. |
+| `llpa.fnma.feature.manufacturedHome` | Flat 0.500% manufactured-home LLPA. It uses the separate `fnmaManufacturedHome` group so MH Advantage suppresses only the official footnote exception. |
+| `llpa.fnma.highBalance.adder` | FNMA LLPA Matrix high-balance fixed/ARM percentage magnitudes, sign-inverted for MPEx price adjustments and overlay-scoped through mandatory `fnmaHighBalance`. Sparse cash-out columns above 80% are intentional. |
+| `llpa.fnma.credit.*` | Source-faithful fixed-dollar investor credit cost components: HomeReady housing counseling ($500), HomeReady very-low-income first-time purchase ($2,500), and HomeStyle Energy ($500). They do not affect note price. RefiNow/HomePath appraisal-delivery credits remain input gaps. |
 | `llpa.highBalance.adder` | Legacy non-agency/test high-balance matrix retained for fixture compatibility. |
-| `llpa.homeReady.cap`, `llpa.homePossible.cap` | Retired compatibility no-ops. The prior invented negative caps were not agency-faithful; empty draft artifacts preserve convergence without touching immutable history. The FNMA notes explain why orphaned/invented HomeReady cap content must not become an always-on substitute for the agency LLPA waiver. |
+| `llpa.homeReady.cap`, `llpa.homePossible.cap` | Neutralized compatibility rows. The prior invented negative caps were not agency-faithful; empty compatibility artifacts preserve convergence without touching immutable history. The FNMA notes explain why orphaned/invented cap content must not become an always-on substitute for the agency LLPA waiver. |
 | `llpa.term.conv30` | Exact-term pricing-mechanics fixture for legacy CONV30 regression coverage; test-lane content, not agency guidance. |
 | `llpa.fha.ufmip` | Representative upfront mortgage-insurance pricing artifact. Recurring annual MIP is explicitly not represented as a one-time price scalar. |
 | `llpa.va.fundingFee`, `llpa.vaIrrrl.fundingFee` | Representative VA funding-fee artifacts. Exact borrower-specific funding-fee economics and exemption logic remain later pricing/input work. |

@@ -322,6 +322,11 @@ then `rounding` (`nearest`, `up`, `down`; nearest breaks ties away from zero).
 The waterfall records `rawValue` plus generic `transformations[]` entries so a
 cap or rounding step is auditable without changing the compiled JDM.
 
+Matrix specs may also carry object-valued `metadata` for source/provenance
+notes. Metadata is immutable artifact context, is preserved by the matrix
+editor, and is never interpreted by the pricing engine; economics must remain
+in executable fields rather than free-text provenance.
+
 `costComponents[]` normalizes each applied matrix with type, direction,
 unit, timing, payer/recurrence/payment-effect, amount in the declared unit,
 and `amountUsd` when the unit is convertible using canonical `loan.amount`.
