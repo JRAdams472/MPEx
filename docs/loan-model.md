@@ -160,6 +160,20 @@ Rules reference paths like `loan.ltv`, `property.occupancy`,
   schema-coverage fixture, not a realistic borrower scenario. It proves parse,
   type-validation, and ZEN visibility for the canonical facts.
 
+### FHA/TOTAL and streamline extension facts
+
+`underwriting.path` accepts source strings such as `total`, `totalScorecard`, or
+`fhaTotal` in addition to the normalized manual/DU/LPA/streamline vocabulary.
+`identityOfInterestException` and caller-attested `compensatingFactors` are
+facts; document adjudication remains outside evaluation. FHA inputs
+`fhaUpfrontMipFinanced`, `documentedHomeImprovementUse`,
+`debtConsolidationCashOut`, `property.energyEfficientHome`,
+`borrower.hasNonOccupyingCoBorrower`, and
+`borrower.nonOccupyingCoBorrowerFamilyMember` make agency overlays explicit.
+`transaction.refinanceBenefit` may also carry `netTangibleBenefit`,
+`termReductionMonths`, and `paymentIncreaseAmount` as upstream underwriting
+facts; MPEx does not infer combined-rate benefit without rate/MIP context.
+
 ## Evaluation-injected product context and term bucketing
 
 The caller submits loan/scenario attributes only. During per-product evaluation

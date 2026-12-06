@@ -53,7 +53,7 @@ async fn post(app: &Router, uri: &str, body: Value) -> Value {
 fn loan(loan_type: &str, purpose: &str) -> Value {
     json!({
         "loan": {"purpose": purpose, "type": loan_type, "amount": 350000,
-                 "termMonths": 360, "amortization": "fixed", "ltv": 96.0, "dti": 36, "units": 1},
+                 "termMonths": 360, "amortization": "fixed", "ltv": 96.0, "dti": 36, "totalDti": 36, "housingExpenseRatio": 24, "units": 1},
         "property": {"type": "sfr", "occupancy": "primary", "state": "TX"},
         "borrower": {"creditScore": 700, "amiRatio": 75},
         "scenario": {"lockTermDays": 30}
@@ -107,6 +107,8 @@ async fn seeded_catalog_has_agency_dimension_and_overlay_catalog() {
         "fha203k",
         "fha203h",
         "fha247248",
+        "fha247",
+        "fha248",
         "vaStandard",
         "vaIrrrl",
         "vaEem",
@@ -1100,6 +1102,7 @@ async fn fha_streamline_suppresses_standard_fico_rule() {
     let mut l = loan("fha", "streamlineRefi");
     l["borrower"]["creditScore"] = json!(500);
     l["existingLoan"] = json!({"agency": "fha", "monthsSeasoned": 12});
+    l["transaction"] = json!({"refinanceBenefit": {"netTangibleBenefit": true}});
     let report = post(
         &app,
         "/api/evaluate/eligibility",
@@ -1148,4 +1151,145 @@ async fn usda_arm_request_is_ineligible_because_no_arm_curve_exists() {
     .await
     .unwrap();
     assert_eq!(usda_arm_count, 0, "no USDA ARM curve is seeded");
+}
+
+#[tokio::test]
+async fn fha_identity_ratio_and_arm_variant_rules_are_source_aligned() {
+    let Ok(url) = std::env::var("DATABASE_URL") else {
+        return;
+    };
+    let pool = PgPool::connect(&url).await.unwrap();
+    let app = app_with_seed(&pool).await;
+
+    let mut l = loan("fha", "purchase");
+    l["loan"]["ltv"] = json!(90.0);
+    l["underwriting"] = json!({"identityOfInterest": true});
+    let report = post(
+        &app,
+        "/api/evaluate/eligibility",
+        json!({"loan": l, "asOf": "draft"}),
+    )
+    .await;
+    let row = outcome(&report, "FHA30").unwrap();
+    assert!(row["reasons"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|r| r["id"] == "ltv.max.identityofinterest"));
+
+    let mut excepted = loan("fha", "purchase");
+    excepted["loan"]["ltv"] = json!(90.0);
+    excepted["underwriting"] =
+        json!({"identityOfInterest": true, "identityOfInterestException": "tenantPurchase6Months"});
+    let report = post(
+        &app,
+        "/api/evaluate/eligibility",
+        json!({"loan": excepted, "asOf": "draft"}),
+    )
+    .await;
+    let row = outcome(&report, "FHA30").unwrap();
+    assert!(!row["reasons"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|r| r["id"] == "ltv.max.identityofinterest"));
+
+    let mut ratio = loan("fha", "purchase");
+    ratio["loan"]["housingExpenseRatio"] = json!(38.0);
+    ratio["loan"]["totalDti"] = json!(36.0);
+    let report = post(
+        &app,
+        "/api/evaluate/eligibility",
+        json!({"loan": ratio, "asOf": "draft"}),
+    )
+    .await;
+    let row = outcome(&report, "FHA30").unwrap();
+    assert!(row["reasons"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|r| r["id"] == "ratio.pti.max"));
+
+    let mut total = loan("fha", "purchase");
+    total["loan"]["housingExpenseRatio"] = json!(38.0);
+    total["underwriting"] = json!({"path": "total", "ausRecommendation": "accept"});
+    let report = post(
+        &app,
+        "/api/evaluate/eligibility",
+        json!({"loan": total, "asOf": "draft"}),
+    )
+    .await;
+    let row = outcome(&report, "FHA30").unwrap();
+    assert!(!row["reasons"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|r| r["id"] == "ratio.pti.max"));
+
+    let mut arm = loan("fha", "purchase");
+    arm["loan"]["amortization"] = json!("arm");
+    arm["loan"]["arm"] = json!({"initialFixedMonths": 84, "index": "SOFR"});
+    let report = post(
+        &app,
+        "/api/evaluate/eligibility",
+        json!({"loan": arm, "asOf": "draft"}),
+    )
+    .await;
+    let row = outcome(&report, "FHA7ARM").unwrap();
+    assert!(row["eligible"].as_bool().unwrap(), "FHA7ARM outcome: {row}");
+    assert!(outcome(&report, "FHA5ARM").unwrap()["reasons"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|r| r["id"] == "arm.fixedmonths"));
+}
+
+#[tokio::test]
+async fn fha_mip_components_and_section_247_costs_are_transparent() {
+    let Ok(url) = std::env::var("DATABASE_URL") else {
+        return;
+    };
+    let pool = PgPool::connect(&url).await.unwrap();
+    let app = app_with_seed(&pool).await;
+
+    let report = price_fnma(&app, loan("fha", "purchase"), &["FHA30"]).await;
+    let line = priced_line(&report, "FHA30");
+    let ufmip = cost_line(line, "llpa.fha.ufmip").expect("ufmip");
+    assert_eq!(ufmip["amount"], json!(1.75));
+    assert_eq!(ufmip["amountUsd"], json!(6125.0));
+    assert_eq!(ufmip["timing"], json!("financed"));
+    let annual = cost_line(line, "llpa.fha.annualMipTerm").expect("term annual mip");
+    assert_eq!(annual["amount"], json!(0.55));
+    assert_close(
+        annual["amountUsd"].as_f64().unwrap(),
+        1925.0,
+        "annual mip dollars",
+    );
+    assert_eq!(annual["timing"], json!("recurring"));
+    assert_eq!(annual["recurrence"], json!("monthly"));
+
+    let mut short = loan("fha", "purchase");
+    short["loan"]["termMonths"] = json!(180);
+    short["loan"]["ltv"] = json!(80.0);
+    let report = price_fnma(&app, short, &["FHA15"]).await;
+    let line = priced_line(&report, "FHA15");
+    let annual = cost_line(line, "llpa.fha.annualMip11yr").expect("11-year annual mip");
+    assert_eq!(annual["amount"], json!(0.15));
+    assert_eq!(annual["amountUsd"], json!(525.0));
+
+    let mut s247 = loan("fha", "purchase");
+    s247["property"]["state"] = json!("HI");
+    s247["property"]["leasehold"] = json!(true);
+    s247["transaction"] = json!({"fhaUpfrontMipFinanced": true});
+    s247["scenario"]["programs"] = json!(["fha247"]);
+    let report = price_fnma(&app, s247, &["FHA30"]).await;
+    let line = priced_line(&report, "FHA30");
+    assert_eq!(
+        matrix_line(line, "llpa.fha.ufmip")["status"],
+        json!("suppressed")
+    );
+    assert!(cost_line(line, "llpa.fha.annualMipTerm").is_none());
+    let premium = cost_line(line, "llpa.fha.s247.ufmip.financed").expect("section 247 premium");
+    assert_eq!(premium["amount"], json!(3.8));
+    assert_eq!(premium["amountUsd"], json!(13300.0));
 }

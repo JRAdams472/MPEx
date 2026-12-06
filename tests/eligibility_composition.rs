@@ -101,7 +101,7 @@ fn verdict<'a>(
 fn loan(overrides: Value) -> Value {
     let mut base = json!({
         "loan": {"purpose": "purchase", "type": "conventional", "amount": 450000,
-                 "termMonths": 360, "amortization": "fixed", "ltv": 80.0, "dti": 36, "units": 1},
+                 "termMonths": 360, "amortization": "fixed", "ltv": 80.0, "dti": 36, "totalDti": 36, "housingExpenseRatio": 24, "units": 1},
         "property": {"type": "sfr", "occupancy": "primary", "state": "TX"},
         "borrower": {"creditScore": 740},
         "scenario": {"lockTermDays": 30}
