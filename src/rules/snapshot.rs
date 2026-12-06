@@ -28,6 +28,9 @@ pub struct MatrixMeta {
     pub cap: Option<crate::rules::matrix::MatrixCap>,
     /// Post-cap rounding in the component unit.
     pub rounding: Option<crate::rules::matrix::MatrixRounding>,
+    /// Structured activation gate — when present, only the listed agency
+    /// dimensions enter the engine for this matrix.
+    pub activation_agencies: Option<Vec<String>>,
 }
 
 /// A resolved program overlay: key + validated spec. Invalid rows are
@@ -549,6 +552,11 @@ impl SnapshotStore {
                     .as_ref()
                     .and_then(|sp| sp.get("rounding"))
                     .and_then(|value| serde_json::from_value(value.clone()).ok());
+                let activation_agencies = spec
+                    .as_ref()
+                    .and_then(|sp| sp.get("activation"))
+                    .and_then(|a| a.get("agencies"))
+                    .and_then(|v| serde_json::from_value(v.clone()).ok());
                 MatrixMeta {
                     key,
                     kind,
@@ -558,6 +566,7 @@ impl SnapshotStore {
                     component,
                     cap,
                     rounding,
+                    activation_agencies,
                 }
             })
             .collect();

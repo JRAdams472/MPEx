@@ -740,6 +740,38 @@ fn eval_matrix(
             };
         }
     }
+    // Structured activation gate: a matrix declaring `activation.agencies`
+    // whose priced product's agency is not listed can never match (every row
+    // is agency-scoped), so it is waterfall-inactive without paying the
+    // engine-eval cost. This keeps warm-path scaling proportional to the
+    // matrices that can actually apply rather than the whole catalog.
+    if let Some(agencies) = &meta.activation_agencies {
+        let product_agency = ctx
+            .get("product")
+            .and_then(|p| p.get("agency"))
+            .and_then(Value::as_str)
+            .unwrap_or("non-agency");
+        if !agencies.iter().any(|a| a == product_agency) {
+            mspan.record("ok", true);
+            return AdjustmentLine {
+                matrix: meta.key.clone(),
+                economics_version: matrix_economics_version(meta),
+                priority: meta.priority,
+                status: "inactive".to_string(),
+                value: None,
+                adjustments: vec![],
+                exclusion_group: meta.exclusion_group.clone(),
+                suppressed_by: None,
+                performance: None,
+                trace: None,
+                error: None,
+                component: component.clone(),
+                program: program.clone(),
+                raw_value: None,
+                transformations: vec![],
+            };
+        }
+    }
     match rt.block_on(engine.evaluate_serialized(meta.key.as_str(), ctx.into(), opts)) {
         Ok(out) => {
             let result = &out["result"];
