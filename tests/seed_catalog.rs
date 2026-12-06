@@ -69,6 +69,7 @@ async fn seeded_program_inventory_has_explicit_source_provenance() {
         "choiceHome",
         "greenChoice",
         "superConforming",
+        "fhlmcTemporaryBuydown",
         "fha203b",
         "fhaStreamline",
         "fha203k",
@@ -96,6 +97,38 @@ async fn seeded_program_inventory_has_explicit_source_provenance() {
         assert!(
             document.as_deref().is_some_and(|v| !v.is_empty()),
             "{key} missing metadata.source.document"
+        );
+        let (spec,): (serde_json::Value,) =
+            sqlx::query_as("SELECT spec FROM programs WHERE key = $1 AND status = 'draft'")
+                .bind(key)
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        mpex::rules::program::ProgramSpec::parse(&spec, key)
+            .unwrap_or_else(|err| panic!("seeded program {key} does not validate: {err}"));
+    }
+
+    for key in [
+        "homePossible",
+        "homeOne",
+        "refiPossible",
+        "choiceRenovation",
+        "choiceHome",
+        "greenChoice",
+        "superConforming",
+        "fhlmcTemporaryBuydown",
+    ] {
+        let gap_count: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM programs p, jsonb_array_elements_text(p.spec->'metadata'->'inputGaps') gap
+             WHERE p.key = $1 AND p.status = 'draft'",
+        )
+        .bind(key)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert!(
+            gap_count > 0,
+            "{key} must explicitly classify residual input gaps"
         );
     }
 
