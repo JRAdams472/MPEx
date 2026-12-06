@@ -595,11 +595,18 @@ async fn v2_fhlmc_program_feature_golden_matrix() {
     request["constraints"] = json!({"products": ["FHLMC30"], "executionPaths": ["lpa", "manual"]});
     let report = post(&app, "/api/evaluate/product-search", request).await;
     assert_eq!(
-        outcome(&report, "FHLMC30:lpa@homeOne").unwrap()["status"],
+        outcome(
+            &report,
+            "FHLMC30:lpa@fhlmcFirstTimeHomebuyerCreditFeeCap+homeOne"
+        )
+        .unwrap()["status"],
         "eligible"
     );
-    let manual_home_one =
-        outcome(&report, "FHLMC30:manual@homeOne").expect("manual HomeOne variant");
+    let manual_home_one = outcome(
+        &report,
+        "FHLMC30:manual@fhlmcFirstTimeHomebuyerCreditFeeCap+homeOne",
+    )
+    .expect("manual HomeOne variant");
     assert!(manual_home_one["requiredInputs"]
         .as_array()
         .unwrap()
@@ -615,7 +622,11 @@ async fn v2_fhlmc_program_feature_golden_matrix() {
     let mut request = search_request_v2(standard_ratio);
     request["constraints"] = json!({"products": ["FHLMC30"], "executionPaths": ["lpa"]});
     let report = post(&app, "/api/evaluate/product-search", request).await;
-    assert!(outcome(&report, "FHLMC30:lpa@homeOne").unwrap()["reasons"]
+    assert!(outcome(
+        &report,
+        "FHLMC30:lpa@fhlmcFirstTimeHomebuyerCreditFeeCap+homeOne"
+    )
+    .unwrap()["reasons"]
         .as_array()
         .unwrap()
         .iter()
@@ -862,17 +873,23 @@ async fn v2_fhlmc_program_feature_golden_matrix() {
     request["constraints"] = json!({"products": ["FHLMC5ARM"], "executionPaths": ["lpa"]});
     let report = post(&app, "/api/evaluate/product-search", request).await;
     assert_eq!(
-        outcome(&report, "FHLMC5ARM:lpa@choiceHome").unwrap()["status"],
+        outcome(
+            &report,
+            "FHLMC5ARM:lpa@choiceHome+fhlmcDutyToServeCreditFeeCap"
+        )
+        .unwrap()["status"],
         "eligible",
         "CHOICEHome permits 5/6 ARMs when not combined with fixed-only programs"
     );
-    assert!(
-        outcome(&report, "FHLMC5ARM:lpa@homePossible").unwrap()["reasons"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|r| r["id"] == "arm.manufactured")
-    );
+    assert!(outcome(
+        &report,
+        "FHLMC5ARM:lpa@fhlmcDutyToServeCreditFeeCap+homePossible"
+    )
+    .unwrap()["reasons"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|r| r["id"] == "arm.manufactured"));
 
     let mut non_choice_home_one = choice.clone();
     for field in ["ltv", "cltv", "hcltv", "tltv"] {
@@ -883,6 +900,8 @@ async fn v2_fhlmc_program_feature_golden_matrix() {
     let mut request = search_request_v2(non_choice_home_one);
     request["constraints"] = json!({"products": ["FHLMC30"], "executionPaths": ["lpa"]});
     let report = post(&app, "/api/evaluate/product-search", request).await;
+    // amiRatio stays at 105 here, so neither credit fee cap attaches and the
+    // bare HomeOne variant key is correct.
     assert!(outcome(&report, "FHLMC30:lpa@homeOne").unwrap()["reasons"]
         .as_array()
         .unwrap()

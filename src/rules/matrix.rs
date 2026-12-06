@@ -42,6 +42,13 @@ pub struct MatrixSpec {
     /// remain traceable to their authoritative publication.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub metadata: Option<Value>,
+    /// Cheap structured activation gate. When a declared dimension
+    /// (`agencies`, `purposes`, `amortization`, or `loanTypes`) does not match
+    /// the priced product/loan, the matrix is waterfall-inactive without
+    /// entering the engine — scaling the warm path with the matrices that can
+    /// actually apply rather than the whole catalog.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub activation: Option<Value>,
 }
 
 /// Economic classification for a matrix artifact. The numeric cell values are
