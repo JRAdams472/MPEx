@@ -30,6 +30,7 @@
     "aduCount": 1,
     "leasehold": false,
     "declaredDisasterArea": true,
+    "energyEfficientHome": true,
     "disasterType": "femaMajor"
   },
   "borrower": {
@@ -50,17 +51,26 @@
       "entitlementUsed": 0,
       "coeStatus": "confirmed",
       "fundingFeeExempt": false
-    }
+    },
+    "hasNonOccupyingCoBorrower": false,
+    "nonOccupyingCoBorrowerFamilyMember": false
   },
   "scenario": {
     "lockTermDays": 30,
-    "programs": ["homeReady"]
+    "programs": [
+      "homeReady"
+    ]
   },
   "underwriting": {
     "path": "du",
     "ausRecommendation": "approveEligible",
     "identityOfInterest": false,
-    "tenantLandlordRelationship": false
+    "tenantLandlordRelationship": false,
+    "identityOfInterestException": "tenantPurchase6Months",
+    "compensatingFactors": [
+      "cashReserves",
+      "residualIncome"
+    ]
   },
   "transaction": {
     "temporaryBuydown": {
@@ -70,11 +80,17 @@
     },
     "renovationCost": 28000,
     "renovationType": "standard",
+    "fhaUpfrontMipFinanced": true,
+    "documentedHomeImprovementUse": false,
+    "debtConsolidationCashOut": false,
     "energyImprovementCost": 6500,
     "refinanceBenefit": {
       "rateReductionPercent": 0.75,
       "paymentReductionAmount": 224.75,
-      "paymentReductionPercent": 10.7
+      "paymentReductionPercent": 10.7,
+      "netTangibleBenefit": true,
+      "termReductionMonths": 36,
+      "paymentIncreaseAmount": 25.0
     }
   },
   "existingLoan": {

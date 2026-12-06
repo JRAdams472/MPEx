@@ -54,7 +54,7 @@ fn loan(term_months: u32, credit_score: u32) -> Value {
     json!({
         "loan": {"purpose": "rateTermRefi", "type": "conventional", "amount": 400000,
                  "termMonths": term_months, "amortization": "fixed", "ltv": 75.0,
-                 "dti": 36, "units": 1},
+                 "dti": 36, "totalDti": 36, "housingExpenseRatio": 24, "units": 1},
         "property": {"type": "sfr", "occupancy": "primary", "state": "TX"},
         "borrower": {"creditScore": credit_score},
         "scenario": {"lockTermDays": 30}

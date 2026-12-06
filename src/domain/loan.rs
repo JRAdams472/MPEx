@@ -91,6 +91,8 @@ pub struct PropertySection {
     pub manufactured_home_class: Option<String>,
     pub adu_count: Option<u32>,
     pub leasehold: Option<bool>,
+    /// Caller/source-certified energy-efficient-home eligibility fact.
+    pub energy_efficient_home: Option<bool>,
     pub declared_disaster_area: Option<bool>,
     /// Disaster classification supplied by the source data (for example
     /// femaMajor, femaEmergency, state, local, or a future source string).
@@ -119,6 +121,10 @@ pub struct BorrowerSection {
     pub escrow_waiver: Option<bool>,
     pub homeownership_education_complete: Option<bool>,
     pub housing_counseling_complete: Option<bool>,
+    /// Whether any co-borrower will not occupy the property.
+    pub has_non_occupying_co_borrower: Option<bool>,
+    /// Family-relationship fact used by agency non-occupying borrower exceptions.
+    pub non_occupying_co_borrower_family_member: Option<bool>,
     pub va: Option<VaBorrowerFacts>,
     #[serde(flatten)]
     pub extra: Map<String, Value>,
@@ -142,6 +148,10 @@ pub struct UnderwritingSection {
     pub aus_recommendation: Option<AusRecommendation>,
     pub identity_of_interest: Option<bool>,
     pub tenant_landlord_relationship: Option<bool>,
+    /// Documented exception classification supplied by the source system.
+    pub identity_of_interest_exception: Option<String>,
+    /// Caller-attested compensating-factor classifications for manual underwriting.
+    pub compensating_factors: Option<Vec<String>>,
     #[serde(flatten)]
     pub extra: Map<String, Value>,
 }
@@ -156,6 +166,12 @@ pub struct TransactionSection {
     /// nonStructural); unknown future strings pass through as data.
     pub renovation_type: Option<String>,
     pub energy_improvement_cost: Option<f64>,
+    /// Whether an FHA upfront premium is financed (true) or paid in cash (false).
+    pub fha_upfront_mip_financed: Option<bool>,
+    /// Cash-out proceeds use attestation for program-specific home-improvement tiers.
+    pub documented_home_improvement_use: Option<bool>,
+    /// Whether cash-out proceeds are used for debt consolidation.
+    pub debt_consolidation_cash_out: Option<bool>,
     pub refinance_benefit: Option<RefinanceBenefitInputs>,
     #[serde(flatten)]
     pub extra: Map<String, Value>,
@@ -179,6 +195,11 @@ pub struct RefinanceBenefitInputs {
     pub rate_reduction_percent: Option<f64>,
     pub payment_reduction_amount: Option<f64>,
     pub payment_reduction_percent: Option<f64>,
+    /// Caller/upstream net-tangible-benefit determination for agency streamline rules.
+    pub net_tangible_benefit: Option<bool>,
+    pub term_reduction_months: Option<u32>,
+    /// Increase in combined principal, interest, and mortgage-insurance payment.
+    pub payment_increase_amount: Option<f64>,
     #[serde(flatten)]
     pub extra: Map<String, Value>,
 }
