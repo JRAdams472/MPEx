@@ -472,6 +472,84 @@ async fn v2_mandatory_high_balance_layers_across_every_variant() {
             .any(|program| program == "fnmaHighBalance")));
 }
 
+#[tokio::test]
+async fn v2_fnma_program_feature_golden_matrix() {
+    let Ok(url) = std::env::var("DATABASE_URL") else {
+        return;
+    };
+    let pool = PgPool::connect(&url).await.unwrap();
+    let app = app_with_seed(&pool).await;
+
+    let mut purchase = common_refinance();
+    purchase["loan"]["purpose"] = json!("purchase");
+    purchase["loan"]["ltv"] = json!(80.0);
+    purchase["borrower"]["creditScore"] = json!(740);
+    purchase["property"]["occupancy"] = json!("primary");
+    let mut request = search_request_v2(purchase.clone());
+    request["constraints"] = json!({"products": ["FNMA30", "FNMA5ARM"], "executionPaths": ["du"]});
+    let report = post(&app, "/api/evaluate/product-search", request).await;
+    assert_eq!(outcome(&report, "FNMA30:du").unwrap()["status"], "eligible");
+    assert!(
+        outcome(&report, "FNMA5ARM:du").is_some(),
+        "wide-open search derives ARM product dimensions"
+    );
+
+    let mut cashout = purchase.clone();
+    cashout["loan"]["purpose"] = json!("cashOutRefi");
+    let mut request = search_request_v2(cashout);
+    request["constraints"] = json!({"products": ["FNMA30"], "executionPaths": ["du"]});
+    let report = post(&app, "/api/evaluate/product-search", request).await;
+    assert_eq!(
+        outcome(&report, "FNMA30:du").unwrap()["status"],
+        "eligible",
+        "80% primary cash-out remains inside the DU matrix"
+    );
+
+    let mut buydown = purchase.clone();
+    buydown["transaction"] =
+        json!({"temporaryBuydown": {"type": "3-2-1", "termMonths": 48, "fundingSource": "seller"}});
+    let mut request = search_request_v2(buydown);
+    request["constraints"] = json!({"products": ["FNMA30"], "executionPaths": ["du"]});
+    let report = post(&app, "/api/evaluate/product-search", request).await;
+    let row = outcome(&report, "FNMA30:du@temporaryBuydown").expect("buydown variant");
+    assert!(row["reasons"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|r| r["id"] == "buydown.term.max"));
+
+    for (program, transaction, property) in [
+        (
+            "mhAdvantage",
+            json!({}),
+            json!({"type": "manufactured", "occupancy": "primary", "state": "TX"}),
+        ),
+        (
+            "homeStyleRenovation",
+            json!({"renovationCost": 50000}),
+            json!({"type": "sfr", "occupancy": "primary", "state": "TX"}),
+        ),
+        (
+            "homeStyleEnergy",
+            json!({"energyImprovementCost": 10000}),
+            json!({"type": "sfr", "occupancy": "primary", "state": "TX"}),
+        ),
+    ] {
+        let mut facts = purchase.clone();
+        facts["transaction"] = transaction;
+        facts["property"] = property;
+        let mut request = search_request_v2(facts);
+        request["constraints"] = json!({"products": ["FNMA30"], "executionPaths": ["du"]});
+        let report = post(&app, "/api/evaluate/product-search", request).await;
+        let key = format!("FNMA30:du@{program}");
+        assert!(
+            outcome(&report, &key).is_some(),
+            "missing {key}; keys {}",
+            result_keys(&report).join(",")
+        );
+    }
+}
+
 fn variant_test_program(code: &str, conflicts_with: &[&str]) -> Value {
     json!({
         "code": code,
