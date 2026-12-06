@@ -70,6 +70,8 @@ async fn seeded_program_inventory_has_explicit_source_provenance() {
         "greenChoice",
         "superConforming",
         "fhlmcTemporaryBuydown",
+        "fhlmcFirstTimeHomebuyerCreditFeeCap",
+        "fhlmcDutyToServeCreditFeeCap",
         "fha203b",
         "fhaStreamline",
         "fha203k",
@@ -117,6 +119,8 @@ async fn seeded_program_inventory_has_explicit_source_provenance() {
         "greenChoice",
         "superConforming",
         "fhlmcTemporaryBuydown",
+        "fhlmcFirstTimeHomebuyerCreditFeeCap",
+        "fhlmcDutyToServeCreditFeeCap",
     ] {
         let gap_count: i64 = sqlx::query_scalar(
             "SELECT count(*) FROM programs p, jsonb_array_elements_text(p.spec->'metadata'->'inputGaps') gap

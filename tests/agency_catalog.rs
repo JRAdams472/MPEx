@@ -639,6 +639,457 @@ async fn fnma_waivers_and_fixed_dollar_credits_have_component_provenance() {
     );
 }
 
+// ---------------------------------------------------------------------------
+// MPE-420 Phase 8: Freddie Mac Exhibit 19/19A pricing goldens.
+// Sources: Exhibit 19, Credit Fees (settlement dates on/after 2026-10-01,
+// Bulletin 2026-15); Exhibit 19A, Credit Fee Cap Eligibility Criteria.
+
+fn fhlmc_price_loan(purpose: &str) -> Value {
+    json!({
+        "loan": {"purpose": purpose, "type": "conventional", "amount": 350000,
+                 "termMonths": 360, "amortization": "fixed", "ltv": 80.0, "cltv": 80.0,
+                 "tltv": 80.0, "hcltv": 80.0, "dti": 36, "totalDti": 36, "units": 1},
+        "property": {"type": "sfr", "occupancy": "primary", "state": "TX"},
+        "borrower": {"creditScore": 740, "amiRatio": 105, "firstTimeBuyer": false},
+        "scenario": {"lockTermDays": 30}
+    })
+}
+
+#[tokio::test]
+async fn fhlmc_credit_ltv_pricing_matches_exhibit_19_base_grids() {
+    let Ok(url) = std::env::var("DATABASE_URL") else {
+        return;
+    };
+    let pool = PgPool::connect(&url).await.unwrap();
+    let app = app_with_seed(&pool).await;
+
+    // Purchase base grid bands (Exhibit 19 page 4).
+    for (credit_score, ltv, expected_fee) in [
+        (740, 80.0, -0.875),
+        (780, 80.0, -0.375),
+        (640, 95.0, -1.875),
+    ] {
+        let mut facts = fhlmc_price_loan("purchase");
+        facts["borrower"]["creditScore"] = json!(credit_score);
+        facts["loan"]["ltv"] = json!(ltv);
+        facts["loan"]["cltv"] = json!(ltv);
+        facts["loan"]["tltv"] = json!(ltv);
+        facts["loan"]["hcltv"] = json!(ltv);
+        let report = price_fnma(&app, facts, &["FHLMC30"]).await;
+        let line = priced_line(&report, "FHLMC30");
+        assert_eq!(
+            matrix_line(line, "llpa.fhlmc.creditLtv.purchase")["value"],
+            json!(expected_fee)
+        );
+        assert_close(
+            line["price"].as_f64().unwrap(),
+            99.0 + expected_fee,
+            "purchase price",
+        );
+    }
+
+    // Mortgages without an Indicator Score are charged the <640 base grid fee.
+    let mut no_score = fhlmc_price_loan("purchase");
+    no_score["borrower"]
+        .as_object_mut()
+        .unwrap()
+        .remove("creditScore");
+    let report = price_fnma(&app, no_score, &["FHLMC30"]).await;
+    let line = priced_line(&report, "FHLMC30");
+    assert_eq!(
+        matrix_line(line, "llpa.fhlmc.creditLtv.purchase")["value"],
+        json!(-2.75)
+    );
+    assert_close(line["price"].as_f64().unwrap(), 96.25, "no-score price");
+
+    // The purchase base grid exception is by product type: 10/15-year fixed-rate
+    // mortgages are exempt, but a 20-year fixed is chargeable.
+    let mut twenty_year = fhlmc_price_loan("purchase");
+    twenty_year["loan"]["termMonths"] = json!(240);
+    let report = price_fnma(&app, twenty_year, &["FHLMC20"]).await;
+    let line = priced_line(&report, "FHLMC20");
+    assert_eq!(
+        matrix_line(line, "llpa.fhlmc.creditLtv.purchase")["value"],
+        json!(-0.875)
+    );
+
+    let mut fifteen_year = fhlmc_price_loan("purchase");
+    fifteen_year["loan"]["termMonths"] = json!(180);
+    let report = price_fnma(&app, fifteen_year, &["FHLMC15"]).await;
+    let line = priced_line(&report, "FHLMC15");
+    assert_eq!(
+        matrix_line(line, "llpa.fhlmc.creditLtv.purchase")["value"],
+        json!(0.0)
+    );
+    assert_close(line["price"].as_f64().unwrap(), 99.0, "15-year price");
+
+    // No cash-out uses its own grid: at 740/80 the fee is 1.125, not the
+    // purchase grid's 0.875.
+    let report = price_fnma(&app, fhlmc_price_loan("rateTermRefi"), &["FHLMC30"]).await;
+    let line = priced_line(&report, "FHLMC30");
+    assert_eq!(
+        matrix_line(line, "llpa.fhlmc.creditLtv.noCashOut")["value"],
+        json!(-1.125)
+    );
+    assert_close(line["price"].as_f64().unwrap(), 97.875, "no cash-out price");
+
+    // Cash-out grid: 740/80 is 2.375 and — unlike purchase/no-cash-out — the
+    // grid has no 10/15-year fixed exception.
+    let report = price_fnma(&app, fhlmc_price_loan("cashOutRefi"), &["FHLMC30"]).await;
+    let line = priced_line(&report, "FHLMC30");
+    assert_eq!(
+        matrix_line(line, "llpa.fhlmc.creditLtv.cashOut")["value"],
+        json!(-2.375)
+    );
+
+    let mut short_cashout = fhlmc_price_loan("cashOutRefi");
+    short_cashout["loan"]["termMonths"] = json!(180);
+    let report = price_fnma(&app, short_cashout, &["FHLMC15"]).await;
+    let line = priced_line(&report, "FHLMC15");
+    assert_eq!(
+        matrix_line(line, "llpa.fhlmc.creditLtv.cashOut")["value"],
+        json!(-2.375)
+    );
+
+    // The first cash-out column is explicitly <=30%: exactly 30% prices the
+    // first column while 30.01% prices the second.
+    let mut boundary = fhlmc_price_loan("cashOutRefi");
+    boundary["borrower"]["creditScore"] = json!(720);
+    boundary["loan"]["ltv"] = json!(30.0);
+    boundary["loan"]["cltv"] = json!(30.0);
+    boundary["loan"]["tltv"] = json!(30.0);
+    boundary["loan"]["hcltv"] = json!(30.0);
+    let report = price_fnma(&app, boundary.clone(), &["FHLMC30"]).await;
+    let line = priced_line(&report, "FHLMC30");
+    assert_eq!(
+        matrix_line(line, "llpa.fhlmc.creditLtv.cashOut")["value"],
+        json!(-0.375)
+    );
+    boundary["loan"]["ltv"] = json!(30.01);
+    boundary["loan"]["cltv"] = json!(30.01);
+    boundary["loan"]["tltv"] = json!(30.01);
+    boundary["loan"]["hcltv"] = json!(30.01);
+    let report = price_fnma(&app, boundary, &["FHLMC30"]).await;
+    let line = priced_line(&report, "FHLMC30");
+    assert_eq!(
+        matrix_line(line, "llpa.fhlmc.creditLtv.cashOut")["value"],
+        json!(-0.5)
+    );
+}
+
+#[tokio::test]
+async fn fhlmc_special_attributes_cumulative_and_agency_scoped() {
+    let Ok(url) = std::env::var("DATABASE_URL") else {
+        return;
+    };
+    let pool = PgPool::connect(&url).await.unwrap();
+    let app = app_with_seed(&pool).await;
+
+    // Condo at 75.01-80% adds 0.750 to the 0.875 base fee; fees are cumulative.
+    let mut condo = fhlmc_price_loan("purchase");
+    condo["property"]["type"] = json!("condo");
+    let report = price_fnma(&app, condo, &["FHLMC30"]).await;
+    let line = priced_line(&report, "FHLMC30");
+    assert_eq!(
+        matrix_line(line, "llpa.fhlmc.features.standard")["value"],
+        json!(-0.75)
+    );
+    assert_close(
+        line["adjustmentTotal"].as_f64().unwrap(),
+        -1.625,
+        "condo total",
+    );
+    assert_close(line["price"].as_f64().unwrap(), 97.375, "condo price");
+
+    // Investment and second-home rows share the same LTV-graded grid.
+    for occupancy in ["investment", "secondHome"] {
+        let mut facts = fhlmc_price_loan("purchase");
+        facts["property"]["occupancy"] = json!(occupancy);
+        let report = price_fnma(&app, facts, &["FHLMC30"]).await;
+        let line = priced_line(&report, "FHLMC30");
+        assert_eq!(
+            matrix_line(line, "llpa.fhlmc.features.standard")["value"],
+            json!(-3.375)
+        );
+        assert_close(line["price"].as_f64().unwrap(), 94.75, occupancy);
+    }
+
+    // Freddie's investment/second-home rows are LTV-graded, unlike a flat fee:
+    // at 60% the charge is 1.125, distinct from the 3.375 at 80%.
+    let mut investment_low = fhlmc_price_loan("purchase");
+    investment_low["property"]["occupancy"] = json!("investment");
+    investment_low["loan"]["ltv"] = json!(60.0);
+    investment_low["loan"]["cltv"] = json!(60.0);
+    investment_low["loan"]["tltv"] = json!(60.0);
+    investment_low["loan"]["hcltv"] = json!(60.0);
+    let report = price_fnma(&app, investment_low, &["FHLMC30"]).await;
+    let line = priced_line(&report, "FHLMC30");
+    assert_eq!(
+        matrix_line(line, "llpa.fhlmc.features.standard")["value"],
+        json!(-1.125)
+    );
+
+    // Number of units > 1 adds 0.625 at 75.01-80%.
+    let mut units = fhlmc_price_loan("purchase");
+    units["loan"]["units"] = json!(2);
+    let report = price_fnma(&app, units, &["FHLMC30"]).await;
+    let line = priced_line(&report, "FHLMC30");
+    assert_eq!(
+        matrix_line(line, "llpa.fhlmc.features.standard")["value"],
+        json!(-0.625)
+    );
+
+    // Secondary financing fires when TLTV/CLTV exceeds LTV and prices off LTV
+    // (Bulletin 2023-1 re-based all credit fees to LTV).
+    let mut secondary = fhlmc_price_loan("purchase");
+    secondary["loan"]["tltv"] = json!(90.0);
+    secondary["loan"]["cltv"] = json!(90.0);
+    secondary["loan"]["hcltv"] = json!(90.0);
+    let report = price_fnma(&app, secondary, &["FHLMC30"]).await;
+    let line = priced_line(&report, "FHLMC30");
+    assert_eq!(
+        matrix_line(line, "llpa.fhlmc.features.standard")["value"],
+        json!(-1.125)
+    );
+
+    // The ARM fee applies only above 85% LTV: 0.250 at 90.01-95, nothing at 80.
+    let mut arm_facts = fhlmc_price_loan("purchase");
+    arm_facts["loan"]["ltv"] = json!(95.0);
+    arm_facts["loan"]["cltv"] = json!(95.0);
+    arm_facts["loan"]["tltv"] = json!(95.0);
+    arm_facts["loan"]["hcltv"] = json!(95.0);
+    arm_facts["loan"]["amortization"] = json!("arm");
+    arm_facts["loan"]["arm"] = json!({"index": "SOFR", "margin": 2.0});
+    let report = price_fnma(&app, arm_facts, &["FHLMC5ARM"]).await;
+    let line = priced_line(&report, "FHLMC5ARM");
+    assert_eq!(
+        matrix_line(line, "llpa.fhlmc.features.standard")["value"],
+        json!(-0.25)
+    );
+
+    let report = price_fnma(&app, fhlmc_price_loan("purchase"), &["FHLMC5ARM"]).await;
+    let line = priced_line(&report, "FHLMC5ARM");
+    assert_eq!(
+        matrix_line(line, "llpa.fhlmc.features.standard")["value"],
+        json!(0.0)
+    );
+
+    // Cash-out special attributes come from the cash-out grid.
+    let mut cashout_condo = fhlmc_price_loan("cashOutRefi");
+    cashout_condo["property"]["type"] = json!("condo");
+    let report = price_fnma(&app, cashout_condo, &["FHLMC30"]).await;
+    let line = priced_line(&report, "FHLMC30");
+    assert_eq!(
+        matrix_line(line, "llpa.fhlmc.features.cashOut")["value"],
+        json!(-0.75)
+    );
+    assert_close(
+        line["price"].as_f64().unwrap(),
+        95.875,
+        "cash-out condo price",
+    );
+
+    // Agency scoping: Freddie matrices never touch FNMA products and vice versa.
+    let report = price_fnma(&app, fhlmc_price_loan("purchase"), &["FHLMC30", "FNMA30"]).await;
+    let fhlmc_line = priced_line(&report, "FHLMC30");
+    let fnma_line = priced_line(&report, "FNMA30");
+    // The waterfall lists every evaluated matrix, including inactive zero-value
+    // rows; cross-agency scoping means the other agency's matrices never
+    // contribute a nonzero value.
+    assert!(fhlmc_line["adjustments"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|a| a["matrix"].as_str().unwrap_or("").starts_with("llpa.fnma."))
+        .all(|a| a["value"].as_f64().unwrap_or(0.0) == 0.0));
+    assert!(fnma_line["adjustments"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|a| a["matrix"]
+            .as_str()
+            .unwrap_or("")
+            .starts_with("llpa.fhlmc."))
+        .all(|a| a["value"].as_f64().unwrap_or(0.0) == 0.0));
+    assert_eq!(
+        matrix_line(fhlmc_line, "llpa.fhlmc.creditLtv.purchase")["value"],
+        json!(-0.875)
+    );
+    assert_eq!(
+        matrix_line(fnma_line, "llpa.fnma.creditLtv.purchase")["value"],
+        json!(-0.875)
+    );
+}
+
+#[tokio::test]
+async fn fhlmc_manufactured_choicehome_and_duty_to_serve_cap() {
+    let Ok(url) = std::env::var("DATABASE_URL") else {
+        return;
+    };
+    let pool = PgPool::connect(&url).await.unwrap();
+    let app = app_with_seed(&pool).await;
+
+    // Above 100% AMI the manufactured-homes fee applies: flat 0.500 at any LTV.
+    let mut manufactured = fhlmc_price_loan("purchase");
+    manufactured["property"]["type"] = json!("manufactured");
+    let report = price_fnma(&app, manufactured.clone(), &["FHLMC30"]).await;
+    let line = priced_line(&report, "FHLMC30");
+    assert_eq!(
+        matrix_line(line, "llpa.fhlmc.feature.manufacturedHome")["value"],
+        json!(-0.5)
+    );
+    assert_close(
+        line["price"].as_f64().unwrap(),
+        97.625,
+        "manufactured price",
+    );
+
+    // CHOICEHome is exempt from the manufactured-homes fee (footnote 7).
+    manufactured["scenario"]["programs"] = json!(["choiceHome"]);
+    let report = price_fnma(&app, manufactured.clone(), &["FHLMC30"]).await;
+    let line = priced_line(&report, "FHLMC30");
+    let matrix = matrix_line(line, "llpa.fhlmc.feature.manufacturedHome");
+    assert_eq!(matrix["status"], json!("suppressed"));
+    assert_eq!(matrix["suppressedBy"], json!("program:choiceHome"));
+    assert_close(line["price"].as_f64().unwrap(), 98.125, "CHOICEHome price");
+
+    // At or below 100% AMI a primary-residence manufactured purchase is Duty to
+    // Serve cap-eligible: every in-price credit fee is capped at 0.000%.
+    let mut dts = fhlmc_price_loan("purchase");
+    dts["property"]["type"] = json!("manufactured");
+    dts["borrower"]["amiRatio"] = json!(95);
+    let report = price_fnma(&app, dts, &["FHLMC30"]).await;
+    let line = priced_line(&report, "FHLMC30");
+    assert_eq!(
+        matrix_line(line, "llpa.fhlmc.creditLtv.purchase")["suppressedBy"],
+        json!("program:fhlmcDutyToServeCreditFeeCap")
+    );
+    assert_close(line["price"].as_f64().unwrap(), 99.0, "duty-to-serve price");
+}
+
+#[tokio::test]
+async fn fhlmc_caps_credits_and_super_conforming_provenance() {
+    let Ok(url) = std::env::var("DATABASE_URL") else {
+        return;
+    };
+    let pool = PgPool::connect(&url).await.unwrap();
+    let app = app_with_seed(&pool).await;
+
+    // Home Possible: the 0.000% credit fee cap suppresses all in-price groups
+    // with program provenance; firstTimeBuyer false so the FTHB cap cannot
+    // take priority.
+    let mut hp = fhlmc_price_loan("purchase");
+    hp["borrower"]["amiRatio"] = json!(75);
+    let report = price_fnma(&app, hp, &["FHLMC30"]).await;
+    let line = priced_line(&report, "FHLMC30");
+    assert_eq!(
+        matrix_line(line, "llpa.fhlmc.creditLtv.purchase")["status"],
+        json!("suppressed")
+    );
+    assert_eq!(
+        matrix_line(line, "llpa.fhlmc.creditLtv.purchase")["suppressedBy"],
+        json!("program:homePossible")
+    );
+    assert_close(
+        line["price"].as_f64().unwrap(),
+        99.0,
+        "HomePossible cap price",
+    );
+
+    // The VLIP benefit is a fixed-dollar investor credit outside the cap; it
+    // does not change note price.
+    let mut vlip = fhlmc_price_loan("purchase");
+    vlip["borrower"]["amiRatio"] = json!(50);
+    vlip["borrower"]["firstTimeBuyer"] = json!(true);
+    let report = price_fnma(&app, vlip, &["FHLMC30"]).await;
+    let line = priced_line(&report, "FHLMC30");
+    let credit = cost_line(line, "llpa.fhlmc.credit.homePossibleVlip").expect("VLIP credit");
+    assert_eq!(credit["amountUsd"], json!(2500.0));
+    assert_eq!(credit["effect"], json!("credit"));
+    assert_eq!(credit["program"], json!("program:homePossible"));
+    assert_close(line["price"].as_f64().unwrap(), 99.0, "VLIP price");
+
+    // Outside Home Possible, a <=100% AMI first-time-buyer purchase gets the
+    // first-time-homebuyer cap with its own provenance.
+    let mut fthb = fhlmc_price_loan("purchase");
+    fthb["borrower"]["amiRatio"] = json!(95);
+    fthb["borrower"]["firstTimeBuyer"] = json!(true);
+    let report = price_fnma(&app, fthb, &["FHLMC30"]).await;
+    let line = priced_line(&report, "FHLMC30");
+    assert_eq!(
+        matrix_line(line, "llpa.fhlmc.creditLtv.purchase")["suppressedBy"],
+        json!("program:fhlmcFirstTimeHomebuyerCreditFeeCap")
+    );
+    assert_close(
+        line["price"].as_f64().unwrap(),
+        99.0,
+        "first-time cap price",
+    );
+
+    // Refi Possible has NO credit fee cap in Exhibit 19/19A: standard credit
+    // fees apply in full.
+    let mut refi = fhlmc_price_loan("rateTermRefi");
+    refi["borrower"]["amiRatio"] = json!(100);
+    refi["existingLoan"] = json!({"agency": "fhlmc", "monthsSeasoned": 24});
+    refi["transaction"]["refinanceBenefit"] =
+        json!({"rateReductionPercent": 1.0, "paymentReductionAmount": 150});
+    let report = price_fnma(&app, refi, &["FHLMC30"]).await;
+    let line = priced_line(&report, "FHLMC30");
+    assert_eq!(
+        matrix_line(line, "llpa.fhlmc.creditLtv.noCashOut")["value"],
+        json!(-1.125),
+        "Refi Possible pays standard credit fees — no cap exists"
+    );
+    assert_close(
+        line["price"].as_f64().unwrap(),
+        97.875,
+        "RefiPossible price",
+    );
+
+    // GreenCHOICE: the $500 credit is a fixed-dollar cost component outside
+    // any cap, scoped to the program variant.
+    let mut green = fhlmc_price_loan("rateTermRefi");
+    green["scenario"]["programs"] = json!(["greenChoice"]);
+    let report = price_fnma(&app, green, &["FHLMC30"]).await;
+    let line = priced_line(&report, "FHLMC30");
+    let green_credit =
+        cost_line(line, "llpa.fhlmc.credit.greenChoice").expect("GreenCHOICE credit");
+    assert_eq!(green_credit["amountUsd"], json!(500.0));
+    assert_eq!(green_credit["program"], json!("program:greenChoice"));
+    assert_close(line["price"].as_f64().unwrap(), 97.875, "GreenCHOICE price");
+
+    // Super conforming: the real Exhibit 19 rows replace the legacy generic
+    // adder. At 75.01-80% the fixed purchase adder is 1.000 and ARM is 2.500.
+    let mut high_cost = fhlmc_price_loan("purchase");
+    high_cost["loan"]["amount"] = json!(850000);
+    let report = price_fnma(&app, high_cost.clone(), &["FHLMC30", "FHLMC7ARM"]).await;
+    let fixed = priced_line(&report, "FHLMC30");
+    assert_eq!(
+        matrix_line(fixed, "llpa.fhlmc.superConforming")["value"],
+        json!(-1.0)
+    );
+    assert!(fixed["adjustments"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .all(|a| a["matrix"] != json!("llpa.highBalance.adder")));
+    assert_close(
+        fixed["price"].as_f64().unwrap(),
+        97.125,
+        "super conforming fixed price",
+    );
+
+    // Cash-out super conforming uses the cash-out rows: 1.750 fixed at 80%.
+    let mut cashout_high = fhlmc_price_loan("cashOutRefi");
+    cashout_high["loan"]["amount"] = json!(850000);
+    let report = price_fnma(&app, cashout_high, &["FHLMC30"]).await;
+    let line = priced_line(&report, "FHLMC30");
+    assert_eq!(
+        matrix_line(line, "llpa.fhlmc.superConforming")["value"],
+        json!(-1.75)
+    );
+}
+
 #[tokio::test]
 async fn fha_streamline_suppresses_standard_fico_rule() {
     let Ok(url) = std::env::var("DATABASE_URL") else {
