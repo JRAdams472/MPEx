@@ -59,6 +59,7 @@ async fn seeded_program_inventory_has_explicit_source_provenance() {
         "homeStyleRenovation",
         "homeStyleEnergy",
         "mhAdvantage",
+        "fnmaFirstTimeHomebuyerLlpaWaiver",
         "fnmaHighBalance",
         "temporaryBuydown",
         "homePossible",
@@ -151,12 +152,47 @@ async fn seeded_matrix_specs_validate_and_fee_artifacts_use_cost_components() {
         );
         assert_eq!(spec["component"]["timing"], serde_json::json!("financed"));
     }
+    for key in [
+        "llpa.fnma.creditLtv.purchase",
+        "llpa.fnma.creditLtv.rateTerm",
+        "llpa.fnma.creditLtv.cashOut",
+        "llpa.fnma.features.standard",
+        "llpa.fnma.features.cashOut",
+        "llpa.fnma.feature.manufacturedHome",
+        "llpa.fnma.highBalance.adder",
+    ] {
+        let spec = by_key(key).unwrap_or_else(|| panic!("missing {key}"));
+        assert_eq!(
+            spec["metadata"]["source"]["document"],
+            serde_json::json!("Loan-Level Price Adjustment Matrix"),
+            "{key} must carry LLPA matrix provenance"
+        );
+        assert_eq!(
+            spec["metadata"]["source"]["published"],
+            serde_json::json!("2026-09-30")
+        );
+        assert_eq!(
+            spec["component"]["type"],
+            serde_json::json!("priceAdjustment")
+        );
+    }
+    for key in [
+        "llpa.fnma.credit.homeReadyHousingCounseling",
+        "llpa.fnma.credit.homeReadyVeryLowIncome",
+        "llpa.fnma.credit.homeStyleEnergy",
+    ] {
+        let spec = by_key(key).unwrap_or_else(|| panic!("missing {key}"));
+        assert_eq!(spec["component"]["type"], serde_json::json!("credit"));
+        assert_eq!(spec["component"]["unit"], serde_json::json!("fixedDollar"));
+        assert_eq!(spec["component"]["payer"], serde_json::json!("investor"));
+    }
+
     for key in ["llpa.homeReady.cap", "llpa.homePossible.cap"] {
         let spec = by_key(key).unwrap_or_else(|| panic!("missing compatibility no-op {key}"));
         assert_eq!(
             spec["cells"],
             serde_json::json!({}),
-            "{key} must stay neutralized"
+            "{key} must stay neutralized; invented cap/credit economics must not remain active"
         );
     }
 }

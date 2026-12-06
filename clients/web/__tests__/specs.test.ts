@@ -154,11 +154,15 @@ describe("priority/exclusionGroup round-trip (MPE-342)", () => {
       },
       cap: { max: 500 },
       rounding: { increment: 25, mode: "nearest" },
+      metadata: {
+        source: { agency: "fnma", document: "LLPA Matrix", published: "2026-09-30" },
+      },
     };
     const spec = matrixDraftToSpec([], [], {}, "sum", "100", "", economics);
     expect(spec.component).toEqual(economics.component);
     expect(spec.cap).toEqual(economics.cap);
     expect(spec.rounding).toEqual(economics.rounding);
+    expect(spec.metadata).toEqual(economics.metadata);
     const draft = specToMatrixDraft(spec);
     const out = matrixDraftToSpec(
       draft.rows,
@@ -172,6 +176,7 @@ describe("priority/exclusionGroup round-trip (MPE-342)", () => {
     expect(out.component).toEqual(economics.component);
     expect(out.cap).toEqual(economics.cap);
     expect(out.rounding).toEqual(economics.rounding);
+    expect(out.metadata).toEqual(economics.metadata);
   });
 });
 

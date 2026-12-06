@@ -87,6 +87,18 @@ async fn spec_validation_rejects_bad_references() {
     let mut bad = demo_spec();
     bad["op"] = json!("bogus");
     assert!(MatrixSpec::parse(&bad).is_err(), "unknown op must fail");
+
+    let mut bad = demo_spec();
+    bad["metadata"] = json!("not an object");
+    assert!(
+        MatrixSpec::parse(&bad).is_err(),
+        "metadata must be an object"
+    );
+
+    let mut good = demo_spec();
+    good["metadata"] = json!({"source": {"agency": "fnma"}});
+    let spec = MatrixSpec::parse(&good).unwrap();
+    assert_eq!(spec.metadata.unwrap()["source"]["agency"], json!("fnma"));
 }
 
 #[test]

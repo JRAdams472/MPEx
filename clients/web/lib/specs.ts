@@ -33,6 +33,9 @@ export interface MatrixEconomicsDraft {
   component?: MatrixComponent;
   cap?: MatrixCap;
   rounding?: MatrixRounding;
+  /** Source/provenance metadata is not authored in the narrow grid editor,
+   *  but it must round-trip rather than being silently stripped on save. */
+  metadata?: Record<string, unknown>;
 }
 
 export function cellKey(rowId: string, colId: string) {
@@ -74,6 +77,7 @@ export function specToMatrixDraft(spec: MatrixSpec): {
       ...(spec.component ? { component: spec.component } : {}),
       ...(spec.cap ? { cap: spec.cap } : {}),
       ...(spec.rounding ? { rounding: spec.rounding } : {}),
+      ...(spec.metadata ? { metadata: spec.metadata } : {}),
     },
   };
 }
@@ -132,6 +136,7 @@ export function matrixDraftToSpec(
     ...(economics?.component ? { component: economics.component } : {}),
     ...(economics?.cap ? { cap: economics.cap } : {}),
     ...(economics?.rounding ? { rounding: economics.rounding } : {}),
+    ...(economics?.metadata ? { metadata: economics.metadata } : {}),
   };
 }
 
