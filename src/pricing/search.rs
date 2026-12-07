@@ -1087,6 +1087,7 @@ fn missing_input_path(reason: &Value, context: &Value) -> Option<String> {
             "existingloan.paymenthistory.latepayments12months" => {
                 "existingLoan.paymentHistory.latePayments12Months"
             }
+            "existingloan.paymenthistory.current" => "existingLoan.paymentHistory.current",
             "borrower.amiratio" => "borrower.amiRatio",
             "property.appraisedvalue" => "property.appraisedValue",
             "refinancebenefit.paymentreduction" => {
@@ -1099,6 +1100,7 @@ fn missing_input_path(reason: &Value, context: &Value) -> Option<String> {
             "refinancebenefit.recoupmentmonths" => "transaction.refinanceBenefit.recoupmentMonths",
             "loan.baseamount" => "loan.baseAmount",
             "loan.residualincome" => "loan.residualIncome",
+            "loan.arm.initialfixedmonths" => "loan.arm.initialFixedMonths",
             "loan.arm.adjustmentintervalmonths" => "loan.arm.adjustmentIntervalMonths",
             "loan.arm.initialadjustmentcappercent" => "loan.arm.initialAdjustmentCapPercent",
             "loan.arm.periodicadjustmentcappercent" => "loan.arm.periodicAdjustmentCapPercent",

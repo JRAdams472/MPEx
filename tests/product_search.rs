@@ -1205,8 +1205,6 @@ async fn va_wide_open_search_surfaces_explicit_conditional_inputs() {
         "borrower.va.entitlementAmount",
         "borrower.va.entitlementUsed",
         "borrower.va.fundingFeeExempt",
-        "borrower.va.fundingFeeFirstUse",
-        "transaction.downPaymentPercent",
         "transaction.vaFundingFeeFinanced",
         "loan.baseAmount",
     ] {
@@ -1220,6 +1218,42 @@ async fn va_wide_open_search_surfaces_explicit_conditional_inputs() {
         );
     }
 
+    for path in [
+        "borrower.va.fundingFeeFirstUse",
+        "transaction.downPaymentPercent",
+    ] {
+        assert!(
+            !row["requiredInputs"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|input| input["path"] == path),
+            "{path} is branch-dependent while exemption is unknown: {row}"
+        );
+    }
+
+    // Once exemption is known to be false, first-use and purchase down-payment
+    // facts become required for the funding-fee band.
+    facts["borrower"]["va"] = json!({"fundingFeeExempt": false});
+    let mut nonexempt = search_request_v2(facts.clone());
+    nonexempt["mode"] = json!("conditional");
+    nonexempt["constraints"] = json!({"products": ["VA30"], "executionPaths": ["manual"]});
+    let report = post(&app, "/api/evaluate/product-search", nonexempt).await;
+    let row = outcome(&report, "VA30:manual@vaStandard").unwrap();
+    for path in [
+        "borrower.va.fundingFeeFirstUse",
+        "transaction.downPaymentPercent",
+    ] {
+        assert!(
+            row["requiredInputs"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|input| input["path"] == path),
+            "missing branch-dependent input {path}: {row}"
+        );
+    }
+
     facts["loan"]["baseAmount"] = json!(450000.0);
     facts["borrower"]["va"] = json!({
         "entitlementAmount": 766550.0,
@@ -1230,7 +1264,7 @@ async fn va_wide_open_search_surfaces_explicit_conditional_inputs() {
     });
     facts["transaction"]["downPaymentPercent"] = json!(20.0);
     facts["transaction"]["vaFundingFeeFinanced"] = json!(false);
-    let mut complete = search_request_v2(facts);
+    let mut complete = search_request_v2(facts.clone());
     complete["mode"] = json!("conditional");
     complete["constraints"] = json!({"products": ["VA30"], "executionPaths": ["manual"]});
     let report = post(&app, "/api/evaluate/product-search", complete).await;
@@ -1244,4 +1278,87 @@ async fn va_wide_open_search_surfaces_explicit_conditional_inputs() {
         row["status"], "eligible",
         "complete VA purchase facts should be eligible: {row}"
     );
+
+    // ARM products inject their catalog fixed-period fact, while note facts that
+    // remain unknown must be conditional inputs rather than hard failures.
+    facts["loan"]["amortization"] = json!("arm");
+    let mut arm = search_request_v2(facts.clone());
+    arm["mode"] = json!("conditional");
+    arm["constraints"] = json!({"products": ["VA7ARM"], "executionPaths": ["manual"]});
+    let report = post(&app, "/api/evaluate/product-search", arm).await;
+    let row = outcome(&report, "VA7ARM:manual@vaStandard").unwrap_or_else(|| {
+        panic!(
+            "VA7ARM manual row missing; keys {}",
+            result_keys(&report).join(",")
+        )
+    });
+    assert_eq!(
+        row["status"], "conditional",
+        "missing VA ARM note facts must be conditional: {row}"
+    );
+    for path in [
+        "loan.arm.index",
+        "loan.arm.margin",
+        "loan.arm.adjustmentIntervalMonths",
+        "loan.arm.initialAdjustmentCapPercent",
+        "loan.arm.periodicAdjustmentCapPercent",
+        "loan.arm.lifetimeCapPercent",
+    ] {
+        assert!(
+            row["requiredInputs"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|input| input["path"] == path),
+            "missing required ARM input {path}: {row}"
+        );
+    }
+    assert!(
+        !row["requiredInputs"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|input| input["path"] == "loan.arm.initialFixedMonths"),
+        "catalog fixed-period fact is injected for the product variant: {row}"
+    );
+
+    // IRRRL existing-loan facts are likewise conditional inputs rather than
+    // coarse hard failures when the object is present but incomplete.
+    facts["loan"]["purpose"] = json!("streamlineRefi");
+    facts["loan"]["amortization"] = json!("fixed");
+    facts["existingLoan"] = json!({});
+    facts["transaction"]["refinanceBenefit"] = json!({
+        "netTangibleBenefit": true,
+        "recoupmentMonths": 24,
+        "rateReductionPercent": 0.75,
+        "paymentReductionAmount": 150.0
+    });
+    let mut irrrl = search_request_v2(facts);
+    irrrl["mode"] = json!("conditional");
+    irrrl["constraints"] = json!({"products": ["VA30"], "executionPaths": ["manual"]});
+    let report = post(&app, "/api/evaluate/product-search", irrrl).await;
+    let row = outcome(&report, "VA30:manual@vaIrrrl").unwrap_or_else(|| {
+        panic!(
+            "VA30 IRRRL row missing; keys {}",
+            result_keys(&report).join(",")
+        )
+    });
+    assert_eq!(
+        row["status"], "conditional",
+        "missing IRRRL existing-loan facts must be conditional: {row}"
+    );
+    for path in [
+        "existingLoan.agency",
+        "existingLoan.monthsSeasoned",
+        "existingLoan.paymentHistory.current",
+    ] {
+        assert!(
+            row["requiredInputs"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|input| input["path"] == path),
+            "missing required IRRRL input {path}: {row}"
+        );
+    }
 }

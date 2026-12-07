@@ -1354,6 +1354,44 @@ async fn va_residual_income_table_and_arm_variants_are_source_aligned() {
         "residual shortfall row: {row}"
     );
 
+    // Family-of-one rows are exact table rows, not derived from the family-of-five
+    // additional-member formula: high-balance/Northeast is $450.
+    let mut single = va_complete("purchase");
+    single["property"]["state"] = json!("NY");
+    single["borrower"]["householdSize"] = json!(1);
+    single["loan"]["residualIncome"] = json!(449.0);
+    let report = post(
+        &app,
+        "/api/evaluate/eligibility",
+        json!({"loan": single, "asOf": "draft"}),
+    )
+    .await;
+    assert!(outcome(&report, "VA30").unwrap()["reasons"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|r| r["id"] == "residual.income.table"));
+
+    // The low-balance table begins below $80,000: Northeast/family-of-one is
+    // $390 rather than the high-balance $450.
+    let mut low_balance = va_complete("purchase");
+    low_balance["property"]["state"] = json!("NY");
+    low_balance["borrower"]["householdSize"] = json!(1);
+    low_balance["loan"]["amount"] = json!(79000.0);
+    low_balance["loan"]["baseAmount"] = json!(79000.0);
+    low_balance["loan"]["residualIncome"] = json!(389.0);
+    let report = post(
+        &app,
+        "/api/evaluate/eligibility",
+        json!({"loan": low_balance, "asOf": "draft"}),
+    )
+    .await;
+    assert!(outcome(&report, "VA30").unwrap()["reasons"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|r| r["id"] == "residual.income.table"));
+
     // Family size is capped at seven; six in the West high-balance table is
     // $1,117 + $80 = $1,197.
     let mut west = va_complete("purchase");
@@ -1464,6 +1502,14 @@ async fn va_funding_fee_scenarios_use_explicit_facts_and_base_amount() {
 
     let mut exempt = va_complete("purchase");
     exempt["borrower"]["va"]["fundingFeeExempt"] = json!(true);
+    exempt["borrower"]["va"]
+        .as_object_mut()
+        .unwrap()
+        .remove("fundingFeeFirstUse");
+    exempt["transaction"]
+        .as_object_mut()
+        .unwrap()
+        .remove("downPaymentPercent");
     let report = price_fnma(&app, exempt, &["VA30"]).await;
     assert_eq!(
         cost_line(priced_line(&report, "VA30"), "llpa.va.fundingFee").unwrap()["amount"],
@@ -1525,6 +1571,50 @@ async fn va_irrrl_and_eem_program_rules_are_explicit() {
         .unwrap()
         .iter()
         .any(|p| p["code"] == "vaIrrrl"));
+
+    let mut missing_existing = va_complete("streamlineRefi");
+    missing_existing["existingLoan"] = json!({});
+    missing_existing["transaction"]["refinanceBenefit"] = json!({
+        "netTangibleBenefit": true,
+        "recoupmentMonths": 24,
+        "rateReductionPercent": 0.75,
+        "paymentReductionAmount": 150.0
+    });
+    let report = post(
+        &app,
+        "/api/evaluate/eligibility",
+        json!({"loan": missing_existing, "asOf": "draft"}),
+    )
+    .await;
+    let row = outcome(&report, "VA30").unwrap();
+    for reason in [
+        "input.required.existingloan.agency",
+        "input.required.existingloan.monthsseasoned",
+        "input.required.existingloan.paymenthistory.current",
+    ] {
+        assert!(
+            row["reasons"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|r| r["id"] == reason),
+            "missing {reason}: {row}"
+        );
+    }
+    for hard in [
+        "existingloan.va",
+        "refinance.seasoning",
+        "refinance.paymenthistory",
+    ] {
+        assert!(
+            !row["reasons"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|r| r["id"] == hard),
+            "unknown existing-loan fact hard-failed as {hard}: {row}"
+        );
+    }
 
     let mut bad_recoupment = va_complete("streamlineRefi");
     bad_recoupment["existingLoan"] =

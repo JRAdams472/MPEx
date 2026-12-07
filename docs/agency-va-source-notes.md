@@ -31,10 +31,10 @@ Inventory refreshed 2026-12-07. VA retired the legacy consolidated Pamphlet 26-7
 | 41% DTI benchmark | Pamphlet 26-7 Ch. 4 | no automatic `dti.max` row; missing total DTI is conditional input for standard loans, while elevated DTI scrutiny/justification is process-only metadata |
 | Purchase amount constrained by value/price plus permissible financed amounts | Pamphlet 26-7 Ch. 3/8 | conservative outer-bound rows on appraised value and purchase price using the 3.3% maximum funding-fee outer bound plus explicit energy-improvement cost; exact financed-fee accounting remains caller-supplied |
 | Cash-out refinance | 38 CFR 36.4306 | executable `ltv.max` at 100%; operational disclosure/NTB requirements remain metadata |
-| IRRRL seasoning, payment status, benefit, recoupment | Pamphlet 26-7 Ch. 6; 38 U.S.C. §3709; Circular 26-19-22 Change 1 | overlay checks existing VA loan, seven-month canonical seasoning proxy, current status, explicit upstream `netTangibleBenefit`, and caller-supplied `recoupmentMonths <= 36`; missing benefit/recoupment facts are conditional inputs |
+| IRRRL seasoning, payment status, benefit, recoupment | Pamphlet 26-7 Ch. 6; 38 U.S.C. §3709; Circular 26-19-22 Change 1 | overlay checks existing VA loan, seven-month canonical seasoning proxy, current status, explicit upstream `netTangibleBenefit`, and caller-supplied `recoupmentMonths <= 36`; missing existing-loan, benefit, and recoupment facts are conditional inputs |
 | VA ARM variants | Pamphlet 26-7 Ch. 7 | representative `VA1ARM`, `VA3ARM`, `VA5ARM`, `VA7ARM`, and `VA10ARM` products with product-specific fixed-period decisions |
-| VA ARM index/margin/adjustment structure | Circular 26-20-20; Pamphlet 26-7 Ch. 7 | ARM base requires CMT index, positive margin, annual adjustment interval, and note caps no worse than the pamphlet maximums for the fixed-period class |
-| ARM underwriting rate | Pamphlet 26-7 Ch. 7 | classified as an input/upstream payment calculation: one-year ARMs underwrite at initial rate + 1%, hybrid ARMs fixed at least three years at the initial rate; MPEx does not derive the payment |
+| VA ARM index/margin/adjustment structure | Circular 26-20-20; Pamphlet 26-7 Ch. 7 | ARM base requires CMT index, positive margin, annual adjustment interval, and note caps no worse than the pamphlet maximums for the fixed-period class; missing note facts are conditional inputs and supplied nonconforming values hard-fail |
+| ARM underwriting rate | Pamphlet 26-7 Ch. 7 | classified as an input/upstream payment calculation: one-year ARMs underwrite at initial rate + 1%, hybrid ARMs fixed at least three years may use the initial rate; MPEx does not derive the payment |
 | Energy-efficient mortgage | Pamphlet 26-7 Ch. 7; 38 U.S.C. §3710(d) | overlay requires positive cost and caps cost at $6,000; eligible improvement/documentation/completion workflows are process-only |
 | Funding-fee exemption and rates | Pamphlet 26-7 Ch. 8; Circular 26-23-06 Exhibit B | executable financed/upfront cost-component matrices using explicit exemption, explicit first-use flag, purpose, and purchase-price down-payment percentage; IRRRL is 0.5%; amounts use explicit `loan.baseAmount` |
 
@@ -48,7 +48,7 @@ Circular 26-23-06 Exhibit B rates:
 - IRRRL: 0.5%.
 - Exempt borrowers: 0%.
 
-The matrix uses `transaction.downPaymentPercent`, not LTV, because the circular bands are defined as a percentage of purchase price. Reduced down-payment bands do not apply to refinance loans. Construction equity treatment is not represented because construction/permanent purpose is not yet canonical.
+The matrix uses `transaction.downPaymentPercent`, not LTV, because the circular bands are defined as a percentage of purchase price. Reduced down-payment bands do not apply to refinance loans. First-use and down-payment inputs are branch-dependent: they are required only after exemption is known to be false. Construction equity treatment is not represented because construction/permanent purpose is not yet canonical.
 
 ## Explicitly classified inventory rows not fabricated
 
@@ -63,7 +63,7 @@ The matrix uses `transaction.downPaymentPercent`, not LTV, because the circular 
 
 ## ARM cap provenance note
 
-Pamphlet 26-7 Ch. 7 describes traditional ARMs at 1% annual/5% lifetime, hybrids fixed under five years at 1% initial/5% lifetime, and hybrids fixed five years or more at 2% initial/6% lifetime. The codified 38 CFR 36.4312 text and the 2024 proposed rule have wording differences around subsequent hybrid adjustments. MPEx treats the Pamphlet values as maximum note caps, allows tighter caps, and does not fabricate lookback or rounding mechanics. This conflict is intentionally documented rather than resolved in Rust.
+Pamphlet 26-7 Ch. 7 describes traditional ARMs at 1% annual/5% lifetime, hybrids fixed under five years at 1% initial/5% lifetime, and hybrids fixed five years or more at 2% initial/6% lifetime. MPEx implements subsequent-adjustment ceilings of 1% for fixed periods under five years and 2% for fixed periods of five years or more, following the handbook/proposed-rule 1/1/5 and 2/2/6 treatment. The currently codified 38 CFR 36.4312 text still reads differently for subsequent hybrid adjustments, and no final-rule alignment was found during this review. MPEx treats the Pamphlet values as maximum note caps, allows tighter caps, and does not fabricate lookback or rounding mechanics. This conflict is intentionally documented rather than resolved in Rust.
 
 ## Behavioral notes
 
