@@ -11,24 +11,6 @@
       "review": "Remove when @gorules/jdm-editor ships fixed transitives (>1.52.0); Dependabot will surface the release."
     },
     {
-      "id": "GHSA-g3hv-75wg-m249",
-      "package": "minimatch",
-      "via": "@gorules/jdm-editor → exceljs → archiver (glob/readdir-glob)",
-      "scope": "prod",
-      "severity": "moderate",
-      "justification": "DoS via globparts amplification (CWE-405) in minimatch <11.0.1. Reached only through jdm-editor's spreadsheet machinery; the editor loads client-side (ssr:false) for authenticated pricer/admin users, so worst case is a browser-tab DoS from a crafted glob pattern — no server exposure. Only 11.0.1+ is patched; the dependency tree pins minimatch at majors 3/5/9/10 via glob@7, readdir-glob, and rimraf, so an npm override would force a cross-major replacement on those consumers — the same breakage risk that rules out the zod override. Tracked in MPE-123.",
-      "review": "Remove when @gorules/jdm-editor ships updated transitives (>1.52.0) or minimatch backports a fix to the pinned majors."
-    },
-    {
-      "id": "GHSA-c6wh-w8c3-cv3g",
-      "package": "glob",
-      "via": "@gorules/jdm-editor → exceljs → archiver/rimraf",
-      "scope": "prod",
-      "severity": "moderate",
-      "justification": "Absolute ignore patterns can be silently bypassed when root/cwd contains braces. The vulnerable glob majors are reached only through jdm-editor's spreadsheet/export machinery; the editor is client-side for authenticated pricer/admin users, so this is not server-exposed. Patched glob releases are cross-major replacements for the pinned glob@7 consumers in archiver/rimraf, making an override a compatibility risk rather than a mechanical fix. User-approved interim exception during MPE-413; tracked in MPE-427.",
-      "review": "Remove when @gorules/jdm-editor or exceljs ships updated archiver/glob transitives, or when a cross-major override is proven against decision-editor spreadsheet import/export."
-    },
-    {
       "id": "GHSA-gcqx-w48m-w2h4",
       "package": "deepmerge",
       "via": "jest-config (dev-only)",
