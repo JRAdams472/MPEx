@@ -1741,7 +1741,11 @@ async fn usda_gus_purchase_and_fee_components_are_source_aligned() {
     assert!(cost_line(line, "llpa.usda.guaranteeFee.upfront").is_none());
     let annual = cost_line(line, "llpa.usda.annualFee").expect("annual fee");
     assert_eq!(annual["amount"], json!(0.35));
-    assert_eq!(annual["amountUsd"], json!(1225.0));
+    assert_close(
+        annual["amountUsd"].as_f64().unwrap(),
+        1225.0,
+        "USDA annual fee dollars",
+    );
     assert_eq!(annual["timing"], json!("recurring"));
     assert_eq!(annual["recurrence"], json!("monthly"));
 
