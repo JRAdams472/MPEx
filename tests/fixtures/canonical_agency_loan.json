@@ -14,7 +14,17 @@
     "totalDti": 36,
     "housingExpenseRatio": 24,
     "residualIncome": 2450,
-    "units": 1
+    "units": 1,
+    "baseAmount": 440000,
+    "arm": {
+      "initialFixedMonths": 84,
+      "index": "CMT",
+      "margin": 2.0,
+      "adjustmentIntervalMonths": 12,
+      "initialAdjustmentCapPercent": 2.0,
+      "periodicAdjustmentCapPercent": 2.0,
+      "lifetimeCapPercent": 6.0
+    }
   },
   "property": {
     "type": "manufactured",
@@ -50,10 +60,12 @@
       "entitlementAmount": 766550,
       "entitlementUsed": 0,
       "coeStatus": "confirmed",
-      "fundingFeeExempt": false
+      "fundingFeeExempt": false,
+      "fundingFeeFirstUse": true
     },
     "hasNonOccupyingCoBorrower": false,
-    "nonOccupyingCoBorrowerFamilyMember": false
+    "nonOccupyingCoBorrowerFamilyMember": false,
+    "householdSize": 4
   },
   "scenario": {
     "lockTermDays": 30,
@@ -90,8 +102,11 @@
       "paymentReductionPercent": 10.7,
       "netTangibleBenefit": true,
       "termReductionMonths": 36,
-      "paymentIncreaseAmount": 25.0
-    }
+      "paymentIncreaseAmount": 25.0,
+      "recoupmentMonths": 24
+    },
+    "downPaymentPercent": 20.0,
+    "vaFundingFeeFinanced": true
   },
   "existingLoan": {
     "agency": "fnma",

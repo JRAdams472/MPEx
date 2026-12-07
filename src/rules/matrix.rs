@@ -73,6 +73,12 @@ pub struct MatrixComponent {
     /// monthly | annual | other; required for recurring fixed-dollar amounts.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub recurrence: Option<String>,
+    /// Dollar-conversion basis for loan-percent units: omitted/`loanAmount`
+    /// uses canonical `loan.amount`; `baseLoanAmount` uses explicit
+    /// `loan.baseAmount` (for example agency fees calculated before financing
+    /// the fee itself).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub basis: Option<String>,
     /// Buydown/payment boundary. `upstreamCalculator` means MPEx returns the
     /// subsidy economics and an upstream payment calculator owns payment
     /// scheduling; the matrix never represents the buydown as a note-rate change.
@@ -88,6 +94,7 @@ impl MatrixComponent {
             timing: "price".into(),
             payer: None,
             recurrence: None,
+            basis: None,
             payment_effect: None,
         }
     }
@@ -158,6 +165,7 @@ const COMPONENT_UNITS: [&str; 5] = [
 const COMPONENT_TIMINGS: [&str; 4] = ["price", "upfront", "financed", "recurring"];
 const COMPONENT_PAYERS: [&str; 5] = ["borrower", "lender", "seller", "investor", "other"];
 const COMPONENT_RECURRENCES: [&str; 3] = ["monthly", "annual", "other"];
+const COMPONENT_BASES: [&str; 2] = ["loanAmount", "baseLoanAmount"];
 const PAYMENT_EFFECTS: [&str; 2] = ["none", "upstreamCalculator"];
 const ROUNDING_MODES: [&str; 3] = ["nearest", "up", "down"];
 
@@ -222,10 +230,11 @@ impl MatrixSpec {
             if component.is_price_adjustment() {
                 if component.payer.is_some()
                     || component.recurrence.is_some()
+                    || component.basis.is_some()
                     || component.payment_effect.is_some()
                 {
                     return Err(
-                        "priceAdjustment components may not declare payer, recurrence, or paymentEffect"
+                        "priceAdjustment components may not declare payer, recurrence, basis, or paymentEffect"
                             .into(),
                     );
                 }
@@ -254,6 +263,21 @@ impl MatrixSpec {
                                 .into(),
                         );
                     }
+                }
+            }
+            if let Some(basis) = &component.basis {
+                if !COMPONENT_BASES.contains(&basis.as_str()) {
+                    return Err(format!(
+                        "component.basis must be one of {COMPONENT_BASES:?}, got {basis:?}"
+                    ));
+                }
+                if !matches!(
+                    component.unit.as_str(),
+                    "percentOfLoanAmount"
+                        | "annualPercentOfLoanAmount"
+                        | "monthlyPercentOfLoanAmount"
+                ) {
+                    return Err("component.basis is only meaningful for loan-percent units".into());
                 }
             }
             if let Some(recurrence) = &component.recurrence {

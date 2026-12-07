@@ -40,6 +40,11 @@ pub struct LoanSection {
     pub purpose: Option<LoanPurpose>,
     pub r#type: Option<LoanType>,
     pub amount: Option<f64>,
+    /// Base loan amount before any financed agency fee/premium. This is an
+    /// explicit transport input; the eval pipeline never derives it from
+    /// `amount` because callers may supply either the base or gross note amount
+    /// depending on their upstream accounting boundary.
+    pub base_amount: Option<f64>,
     pub term_months: Option<u32>,
     pub amortization: Option<Amortization>,
     pub arm: Option<ArmDetails>,
@@ -66,6 +71,14 @@ pub struct ArmDetails {
     pub initial_fixed_months: Option<u32>,
     pub index: Option<String>,
     pub margin: Option<f64>,
+    /// Months between post-fixed-period rate adjustments.
+    pub adjustment_interval_months: Option<u32>,
+    /// Maximum first adjustment in percentage points, from the note/product terms.
+    pub initial_adjustment_cap_percent: Option<f64>,
+    /// Maximum each subsequent periodic adjustment in percentage points.
+    pub periodic_adjustment_cap_percent: Option<f64>,
+    /// Maximum lifetime increase over the initial rate in percentage points.
+    pub lifetime_cap_percent: Option<f64>,
     #[serde(flatten)]
     pub extra: Map<String, Value>,
 }
@@ -112,6 +125,9 @@ pub struct BorrowerSection {
     pub minimum_decision_credit_score: Option<u32>,
     pub credit_score_source: Option<CreditScoreSource>,
     pub household_income: Option<f64>,
+    /// Household-member count used by VA residual-income tables. The count is
+    /// supplied by the caller after applying VA underwriting inclusion/exclusion rules.
+    pub household_size: Option<u32>,
     /// Area median income ratio (percent) — drives program overlays
     /// (HomeReady/HomePossible attachment and eligibility).
     pub ami_ratio: Option<f64>,
@@ -166,6 +182,11 @@ pub struct TransactionSection {
     /// nonStructural); unknown future strings pass through as data.
     pub renovation_type: Option<String>,
     pub energy_improvement_cost: Option<f64>,
+    /// Down payment as a percentage of the purchase price. VA funding-fee bands
+    /// use this purchase-price percentage, which is intentionally distinct from LTV.
+    pub down_payment_percent: Option<f64>,
+    /// Whether the VA funding fee is financed into the note rather than paid in cash.
+    pub va_funding_fee_financed: Option<bool>,
     /// Whether an FHA upfront premium is financed (true) or paid in cash (false).
     pub fha_upfront_mip_financed: Option<bool>,
     /// Cash-out proceeds use attestation for program-specific home-improvement tiers.
@@ -200,6 +221,9 @@ pub struct RefinanceBenefitInputs {
     pub term_reduction_months: Option<u32>,
     /// Increase in combined principal, interest, and mortgage-insurance payment.
     pub payment_increase_amount: Option<f64>,
+    /// Caller-calculated months required for allowable fees/closing costs to be
+    /// recouped through reduced regular monthly payments (VA IRRRL).
+    pub recoupment_months: Option<u32>,
     #[serde(flatten)]
     pub extra: Map<String, Value>,
 }
@@ -236,6 +260,9 @@ pub struct VaBorrowerFacts {
     pub entitlement_used: Option<f64>,
     pub coe_status: Option<VaCoeStatus>,
     pub funding_fee_exempt: Option<bool>,
+    /// Explicit VA funding-fee first-use flag. Entitlement usage is related
+    /// evidence but is not a substitute for this fee-table fact.
+    pub funding_fee_first_use: Option<bool>,
     #[serde(flatten)]
     pub extra: Map<String, Value>,
 }

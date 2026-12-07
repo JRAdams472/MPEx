@@ -324,8 +324,10 @@ async fn previously_undecided_products_now_compose() {
     let report = eval_eligibility(
         &app,
         loan(json!({
-            "loan": {"type": "va", "termMonths": 360, "ltv": 95.0},
-            "borrower": {"creditScore": 640, "va": {"coeStatus": "confirmed", "entitlementAmount": 36000, "entitlementUsed": 0}}
+            "loan": {"type": "va", "purpose": "purchase", "amount": 300000, "baseAmount": 300000, "termMonths": 360, "ltv": 95.0, "totalDti": 36.0, "residualIncome": 1500.0},
+            "property": {"occupancy": "primary", "state": "TX"},
+            "borrower": {"creditScore": 640, "householdSize": 4, "va": {"coeStatus": "confirmed", "entitlementAmount": 36000, "entitlementUsed": 0, "fundingFeeExempt": false, "fundingFeeFirstUse": true}},
+            "transaction": {"downPaymentPercent": 5.0, "vaFundingFeeFinanced": true}
         })),
     )
     .await;
