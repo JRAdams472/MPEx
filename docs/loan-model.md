@@ -20,12 +20,17 @@ agency-specific outcomes in Rust.
     "purpose": "purchase",            // purchase | rateTermRefi | streamlineRefi | cashOutRefi
     "type": "conventional",           // conventional | fha | va | usda | jumbo
     "amount": 450000,
+    "baseAmount": 440000,              // explicit base amount before financed agency fees
     "termMonths": 360,
     "amortization": "fixed",          // fixed | arm
     "arm": {                          // only when amortization = arm
       "initialFixedMonths": 84,
       "index": "SOFR",
-      "margin": 2.75
+      "margin": 2.75,
+      "adjustmentIntervalMonths": 12,
+      "initialAdjustmentCapPercent": 2.0,
+      "periodicAdjustmentCapPercent": 2.0,
+      "lifetimeCapPercent": 6.0
     },
     "interestOnly": false,
     "ltv": 80.0,
@@ -60,6 +65,7 @@ agency-specific outcomes in Rust.
     "minimumDecisionCreditScore": 720,
     "creditScoreSource": "triMerge",  // triMerge | singleBureau | jointMerged | future string
     "householdIncome": 118000,
+    "householdSize": 4,                 // household-member count for VA residual-income rules
     "amiRatio": 75.0,                 // area median income ratio, percent
     "firstTimeBuyer": false,
     "selfEmployed": false,
@@ -71,7 +77,8 @@ agency-specific outcomes in Rust.
       "entitlementAmount": 766550,
       "entitlementUsed": 0,
       "coeStatus": "confirmed",       // confirmed | notConfirmed | notRequired | future string
-      "fundingFeeExempt": false
+      "fundingFeeExempt": false,
+      "fundingFeeFirstUse": true
     }
   },
   "scenario": {
@@ -93,10 +100,14 @@ agency-specific outcomes in Rust.
     "renovationCost": 28000,
     "renovationType": "standard",
     "energyImprovementCost": 6500,
+    "downPaymentPercent": 20.0,         // down payment / purchase price, percent; distinct from LTV
+    "vaFundingFeeFinanced": true,
     "refinanceBenefit": {
       "rateReductionPercent": 0.75,
       "paymentReductionAmount": 224.75,
-      "paymentReductionPercent": 10.7
+      "paymentReductionPercent": 10.7,
+      "netTangibleBenefit": true,
+      "recoupmentMonths": 24
     }
   },
   "existingLoan": {
@@ -149,9 +160,11 @@ Rules reference paths like `loan.ltv`, `property.occupancy`,
   dates, loan numbers, or other identifiers.
 - **Property/project** — rural eligibility, project approval, manufactured-home
   class, ADU count, leasehold, and disaster classifications are caller/source
-  supplied facts. Geocoding, county-limit lookup, residual-income calculation,
-  AUS interpretation, and other derivation remain explicit follow-up automation,
-  not hidden eval-time behavior.
+  supplied facts. Geocoding, county-limit lookup, borrower residual-income
+  calculation, AUS interpretation, and other derivation remain explicit follow-up
+  automation, not hidden eval-time behavior. Agency rule content may compare the
+  supplied residual income with published tables, but it does not calculate the
+  borrower's residual income from income, debts, or shelter expense.
 - **Enum-like strings** — documented values are the canonical vocabulary. Where
   the Rust type has an `Other` string variant, unknown future strings validate
   and pass through unchanged; finite enums such as `loan.purpose`, `loan.type`,
@@ -171,8 +184,14 @@ facts; document adjudication remains outside evaluation. FHA inputs
 `borrower.hasNonOccupyingCoBorrower`, and
 `borrower.nonOccupyingCoBorrowerFamilyMember` make agency overlays explicit.
 `transaction.refinanceBenefit` may also carry `netTangibleBenefit`,
-`termReductionMonths`, and `paymentIncreaseAmount` as upstream underwriting
-facts; MPEx does not infer combined-rate benefit without rate/MIP context.
+`termReductionMonths`, `paymentIncreaseAmount`, and `recoupmentMonths` as
+upstream underwriting facts; MPEx does not infer combined-rate benefit without
+rate/MIP context or calculate recoupment without itemized fee/payment inputs.
+VA inputs `transaction.downPaymentPercent`, `transaction.vaFundingFeeFinanced`,
+`borrower.householdSize`, `borrower.va.fundingFeeFirstUse`, and
+`loan.baseAmount` make funding-fee, residual-income, and financed-fee treatment
+explicit. ARM note-cap and adjustment-interval fields are product/note facts;
+MPEx does not derive future payments.
 
 ## Evaluation-injected product context and term bucketing
 

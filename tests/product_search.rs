@@ -1171,3 +1171,77 @@ async fn test_lane_products_are_hidden_unless_selected_or_explicit() {
         "explicit product selection did not include test fixture"
     );
 }
+
+#[tokio::test]
+async fn va_wide_open_search_surfaces_explicit_conditional_inputs() {
+    let Ok(url) = std::env::var("DATABASE_URL") else {
+        return;
+    };
+    let pool = PgPool::connect(&url).await.unwrap();
+    let app = app_with_seed(&pool).await;
+
+    let mut facts = common_refinance();
+    facts["loan"]["purpose"] = json!("purchase");
+    facts["loan"]["termMonths"] = json!(360);
+    facts["loan"]["amortization"] = json!("fixed");
+    facts["loan"]["residualIncome"] = json!(1500.0);
+    facts["borrower"]["householdSize"] = json!(4);
+
+    let mut conditional = search_request_v2(facts.clone());
+    conditional["mode"] = json!("conditional");
+    conditional["constraints"] = json!({"products": ["VA30"], "executionPaths": ["manual"]});
+    let report = post(&app, "/api/evaluate/product-search", conditional).await;
+    let row = outcome(&report, "VA30:manual@vaStandard").unwrap_or_else(|| {
+        panic!(
+            "VA30 manual row missing; keys {}",
+            result_keys(&report).join(",")
+        )
+    });
+    assert_eq!(
+        row["status"], "conditional",
+        "missing VA fee/entitlement facts must be conditional: {row}"
+    );
+    for path in [
+        "borrower.va.entitlementAmount",
+        "borrower.va.entitlementUsed",
+        "borrower.va.fundingFeeExempt",
+        "borrower.va.fundingFeeFirstUse",
+        "transaction.downPaymentPercent",
+        "transaction.vaFundingFeeFinanced",
+        "loan.baseAmount",
+    ] {
+        assert!(
+            row["requiredInputs"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|input| input["path"] == path),
+            "missing required input {path}: {row}"
+        );
+    }
+
+    facts["loan"]["baseAmount"] = json!(450000.0);
+    facts["borrower"]["va"] = json!({
+        "entitlementAmount": 766550.0,
+        "entitlementUsed": 0.0,
+        "coeStatus": "confirmed",
+        "fundingFeeExempt": false,
+        "fundingFeeFirstUse": true
+    });
+    facts["transaction"]["downPaymentPercent"] = json!(20.0);
+    facts["transaction"]["vaFundingFeeFinanced"] = json!(false);
+    let mut complete = search_request_v2(facts);
+    complete["mode"] = json!("conditional");
+    complete["constraints"] = json!({"products": ["VA30"], "executionPaths": ["manual"]});
+    let report = post(&app, "/api/evaluate/product-search", complete).await;
+    let row = outcome(&report, "VA30:manual@vaStandard").unwrap_or_else(|| {
+        panic!(
+            "complete VA30 manual row missing; keys {}",
+            result_keys(&report).join(",")
+        )
+    });
+    assert_eq!(
+        row["status"], "eligible",
+        "complete VA purchase facts should be eligible: {row}"
+    );
+}

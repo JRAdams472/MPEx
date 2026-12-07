@@ -306,6 +306,7 @@ Matrix artifact semantics are versioned by immutable artifact shape:
 | `timing` | `price`, `upfront`, `financed`, `recurring` |
 | `payer` | `borrower`, `lender`, `seller`, `investor`, `other` (required for non-price components) |
 | `recurrence` | `monthly`, `annual`, `other` (required for recurring fixed-dollar amounts; optional context for recurring percent amounts) |
+| `basis` | `loanAmount` (default) or `baseLoanAmount`; meaningful only for loan-percent units |
 | `paymentEffect` | `none` or `upstreamCalculator`; required for `buydownSubsidy` |
 
 Non-price cells are non-negative magnitudes; direction comes from `type`
@@ -328,9 +329,11 @@ editor, and is never interpreted by the pricing engine; economics must remain
 in executable fields rather than free-text provenance.
 
 `costComponents[]` normalizes each applied matrix with type, direction,
-unit, timing, payer/recurrence/payment-effect, amount in the declared unit,
-and `amountUsd` when the unit is convertible using canonical `loan.amount`.
-Annual/monthly percent units describe their stated period; MPEx does not
+unit, timing, payer/recurrence/basis/payment-effect, amount in the declared
+unit, and `amountUsd` when the unit is convertible. Percent-of-loan conversion
+uses canonical `loan.amount` unless the artifact declares
+`basis: "baseLoanAmount"`, in which case explicit `loan.baseAmount` is the
+basis. Annual/monthly percent units describe their stated period; MPEx does not
 smuggle them into note-rate or payment calculations. Buydown subsidies use
 `paymentEffect: "upstreamCalculator"` when payment scheduling belongs to an
 upstream calculator — they are never represented as fake note-rate changes.

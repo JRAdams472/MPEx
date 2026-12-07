@@ -426,6 +426,8 @@ export interface MatrixComponent {
   timing: string;
   payer?: string;
   recurrence?: string;
+  /** loanAmount | baseLoanAmount for loan-percent units. */
+  basis?: string;
   paymentEffect?: string;
 }
 
@@ -619,6 +621,8 @@ export interface CostComponentLine {
   payer?: string;
   recurrence?: string;
   paymentEffect?: string;
+  /** loanAmount | baseLoanAmount. */
+  basis?: string;
   amount: number;
   amountUsd?: number;
   program?: string;

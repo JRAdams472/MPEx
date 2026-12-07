@@ -1093,6 +1093,24 @@ fn missing_input_path(reason: &Value, context: &Value) -> Option<String> {
                 "transaction.refinanceBenefit.paymentReductionAmount"
             }
             "refinancebenefit.ratereduction" => "transaction.refinanceBenefit.rateReductionPercent",
+            "refinancebenefit.nettangiblebenefit" => {
+                "transaction.refinanceBenefit.netTangibleBenefit"
+            }
+            "refinancebenefit.recoupmentmonths" => "transaction.refinanceBenefit.recoupmentMonths",
+            "loan.baseamount" => "loan.baseAmount",
+            "loan.residualincome" => "loan.residualIncome",
+            "loan.arm.adjustmentintervalmonths" => "loan.arm.adjustmentIntervalMonths",
+            "loan.arm.initialadjustmentcappercent" => "loan.arm.initialAdjustmentCapPercent",
+            "loan.arm.periodicadjustmentcappercent" => "loan.arm.periodicAdjustmentCapPercent",
+            "loan.arm.lifetimecappercent" => "loan.arm.lifetimeCapPercent",
+            "borrower.householdsize" => "borrower.householdSize",
+            "borrower.va.entitlementamount" => "borrower.va.entitlementAmount",
+            "borrower.va.entitlementused" => "borrower.va.entitlementUsed",
+            "borrower.va.fundingfeeexempt" => "borrower.va.fundingFeeExempt",
+            "borrower.va.fundingfeefirstuse" => "borrower.va.fundingFeeFirstUse",
+            "transaction.downpaymentpercent" => "transaction.downPaymentPercent",
+            "transaction.vafundingfeefinanced" => "transaction.vaFundingFeeFinanced",
+            "property.state" => "property.state",
             other => other,
         });
     if let Some(path) = explicit {

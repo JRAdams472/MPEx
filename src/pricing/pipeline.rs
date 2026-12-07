@@ -103,12 +103,16 @@ pub struct CostComponentLine {
     pub recurrence: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub payment_effect: Option<String>,
+    /// Explicit dollar-conversion basis declared by the artifact. Omitted
+    /// means legacy `loanAmount` behavior.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub basis: Option<String>,
     /// Post-cap/rounding amount in `unit`. Non-price components are magnitudes;
     /// legacy price adjustments retain their sign.
     pub amount: f64,
-    /// Dollar equivalent using the explicit `loan.amount` input when the unit
-    /// is convertible. Percent units are loan-amount percentage equivalents;
-    /// annual/monthly units describe their stated period.
+    /// Dollar equivalent using the artifact's declared loan-amount basis when
+    /// the unit is convertible. Percent units are loan-amount percentage
+    /// equivalents; annual/monthly units describe their stated period.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub amount_usd: Option<f64>,
     /// Program that activated this overlay-scoped matrix, when applicable.
@@ -655,9 +659,13 @@ fn cost_component_for_line(line: &AdjustmentLine, ctx: &Value) -> CostComponentL
         .clone()
         .unwrap_or_else(MatrixComponent::legacy_price_adjustment);
     let amount = line.value.unwrap_or(0.0);
-    let loan_amount = ctx
-        .get("loan")
-        .and_then(|loan| loan.get("amount"))
+    let loan = ctx.get("loan");
+    let basis_key = match component.basis.as_deref() {
+        Some("baseLoanAmount") => "baseAmount",
+        _ => "amount",
+    };
+    let loan_amount = loan
+        .and_then(|loan| loan.get(basis_key))
         .and_then(Value::as_f64);
     let amount_usd = match component.unit.as_str() {
         "fixedDollar" => Some(amount),
@@ -683,6 +691,7 @@ fn cost_component_for_line(line: &AdjustmentLine, ctx: &Value) -> CostComponentL
         payer: component.payer,
         recurrence: component.recurrence,
         payment_effect: component.payment_effect,
+        basis: component.basis,
         amount,
         amount_usd,
         program: line.program.clone(),
