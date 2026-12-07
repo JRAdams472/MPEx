@@ -114,6 +114,8 @@ async fn seeded_catalog_has_agency_dimension_and_overlay_catalog() {
         "vaEem",
         "usda502",
         "usdaStreamline",
+        "usdaNonStreamlinedRefi",
+        "usdaStreamlinedRefi",
     ] {
         let spec: Value =
             sqlx::query_scalar("SELECT spec FROM programs WHERE key=$1 AND status='draft'")
@@ -1692,4 +1694,253 @@ async fn va_irrrl_and_eem_program_rules_are_explicit() {
         .unwrap()
         .iter()
         .any(|r| r["id"] == "energy.cost.max"));
+}
+
+fn usda_complete(purpose: &str) -> Value {
+    let mut l = loan("usda", purpose);
+    l["loan"]["baseAmount"] = json!(350000.0);
+    l["property"]["ruralEligible"] = json!(true);
+    l["transaction"] = json!({"usdaGuaranteeFeeFinanced": true});
+    l
+}
+
+#[tokio::test]
+async fn usda_gus_purchase_and_fee_components_are_source_aligned() {
+    let Ok(url) = std::env::var("DATABASE_URL") else {
+        return;
+    };
+    let pool = PgPool::connect(&url).await.unwrap();
+    let app = app_with_seed(&pool).await;
+
+    let mut purchase = usda_complete("purchase");
+    purchase["underwriting"] = json!({"path": "gus", "ausRecommendation": "accept"});
+    let report = post(
+        &app,
+        "/api/evaluate/eligibility",
+        json!({"loan": purchase.clone(), "asOf": "draft"}),
+    )
+    .await;
+    let row = outcome(&report, "USDA30").expect("USDA30 outcome");
+    assert!(
+        row["eligible"].as_bool().unwrap(),
+        "complete GUS accept purchase should be eligible: {row}"
+    );
+    assert!(row["programs"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|p| p["code"] == "usda502"));
+
+    let report = price_fnma(&app, purchase.clone(), &["USDA30"]).await;
+    let line = priced_line(&report, "USDA30");
+    let financed = cost_line(line, "llpa.usda.guaranteeFee").expect("financed guarantee fee");
+    assert_eq!(financed["amount"], json!(1.0));
+    assert_eq!(financed["amountUsd"], json!(3500.0));
+    assert_eq!(financed["timing"], json!("financed"));
+    assert_eq!(financed["basis"], json!("baseLoanAmount"));
+    assert!(cost_line(line, "llpa.usda.guaranteeFee.upfront").is_none());
+    let annual = cost_line(line, "llpa.usda.annualFee").expect("annual fee");
+    assert_eq!(annual["amount"], json!(0.35));
+    assert_close(
+        annual["amountUsd"].as_f64().unwrap(),
+        1225.0,
+        "USDA annual fee dollars",
+    );
+    assert_eq!(annual["timing"], json!("recurring"));
+    assert_eq!(annual["recurrence"], json!("monthly"));
+
+    purchase["transaction"]["usdaGuaranteeFeeFinanced"] = json!(false);
+    let report = price_fnma(&app, purchase.clone(), &["USDA30"]).await;
+    let line = priced_line(&report, "USDA30");
+    assert!(cost_line(line, "llpa.usda.guaranteeFee").is_none());
+    let upfront = cost_line(line, "llpa.usda.guaranteeFee.upfront").expect("cash-paid upfront fee");
+    assert_eq!(upfront["amount"], json!(1.0));
+    assert_eq!(upfront["amountUsd"], json!(3500.0));
+    assert_eq!(upfront["timing"], json!("upfront"));
+
+    purchase["loan"]["ltv"] = json!(100.5);
+    let report = post(
+        &app,
+        "/api/evaluate/eligibility",
+        json!({"loan": purchase.clone(), "asOf": "draft"}),
+    )
+    .await;
+    let row = outcome(&report, "USDA30").expect("USDA30 outcome");
+    assert!(row["reasons"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|r| r["id"] == "ltv.max"));
+    purchase["transaction"]["usdaGuaranteeFeeFinanced"] = json!(true);
+    let report = post(
+        &app,
+        "/api/evaluate/eligibility",
+        json!({"loan": purchase, "asOf": "draft"}),
+    )
+    .await;
+    let row = outcome(&report, "USDA30").expect("USDA30 outcome");
+    assert!(
+        row["eligible"].as_bool().unwrap(),
+        "financed FY 2027 guarantee fee permits 100.5% ltv: {row}"
+    );
+}
+
+#[tokio::test]
+async fn usda_manual_ratio_waiver_boundaries_are_executable() {
+    let Ok(url) = std::env::var("DATABASE_URL") else {
+        return;
+    };
+    let pool = PgPool::connect(&url).await.unwrap();
+    let app = app_with_seed(&pool).await;
+
+    let mut manual = usda_complete("purchase");
+    manual["underwriting"] = json!({"path": "manual"});
+    manual["loan"]["housingExpenseRatio"] = json!(31.0);
+    manual["loan"]["totalDti"] = json!(43.0);
+    manual["borrower"]["creditScore"] = json!(680);
+    manual["underwriting"]["usdaRatioWaiverApproved"] = json!(false);
+    let report = post(
+        &app,
+        "/api/evaluate/eligibility",
+        json!({"loan": manual.clone(), "asOf": "draft"}),
+    )
+    .await;
+    let row = outcome(&report, "USDA30").expect("USDA30 outcome");
+    for reason in ["ratio.piti.waiver", "ratio.td.waiver"] {
+        assert!(row["reasons"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|r| r["id"] == reason));
+    }
+
+    manual["underwriting"]["usdaRatioWaiverApproved"] = json!(true);
+    let report = post(
+        &app,
+        "/api/evaluate/eligibility",
+        json!({"loan": manual.clone(), "asOf": "draft"}),
+    )
+    .await;
+    let row = outcome(&report, "USDA30").expect("USDA30 outcome");
+    assert!(
+        row["eligible"].as_bool().unwrap(),
+        "approved waiver should allow 31/43 at credit score 680: {row}"
+    );
+
+    manual["loan"]["housingExpenseRatio"] = json!(33.0);
+    manual["loan"]["totalDti"] = json!(45.0);
+    let report = post(
+        &app,
+        "/api/evaluate/eligibility",
+        json!({"loan": manual, "asOf": "draft"}),
+    )
+    .await;
+    let row = outcome(&report, "USDA30").expect("USDA30 outcome");
+    for reason in ["ratio.piti.max", "ratio.td.max"] {
+        assert!(row["reasons"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|r| r["id"] == reason));
+    }
+}
+
+fn usda_refi(refi_type: &str) -> Value {
+    let mut l = usda_complete("rateTermRefi");
+    l["transaction"]["usdaRefinanceType"] = json!(refi_type);
+    l["existingLoan"] = json!({
+        "agency": "usda",
+        "monthsSeasoned": 12,
+        "paymentHistory": {"current": true, "latePayments180Days": 0, "latePayments12Months": 0}
+    });
+    l
+}
+
+#[tokio::test]
+async fn usda_refinance_types_and_streamlined_assist_benefit_are_explicit() {
+    let Ok(url) = std::env::var("DATABASE_URL") else {
+        return;
+    };
+    let pool = PgPool::connect(&url).await.unwrap();
+    let app = app_with_seed(&pool).await;
+
+    let mut assist = usda_refi("streamlinedAssist");
+    assist["loan"]["ltv"] = json!(102.0);
+    assist["transaction"]["refinanceBenefit"] =
+        json!({"paymentReductionAmount": 50.0, "rateReductionPercent": 0.0});
+    let report = post(
+        &app,
+        "/api/evaluate/eligibility",
+        json!({"loan": assist.clone(), "asOf": "draft"}),
+    )
+    .await;
+    let row = outcome(&report, "USDA30").expect("USDA30 outcome");
+    assert!(
+        row["eligible"].as_bool().unwrap(),
+        "streamlined-assist suppresses ltv/ratio analysis when complete: {row}"
+    );
+    assert!(row["programs"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|p| p["code"] == "usdaStreamline"));
+
+    assist["transaction"]["refinanceBenefit"]["paymentReductionAmount"] = json!(49.99);
+    let report = post(
+        &app,
+        "/api/evaluate/eligibility",
+        json!({"loan": assist, "asOf": "draft"}),
+    )
+    .await;
+    let row = outcome(&report, "USDA30").expect("USDA30 outcome");
+    assert!(row["reasons"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|r| r["id"] == "refinance.nettangiblebenefit"));
+
+    let mut streamlined = usda_refi("streamlined");
+    streamlined["loan"]["ltv"] = json!(102.0);
+    let report = post(
+        &app,
+        "/api/evaluate/eligibility",
+        json!({"loan": streamlined, "asOf": "draft"}),
+    )
+    .await;
+    let row = outcome(&report, "USDA30").expect("USDA30 outcome");
+    assert!(
+        row["eligible"].as_bool().unwrap(),
+        "streamlined refinance does not require a new appraisal/LTV: {row}"
+    );
+
+    let nonstreamlined = usda_refi("nonStreamlined");
+    let mut high_ltv = nonstreamlined.clone();
+    high_ltv["loan"]["ltv"] = json!(102.0);
+    let report = post(
+        &app,
+        "/api/evaluate/eligibility",
+        json!({"loan": high_ltv, "asOf": "draft"}),
+    )
+    .await;
+    let row = outcome(&report, "USDA30").expect("USDA30 outcome");
+    assert!(row["reasons"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|r| r["id"] == "ltv.max"));
+
+    let mut non_usda = nonstreamlined;
+    non_usda["existingLoan"]["agency"] = json!("fnma");
+    let report = post(
+        &app,
+        "/api/evaluate/eligibility",
+        json!({"loan": non_usda, "asOf": "draft"}),
+    )
+    .await;
+    let row = outcome(&report, "USDA30").expect("USDA30 outcome");
+    assert!(row["reasons"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|r| r["id"] == "existingloan.usda"));
 }

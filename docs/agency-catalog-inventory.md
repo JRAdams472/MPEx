@@ -32,7 +32,7 @@ The test lane is additive because fixtures often depend on the same live rules/r
 | `eligibility.base.fhlmc.fixed`, `eligibility.base.fhlmc.arm` | FHLMC live catalog | Execution-aware representative baseline sourced to the Freddie Mac Guide/Bulletin citations in `docs/agency-fhlmc-source-notes.md`. Indicator Score detail, complete LPA feedback, county limits, and manual-underwriting documentation remain gaps. |
 | `eligibility.base.fha.fixed`, `eligibility.base.fha.arm` | FHA live catalog | Handbook 4000.1 baseline documented in `docs/agency-fha-source-notes.md`. County/MSA mortgage limits, exception facts, TOTAL/manual document review, and recurring annual MIP economics remain gaps. |
 | `eligibility.base.va.fixed`, `eligibility.base.va.arm` | VA live catalog | VA Pamphlet/circular baseline documented in `docs/agency-va-source-notes.md`. Residual-income table inputs, funding-fee exemption/disability facts, appraisal documents, and exact fee economics remain gaps. |
-| `eligibility.base.usda` | USDA live catalog | HB-1-3555/7 CFR 3555 baseline documented in `docs/agency-usda-source-notes.md`. County income limits, rural geocoding, GUS granularity, ratio-waiver concurrence, and recurring annual-fee economics remain gaps. |
+| `eligibility.base.usda` | USDA live catalog | HB-1-3555/7 CFR 3555 baseline documented in `docs/agency-usda-source-notes.md`. County income limits, rural geocoding, GUS granularity, ratio-waiver concurrence, and the exact amortization-schedule basis of the recurring annual fee remain gaps. |
 | `eligibility.base.fha`, `eligibility.base.va` | compatibility | Older shared government base keys retained for migrated catalogs and legacy fixtures. Live products use the fixed/ARM-specific bases above. |
 | `eligibility.base.conventionalFixed`, `eligibility.base.conventionalArm` | test compatibility | Legacy conventional shared bases used by the test-lane CONV fixtures. They are regression content, not the live FNMA/FHLMC agency baseline. |
 | `eligibility.base.jumbo` | representative non-agency | Investor-example baseline only. It is deliberately separate from agency guidance. |
@@ -57,7 +57,7 @@ The test lane is additive because fixtures often depend on the same live rules/r
 | `superConforming` | FHLMC | Mandatory high-cost layer sourced to Guide sections 4603.1-4603.5. County/unit limits remain reference-data gaps. |
 | `fha203b`, `fhaStreamline`, `fha203k`, `fha203h`, `fha247248` | FHA | Handbook-based overlays documented in `docs/agency-fha-source-notes.md`. Process-only documentation/appraisal/draw/disaster/tribal facts are not smuggled into unrelated canonical fields. |
 | `vaStandard`, `vaIrrrl`, `vaEem` | VA | VA-sourced overlays. Funding-fee precision, exemption/disability facts, residual-income table inputs, and appraisal/document waivers are documented gaps or process-only metadata. |
-| `usda502`, `usdaStreamline` | USDA | USDA-sourced overlays. County income limits, rural geocoding, GUS granularity, ratio-waiver concurrence, documentation waivers, and recurring annual-fee economics remain documented gaps. |
+| `usda502`, `usdaNonStreamlinedRefi`, `usdaStreamlinedRefi`, `usdaStreamline` | USDA | USDA-sourced umbrella and refinance-variant overlays. County income limits, rural geocoding, GUS granularity, ratio-waiver concurrence, documentation waivers, exact refinance loan composition, and exact annual-fee amortization scheduling remain documented gaps. |
 | `highBalance` | non-agency/test compatibility | Legacy overlay scoped to non-agency rows so it cannot duplicate FNMA/FHLMC mandatory high-balance behavior. Retained for regression compatibility. |
 | `tenantAlpha*` | tenant customization | Deliberate tenant-override examples. They are valid override/customization content, not agency baseline truth. |
 
@@ -79,7 +79,7 @@ The test lane is additive because fixtures often depend on the same live rules/r
 | `llpa.term.conv30` | Exact-term pricing-mechanics fixture for legacy CONV30 regression coverage; test-lane content, not agency guidance. |
 | `llpa.fha.ufmip` | Representative upfront mortgage-insurance pricing artifact. Recurring annual MIP is explicitly not represented as a one-time price scalar. |
 | `llpa.va.fundingFee`, `llpa.vaIrrrl.fundingFee` | Representative VA funding-fee artifacts. Exact borrower-specific funding-fee economics and exemption logic remain later pricing/input work. |
-| `llpa.usda.guaranteeFee` | FY2027 upfront guarantee-fee representative artifact. The annual fee is recurring monthly/life-of-loan economics and remains a pricing-model gap. |
+| `llpa.usda.guaranteeFee`, `llpa.usda.guaranteeFee.upfront`, `llpa.usda.annualFee` | FY2027 USDA guarantee-fee artifacts. The upfront fee is split by explicit financed/cash election on `baseLoanAmount`; the annual fee is a recurring monthly/life-of-loan cost component at the source rate. Exact average-scheduled-UPB amortization billing remains documented rather than falsely precise. |
 | `llpa.tenantAlpha.priceOverlay` | Tenant-customization fixture proving override precedence; not agency source content. |
 | Representative seeded rate sheets | Deterministic bootstrap ladders for local/dev evaluation. They are not agency pricing truth and must be replaced by governed index/import or tenant publication workflows in real use. |
 

@@ -14,7 +14,8 @@ or upstream services supply facts; rules consume those facts explicitly.
 |---|---|---|
 | `loan.type` | all agency bases and `appliesTo` filters | conventional, FHA, VA, USDA, jumbo |
 | `loan.purpose` | all agency bases and overlays | purchase, rate/term, streamline, and cash-out behavior is agency-specific |
-| `loan.amount` | conforming/high-balance logic | county/MSA high-cost limits are reference-data gaps |
+| `loan.amount` | conforming/high-balance logic and default cost-component amount basis | county/MSA high-cost limits are reference-data gaps |
+| `loan.baseAmount` | VA/USDA financed-fee cost-component basis | explicit caller input; MPEx does not derive base vs total loan amount |
 | `loan.termMonths` + injected `product.termMonths` | term buckets in base decisions | product term is a bucket anchor, not user input |
 | `loan.amortization`, `loan.arm.initialFixedMonths` | fixed/ARM bases, ARM constraints, buydown rules | margin/index/cap details remain gaps where agencies require them |
 | `loan.interestOnly` | product restrictions where applicable | consume as a fact; do not infer it from amortization |
@@ -46,8 +47,8 @@ or upstream services supply facts; rules consume those facts explicitly.
 | `borrower.creditScore` | representative credit rules and legacy matrices | retained for compatibility |
 | `borrower.minimumDecisionCreditScore` | FHA MDCS/max-financing logic | caller supplied; MPEx does not calculate it from bureau data |
 | `borrower.creditModel`, `borrower.creditScoreSource` | provenance/future score logic | facts only, not outcomes |
-| `borrower.amiRatio` | HomeReady, RefiNow, HomePossible, RefiPossible, USDA income proxy | county/MSA income tables remain data gaps |
-| `borrower.householdIncome` | future income-limit logic | insufficient without household/location reference data |
+| `borrower.amiRatio` | HomeReady, RefiNow, HomePossible, RefiPossible, USDA moderate-income test | caller computes against correct county/MSA/household limit; tables remain data gaps |
+| `borrower.householdIncome`, `borrower.householdSize` | household/income-limit evidence inputs | insufficient without household/location reference data; USDA rules consume the computed AMI ratio rather than deriving it |
 | `borrower.firstTimeBuyer` | first-time-buyer rules | all-occupying-borrower composition is a separate input gap |
 | `borrower.reservesMonths` | manual-underwriting reserve rules | asset verification remains process-only |
 | `borrower.homeownershipEducationComplete`, `borrower.housingCounselingComplete` | education/counseling requirements | provider, course type, and timing details are not modeled |
@@ -59,16 +60,19 @@ or upstream services supply facts; rules consume those facts explicitly.
 
 | Input path | Used by | Notes / gaps |
 |---|---|---|
-| `underwriting.path` | DU/LPA/manual/streamline distinctions | normalized transport fact only |
+| `underwriting.path` | DU/LPA/manual/streamline/GUS distinctions | normalized transport fact only |
 | `underwriting.ausRecommendation` | AUS-dependent rules | raw DU/LPA/GUS findings interpretation is follow-up automation |
 | `underwriting.identityOfInterest`, `underwriting.tenantLandlordRelationship` | FHA transaction-risk rules | booleans exist, but exception facts are insufficient for faithful execution |
 | `transaction.temporaryBuydown.*` | FNMA/FHLMC buydown overlays | escrow administration is process-only |
 | `transaction.renovationCost`, `transaction.renovationType` | renovation programs | as-completed-value ratios, draw approvals, and structural classification remain gaps |
 | `transaction.energyImprovementCost` | energy programs | audit/report type and completion evidence remain gaps |
-| `transaction.refinanceBenefit.*` | RefiNow/RefiPossible/IRRRL benefit rules | caller/upstream supplied; MPEx does not calculate benefit facts during eligibility |
+| `transaction.refinanceBenefit.*` | RefiNow/RefiPossible/IRRRL/USDA streamline benefit rules | caller/upstream supplied; MPEx does not calculate benefit facts during eligibility |
+| `transaction.usdaRefinanceType` | USDA non-streamlined/streamlined/streamlined-assist variant selection | explicit input; not inferred from the generic streamline execution path |
+| `transaction.usdaGuaranteeFeeFinanced` | USDA upfront guarantee-fee election and max-LTV branch | binary financed/cash-paid election; partial financing is not canonical |
+| `underwriting.usdaRatioWaiverApproved` | USDA 29-32/41-44 ratio-waiver branch | upstream approval fact; compensating-factor adjudication remains process-only |
 | `existingLoan.agency`, `existingLoan.type` | RefiNow, RefiPossible, FHA/VA/USDA streamline logic | canonical casing is camelCase `existingLoan`; lowercase `existingloan.*` strings are reason ids, not paths |
 | `existingLoan.monthsSeasoned` | refinance seasoning rules | caller supplied; note dates/loan numbers are excluded as identifiers |
-| `existingLoan.paymentHistory.*` | streamline/refinance payment rules | detailed delinquency distribution can require additional facts |
+| `existingLoan.paymentHistory.*` | streamline/refinance payment rules | includes 180-day and 12-month counts; detailed delinquency distribution/severity can require additional facts |
 | `existingLoan.currentPayment`, `existingLoan.proposedPayment` | payment-benefit checks | upstream calculations may be required for exact comparisons |
 
 ## Scenario and injected facts
@@ -85,5 +89,5 @@ or upstream services supply facts; rules consume those facts explicitly.
 Keep these outside the idempotent evaluation path until designed as versioned
 inputs or pre-evaluation services: county/MSA limit lookup, USDA rural-map
 geocoding, VA residual-income calculation, raw AUS findings interpretation,
-MDCS/ratio/payment-history derivation, recurring annual fees, and fixed-dollar
-credits.
+MDCS/ratio/payment-history derivation, exact serviced recurring-fee
+amortization schedules, and fixed-dollar credit eligibility evidence.

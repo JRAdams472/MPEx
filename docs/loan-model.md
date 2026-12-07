@@ -86,10 +86,11 @@ agency-specific outcomes in Rust.
     "programs": ["homeReady"]         // explicit program/feature overlay requests (manual attachment)
   },
   "underwriting": {
-    "path": "du",                     // manual | du | lpa | streamline | future string
+    "path": "du",                     // manual | du | lpa | streamline | gus | future string
     "ausRecommendation": "approveEligible", // normalized AUS result; future strings pass through
     "identityOfInterest": false,
-    "tenantLandlordRelationship": false
+    "tenantLandlordRelationship": false,
+    "usdaRatioWaiverApproved": true
   },
   "transaction": {
     "temporaryBuydown": {
@@ -102,6 +103,8 @@ agency-specific outcomes in Rust.
     "energyImprovementCost": 6500,
     "downPaymentPercent": 20.0,         // down payment / purchase price, percent; distinct from LTV
     "vaFundingFeeFinanced": true,
+    "usdaRefinanceType": "streamlinedAssist", // nonStreamlined | streamlined | streamlinedAssist
+    "usdaGuaranteeFeeFinanced": true,
     "refinanceBenefit": {
       "rateReductionPercent": 0.75,
       "paymentReductionAmount": 224.75,
@@ -115,6 +118,7 @@ agency-specific outcomes in Rust.
     "type": "conventional",
     "monthsSeasoned": 18,
     "paymentHistory": {
+      "latePayments180Days": 0,
       "latePayments12Months": 0,
       "latePayments24Months": 1,
       "monthsSinceLastLatePayment": 14,
@@ -142,13 +146,14 @@ Rules reference paths like `loan.ltv`, `property.occupancy`,
   caller-supplied ratio facts. `dti` is the legacy total-DTI alias; new rules
   should use `totalDti`. `housingExpenseRatio` and `residualIncome` are separate
   inputs. The pipeline does not calculate one ratio from another.
-- **Pricing amount basis** — `loan.amount` is the sole canonical currency basis
-  used when converting percent-of-loan cost components to dollars. MPEx does not
-  infer whether that amount is base, financed, or total loan amount; callers must
-  supply the canonical scenario amount consistently, and fee types whose agency
-  basis differs remain input-contract gaps until explicit basis fields exist.
-- **Underwriting** — `underwriting.path` normalizes manual, DU, LPA, and
-  streamline paths. `ausRecommendation` uses normalized labels such as
+- **Pricing amount basis** — `loan.amount` remains the default currency basis
+  used when converting percent-of-loan cost components to dollars. Cost
+  components with explicit `basis: "baseLoanAmount"` metadata instead use the
+  caller-supplied `loan.baseAmount` so financed-fee economics can be calculated
+  before the financed premium/fee is added. MPEx does not infer whether a
+  scenario amount is base, financed, or total loan amount.
+- **Underwriting** — `underwriting.path` normalizes manual, DU, LPA,
+  streamline, and GUS paths. `ausRecommendation` uses normalized labels such as
   `approveEligible`, `approveIneligible`, `accept`, `caution`, `refer`,
   `referWithCaution`, `ineligible`, or `outOfScope`; future/source-specific
   strings pass through so the contract remains additive.
@@ -192,6 +197,18 @@ VA inputs `transaction.downPaymentPercent`, `transaction.vaFundingFeeFinanced`,
 `loan.baseAmount` make funding-fee, residual-income, and financed-fee treatment
 explicit. ARM note-cap and adjustment-interval fields are product/note facts;
 MPEx does not derive future payments.
+
+USDA inputs `transaction.usdaRefinanceType`,
+`transaction.usdaGuaranteeFeeFinanced`,
+`underwriting.usdaRatioWaiverApproved`, and
+`existingLoan.paymentHistory.latePayments180Days` make the three Section 502
+refinance executions, upfront-fee payment election, debt-ratio waiver approval,
+and 180-day payment-history tests explicit. `borrower.householdSize` and
+`borrower.amiRatio` are caller-computed moderate-income inputs; MPEx does not
+geocode rural eligibility or look up county/household income limits. The
+streamlined-assist $50 benefit is consumed through
+`transaction.refinanceBenefit.paymentReductionAmount`; MPEx does not calculate
+principal-interest-annual-fee payment reduction upstream.
 
 ## Evaluation-injected product context and term bucketing
 
