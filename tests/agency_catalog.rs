@@ -1363,10 +1363,23 @@ async fn va_residual_income_table_and_arm_variants_are_source_aligned() {
     let report = post(
         &app,
         "/api/evaluate/eligibility",
-        json!({"loan": single, "asOf": "draft"}),
+        json!({"loan": single.clone(), "asOf": "draft"}),
     )
     .await;
     assert!(outcome(&report, "VA30").unwrap()["reasons"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|r| r["id"] == "residual.income.table"));
+
+    single["loan"]["residualIncome"] = json!(450.0);
+    let report = post(
+        &app,
+        "/api/evaluate/eligibility",
+        json!({"loan": single, "asOf": "draft"}),
+    )
+    .await;
+    assert!(!outcome(&report, "VA30").unwrap()["reasons"]
         .as_array()
         .unwrap()
         .iter()
@@ -1383,10 +1396,23 @@ async fn va_residual_income_table_and_arm_variants_are_source_aligned() {
     let report = post(
         &app,
         "/api/evaluate/eligibility",
-        json!({"loan": low_balance, "asOf": "draft"}),
+        json!({"loan": low_balance.clone(), "asOf": "draft"}),
     )
     .await;
     assert!(outcome(&report, "VA30").unwrap()["reasons"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|r| r["id"] == "residual.income.table"));
+
+    low_balance["loan"]["residualIncome"] = json!(390.0);
+    let report = post(
+        &app,
+        "/api/evaluate/eligibility",
+        json!({"loan": low_balance, "asOf": "draft"}),
+    )
+    .await;
+    assert!(!outcome(&report, "VA30").unwrap()["reasons"]
         .as_array()
         .unwrap()
         .iter()
@@ -1529,7 +1555,7 @@ async fn va_funding_fee_scenarios_use_explicit_facts_and_base_amount() {
         json!({"agency": "va", "monthsSeasoned": 12, "paymentHistory": {"current": true}});
     irrrl["transaction"]["refinanceBenefit"] = json!({
         "netTangibleBenefit": true,
-        "recoupmentMonths": 24,
+        "recoupmentMonths": 36,
         "rateReductionPercent": 0.75,
         "paymentReductionAmount": 150.0
     });
@@ -1638,7 +1664,7 @@ async fn va_irrrl_and_eem_program_rules_are_explicit() {
         .any(|r| r["id"] == "refinancebenefit.recoupment"));
 
     let mut eem = va_complete("purchase");
-    eem["transaction"]["energyImprovementCost"] = json!(5000.0);
+    eem["transaction"]["energyImprovementCost"] = json!(6000.0);
     let report = post(
         &app,
         "/api/evaluate/eligibility",
