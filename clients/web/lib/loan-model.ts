@@ -23,7 +23,7 @@ export type CreditModel = OpenString<"FICO" | "VantageScore" | "F10T">;
 export type CreditScoreSource = OpenString<
   "triMerge" | "singleBureau" | "jointMerged"
 >;
-export type UnderwritingPath = OpenString<"manual" | "du" | "lpa" | "streamline">;
+export type UnderwritingPath = OpenString<"manual" | "du" | "lpa" | "streamline" | "gus">;
 export type AusRecommendation = OpenString<
   | "approveEligible"
   | "approveIneligible"
@@ -47,6 +47,10 @@ export interface ArmDetails {
   initialFixedMonths?: number;
   index?: string;
   margin?: number;
+  adjustmentIntervalMonths?: number;
+  initialAdjustmentCapPercent?: number;
+  periodicAdjustmentCapPercent?: number;
+  lifetimeCapPercent?: number;
   [key: string]: unknown;
 }
 
@@ -54,6 +58,8 @@ export interface LoanSection {
   purpose?: LoanPurpose;
   type?: LoanType;
   amount?: number;
+  /** Base loan amount before any financed agency fee/premium. */
+  baseAmount?: number;
   termMonths?: number;
   amortization?: Amortization;
   arm?: ArmDetails;
@@ -84,6 +90,7 @@ export interface PropertySection {
   manufacturedHomeClass?: string;
   aduCount?: number;
   leasehold?: boolean;
+  energyEfficientHome?: boolean;
   declaredDisasterArea?: boolean;
   disasterType?: string;
   [key: string]: unknown;
@@ -104,6 +111,7 @@ export interface BorrowerSection {
   minimumDecisionCreditScore?: number;
   creditScoreSource?: CreditScoreSource;
   householdIncome?: number;
+  householdSize?: number;
   amiRatio?: number;
   firstTimeBuyer?: boolean;
   selfEmployed?: boolean;
@@ -111,6 +119,8 @@ export interface BorrowerSection {
   escrowWaiver?: boolean;
   homeownershipEducationComplete?: boolean;
   housingCounselingComplete?: boolean;
+  hasNonOccupyingCoBorrower?: boolean;
+  nonOccupyingCoBorrowerFamilyMember?: boolean;
   va?: VaBorrowerFacts;
   [key: string]: unknown;
 }
@@ -127,6 +137,9 @@ export interface UnderwritingSection {
   ausRecommendation?: AusRecommendation;
   identityOfInterest?: boolean;
   tenantLandlordRelationship?: boolean;
+  identityOfInterestException?: string;
+  compensatingFactors?: string[];
+  usdaRatioWaiverApproved?: boolean;
   [key: string]: unknown;
 }
 
@@ -141,6 +154,10 @@ export interface RefinanceBenefitInputs {
   rateReductionPercent?: number;
   paymentReductionAmount?: number;
   paymentReductionPercent?: number;
+  netTangibleBenefit?: boolean;
+  termReductionMonths?: number;
+  paymentIncreaseAmount?: number;
+  recoupmentMonths?: number;
   [key: string]: unknown;
 }
 
@@ -149,11 +166,19 @@ export interface TransactionSection {
   renovationCost?: number;
   renovationType?: string;
   energyImprovementCost?: number;
+  downPaymentPercent?: number;
+  vaFundingFeeFinanced?: boolean;
+  fhaUpfrontMipFinanced?: boolean;
+  documentedHomeImprovementUse?: boolean;
+  debtConsolidationCashOut?: boolean;
+  usdaRefinanceType?: OpenString<"nonStreamlined" | "streamlined" | "streamlinedAssist">;
+  usdaGuaranteeFeeFinanced?: boolean;
   refinanceBenefit?: RefinanceBenefitInputs;
   [key: string]: unknown;
 }
 
 export interface PaymentHistory {
+  latePayments180Days?: number;
   latePayments12Months?: number;
   latePayments24Months?: number;
   monthsSinceLastLatePayment?: number;

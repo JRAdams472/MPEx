@@ -1088,7 +1088,17 @@ fn missing_input_path(reason: &Value, context: &Value) -> Option<String> {
                 "existingLoan.paymentHistory.latePayments12Months"
             }
             "existingloan.paymenthistory.current" => "existingLoan.paymentHistory.current",
+            "existingloan.paymenthistory.latepayments180days" => {
+                "existingLoan.paymentHistory.latePayments180Days"
+            }
             "borrower.amiratio" => "borrower.amiRatio",
+            "borrower.creditscore" => "borrower.creditScore",
+            "underwriting.ausrecommendation" => "underwriting.ausRecommendation",
+            "underwriting.usdaratiowaiverapproved" => "underwriting.usdaRatioWaiverApproved",
+            "loan.housingexpenseratio" => "loan.housingExpenseRatio",
+            "property.ruraleligible" => "property.ruralEligible",
+            "transaction.usdarefinancetype" => "transaction.usdaRefinanceType",
+            "transaction.usdaguaranteefinanced" => "transaction.usdaGuaranteeFeeFinanced",
             "property.appraisedvalue" => "property.appraisedValue",
             "refinancebenefit.paymentreduction" => {
                 "transaction.refinanceBenefit.paymentReductionAmount"

@@ -82,6 +82,8 @@ async fn seeded_program_inventory_has_explicit_source_provenance() {
         "vaEem",
         "usda502",
         "usdaStreamline",
+        "usdaNonStreamlinedRefi",
+        "usdaStreamlinedRefi",
     ];
     for key in agency_programs {
         let (agency, document): (Option<String>, Option<String>) = sqlx::query_as(
@@ -189,6 +191,35 @@ async fn seeded_matrix_specs_validate_and_fee_artifacts_use_cost_components() {
         );
         assert_eq!(spec["component"]["timing"], serde_json::json!("financed"));
     }
+    let usda_upfront = by_key("llpa.usda.guaranteeFee.upfront")
+        .unwrap_or_else(|| panic!("missing USDA upfront-fee matrix"));
+    assert_eq!(
+        usda_upfront["component"]["timing"],
+        serde_json::json!("upfront")
+    );
+    assert_eq!(
+        usda_upfront["component"]["basis"],
+        serde_json::json!("baseLoanAmount")
+    );
+    let usda_annual =
+        by_key("llpa.usda.annualFee").unwrap_or_else(|| panic!("missing USDA annual-fee matrix"));
+    assert_eq!(
+        usda_annual["component"]["timing"],
+        serde_json::json!("recurring")
+    );
+    assert_eq!(
+        usda_annual["component"]["recurrence"],
+        serde_json::json!("monthly")
+    );
+    assert_eq!(
+        usda_annual["component"]["unit"],
+        serde_json::json!("annualPercentOfLoanAmount")
+    );
+    assert_eq!(
+        usda_annual["metadata"]["source"]["published"],
+        serde_json::json!("2026-09-16")
+    );
+
     for key in [
         "llpa.fnma.creditLtv.purchase",
         "llpa.fnma.creditLtv.rateTerm",
@@ -276,6 +307,8 @@ async fn seeded_matrix_specs_validate_and_fee_artifacts_use_cost_components() {
         ("llpa.fha.ufmip", "fha"),
         ("llpa.va.fundingFee", "va"),
         ("llpa.usda.guaranteeFee", "usda"),
+        ("llpa.usda.guaranteeFee.upfront", "usda"),
+        ("llpa.usda.annualFee", "usda"),
     ] {
         let spec = by_key(key).unwrap_or_else(|| panic!("missing {key}"));
         assert_eq!(

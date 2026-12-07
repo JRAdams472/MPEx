@@ -13,6 +13,10 @@ catalog integration. They do not replace agency source review.
 | FNMA/FHLMC same-loan separation | `tests/agency_catalog.rs::homeready_and_homepossible_price_through_respective_agency_curves` | HomeReady and HomePossible attach only to their agency curves and price through intended catalog behavior |
 | FHA streamline composition | `tests/agency_catalog.rs::fha_streamline_suppresses_standard_fico_rule` | streamline suppression/provenance using canonical `existingLoan` facts |
 | USDA product-shape boundary | `tests/agency_catalog.rs::usda_arm_request_is_ineligible_because_no_arm_curve_exists` | no fabricated USDA ARM curve exists; ARM requests fail structurally |
+| USDA purchase/GUS/fee economics | `tests/agency_catalog.rs::usda_gus_purchase_and_fee_components_are_source_aligned` | GUS accept handling, financed/cash upfront-fee branches, base-amount dollars, recurring annual-fee metadata, and financed-fee LTV boundary |
+| USDA manual ratio waivers | `tests/agency_catalog.rs::usda_manual_ratio_waiver_boundaries_are_executable` | 29/41 standard, 32/44 waiver ceiling, credit-score/approved-waiver branch behavior |
+| USDA refinance variants | `tests/agency_catalog.rs::usda_refinance_types_and_streamlined_assist_benefit_are_explicit` | non-streamlined/streamlined/streamlined-assist distinctions, LTV suppression, existing-USDA requirement, and $50 benefit boundary |
+| USDA search conditionals | `tests/product_search.rs::usda_wide_open_search_surfaces_conditional_inputs_and_refi_variants` | rural/income/fee/ratio/GUS/refinance missing-input classification and mutually exclusive refinance variant enumeration |
 | Composition regressions | `tests/eligibility_composition.rs` | shared-base/product composition, provenance, trace shape, first-failure behavior, and `includeIneligible` shaping |
 | Pricing composition | `tests/pricing.rs`, `tests/programs.rs` | matrix/rate-sheet lifecycle, overlay suppression/scoped matrices, and waterfall behavior |
 | Tenant harness | `tests/tenant_customization_harness.rs` | validates and executes the tenant fixture against the seeded draft catalog |

@@ -1362,3 +1362,186 @@ async fn va_wide_open_search_surfaces_explicit_conditional_inputs() {
         );
     }
 }
+
+#[tokio::test]
+async fn usda_wide_open_search_surfaces_conditional_inputs_and_refi_variants() {
+    let Ok(url) = std::env::var("DATABASE_URL") else {
+        return;
+    };
+    let pool = PgPool::connect(&url).await.unwrap();
+    let app = app_with_seed(&pool).await;
+
+    let mut purchase = common_refinance();
+    purchase["loan"]["purpose"] = json!("purchase");
+    purchase["loan"]["termMonths"] = json!(360);
+    purchase["loan"]["amortization"] = json!("fixed");
+    purchase["property"]
+        .as_object_mut()
+        .unwrap()
+        .remove("ruralEligible");
+    purchase["borrower"]
+        .as_object_mut()
+        .unwrap()
+        .remove("amiRatio");
+    let mut request = search_request_v2(purchase.clone());
+    request["mode"] = json!("conditional");
+    request["constraints"] = json!({"products": ["USDA30"], "executionPaths": ["manual"]});
+    let report = post(&app, "/api/evaluate/product-search", request).await;
+    let row = outcome(&report, "USDA30:manual@usda502").unwrap_or_else(|| {
+        panic!(
+            "USDA30 purchase row missing; keys {}",
+            result_keys(&report).join(",")
+        )
+    });
+    assert_eq!(
+        row["status"], "conditional",
+        "missing USDA purchase facts must be conditional: {row}"
+    );
+    for path in [
+        "property.ruralEligible",
+        "borrower.amiRatio",
+        "loan.baseAmount",
+        "transaction.usdaGuaranteeFeeFinanced",
+        "loan.housingExpenseRatio",
+    ] {
+        assert!(
+            row["requiredInputs"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|input| input["path"] == path),
+            "missing required USDA input {path}: {row}"
+        );
+    }
+
+    purchase["property"]["ruralEligible"] = json!(true);
+    purchase["borrower"]["amiRatio"] = json!(100.0);
+    purchase["loan"]["baseAmount"] = json!(450000.0);
+    purchase["loan"]["housingExpenseRatio"] = json!(29.0);
+    purchase["transaction"]["usdaGuaranteeFeeFinanced"] = json!(true);
+    let mut request = search_request_v2(purchase.clone());
+    request["mode"] = json!("conditional");
+    request["constraints"] = json!({"products": ["USDA30"], "executionPaths": ["manual"]});
+    let report = post(&app, "/api/evaluate/product-search", request).await;
+    let row = outcome(&report, "USDA30:manual@usda502").unwrap();
+    assert_eq!(
+        row["status"], "eligible",
+        "complete manual USDA purchase facts should be eligible: {row}"
+    );
+
+    // GUS recommendation is the controlling branch input. While it is unknown,
+    // manual-ratio facts must not be demanded; once GUS accepts, they are not
+    // needed at all.
+    let mut gus = purchase.clone();
+    gus["loan"]
+        .as_object_mut()
+        .unwrap()
+        .remove("housingExpenseRatio");
+    let mut request = search_request_v2(gus.clone());
+    request["mode"] = json!("conditional");
+    request["constraints"] = json!({"products": ["USDA30"], "executionPaths": ["gus"]});
+    let report = post(&app, "/api/evaluate/product-search", request).await;
+    let row = outcome(&report, "USDA30:gus@usda502").unwrap_or_else(|| {
+        panic!(
+            "USDA30 GUS row missing; keys {}",
+            result_keys(&report).join(",")
+        )
+    });
+    assert!(row["requiredInputs"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|input| input["path"] == "underwriting.ausRecommendation"));
+    assert!(!row["requiredInputs"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|input| input["path"] == "loan.housingExpenseRatio"));
+
+    let mut request = search_request_v2(gus);
+    request["mode"] = json!("conditional");
+    request["constraints"] = json!({"products": ["USDA30"], "executionPaths": ["gus"]});
+    request["underwriting"]["byPath"]["gus"] = json!({"ausRecommendation": "accept"});
+    let report = post(&app, "/api/evaluate/product-search", request).await;
+    let row = outcome(&report, "USDA30:gus@usda502").unwrap();
+    assert_eq!(
+        row["status"], "eligible",
+        "GUS accept should not require manual ratio inputs: {row}"
+    );
+
+    let mut refinance = common_refinance();
+    refinance["loan"]["termMonths"] = json!(360);
+    refinance["loan"]["amortization"] = json!("fixed");
+    refinance["loan"]["baseAmount"] = json!(450000.0);
+    refinance["transaction"]["usdaGuaranteeFeeFinanced"] = json!(true);
+    refinance["existingLoan"]["agency"] = json!("usda");
+    refinance["borrower"]
+        .as_object_mut()
+        .unwrap()
+        .remove("amiRatio");
+    let mut request = search_request_v2(refinance.clone());
+    request["mode"] = json!("conditional");
+    request["constraints"] = json!({"products": ["USDA30"], "executionPaths": ["manual"]});
+    let report = post(&app, "/api/evaluate/product-search", request).await;
+    for key in [
+        "USDA30:manual@usda502+usdaNonStreamlinedRefi",
+        "USDA30:manual@usda502+usdaStreamlinedRefi",
+        "USDA30:manual@usda502+usdaStreamline",
+    ] {
+        let row = outcome(&report, key)
+            .unwrap_or_else(|| panic!("{key} missing; keys {}", result_keys(&report).join(",")));
+        for path in [
+            "transaction.usdaRefinanceType",
+            "borrower.amiRatio",
+            "existingLoan.paymentHistory.latePayments180Days",
+        ] {
+            assert!(
+                row["requiredInputs"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|input| input["path"] == path),
+                "{key} missing conditional input {path}: {row}"
+            );
+        }
+    }
+
+    let assist_missing_type = outcome(&report, "USDA30:manual@usda502+usdaStreamline").unwrap();
+    assert!(!assist_missing_type["requiredInputs"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|input| input["path"] == "loan.housingExpenseRatio"));
+    let nonstreamlined_missing_type =
+        outcome(&report, "USDA30:manual@usda502+usdaNonStreamlinedRefi").unwrap();
+    assert!(nonstreamlined_missing_type["requiredInputs"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|input| input["path"] == "loan.housingExpenseRatio"));
+
+    refinance["borrower"]["amiRatio"] = json!(100.0);
+    refinance["transaction"]["usdaRefinanceType"] = json!("streamlinedAssist");
+    refinance["existingLoan"]["paymentHistory"]["latePayments180Days"] = json!(0);
+    refinance["existingLoan"]["paymentHistory"]["latePayments12Months"] = json!(0);
+    let mut request = search_request_v2(refinance);
+    request["mode"] = json!("conditional");
+    request["constraints"] = json!({"products": ["USDA30"], "executionPaths": ["manual"]});
+    let report = post(&app, "/api/evaluate/product-search", request).await;
+    let assist = outcome(&report, "USDA30:manual@usda502+usdaStreamline").unwrap();
+    assert_eq!(
+        assist["status"], "eligible",
+        "complete streamlined-assist facts should be eligible: {assist}"
+    );
+    for key in [
+        "USDA30:manual@usda502+usdaNonStreamlinedRefi",
+        "USDA30:manual@usda502+usdaStreamlinedRefi",
+    ] {
+        let row = outcome(&report, key).unwrap();
+        assert!(row["reasons"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|r| r["id"] == "refinance.type.mismatch"));
+    }
+}

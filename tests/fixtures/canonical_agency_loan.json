@@ -82,7 +82,8 @@
     "compensatingFactors": [
       "cashReserves",
       "residualIncome"
-    ]
+    ],
+    "usdaRatioWaiverApproved": true
   },
   "transaction": {
     "temporaryBuydown": {
@@ -106,7 +107,9 @@
       "recoupmentMonths": 24
     },
     "downPaymentPercent": 20.0,
-    "vaFundingFeeFinanced": true
+    "vaFundingFeeFinanced": true,
+    "usdaRefinanceType": "streamlinedAssist",
+    "usdaGuaranteeFeeFinanced": true
   },
   "existingLoan": {
     "agency": "fnma",
@@ -116,7 +119,8 @@
       "latePayments12Months": 0,
       "latePayments24Months": 1,
       "monthsSinceLastLatePayment": 14,
-      "current": true
+      "current": true,
+      "latePayments180Days": 0
     },
     "currentPayment": 2100.25,
     "proposedPayment": 1875.5

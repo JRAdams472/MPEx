@@ -168,6 +168,9 @@ pub struct UnderwritingSection {
     pub identity_of_interest_exception: Option<String>,
     /// Caller-attested compensating-factor classifications for manual underwriting.
     pub compensating_factors: Option<Vec<String>>,
+    /// Whether the applicable USDA debt-ratio waiver, including compensating
+    /// factors and Agency concurrence, has been approved upstream.
+    pub usda_ratio_waiver_approved: Option<bool>,
     #[serde(flatten)]
     pub extra: Map<String, Value>,
 }
@@ -193,6 +196,11 @@ pub struct TransactionSection {
     pub documented_home_improvement_use: Option<bool>,
     /// Whether cash-out proceeds are used for debt consolidation.
     pub debt_consolidation_cash_out: Option<bool>,
+    /// USDA refinance execution selected by the caller: nonStreamlined,
+    /// streamlined, or streamlinedAssist. Source-specific future labels pass through.
+    pub usda_refinance_type: Option<String>,
+    /// Whether the USDA upfront guarantee fee is financed into the note rather than paid in cash.
+    pub usda_guarantee_fee_financed: Option<bool>,
     pub refinance_benefit: Option<RefinanceBenefitInputs>,
     #[serde(flatten)]
     pub extra: Map<String, Value>,
@@ -244,6 +252,8 @@ pub struct ExistingLoanSection {
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PaymentHistory {
+    /// Count of 30-day-or-worse late payments in the most recent 180 days.
+    pub late_payments_180_days: Option<u32>,
     pub late_payments_12_months: Option<u32>,
     pub late_payments_24_months: Option<u32>,
     pub months_since_last_late_payment: Option<u32>,
