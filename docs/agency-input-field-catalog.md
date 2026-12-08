@@ -4,9 +4,11 @@ This catalog maps canonical PII-free input facts to the seeded agency baseline.
 The schema contract remains `docs/loan-model.md`; this file is the rule-author
 dependency reference.
 
-Evaluation does not derive missing facts, perform I/O, geocode, calculate
-residual income, inspect AUS output, or infer agency outcomes in Rust. Callers
-or upstream services supply facts; rules consume those facts explicitly.
+The rules engine does not perform I/O, geocode, calculate residual income,
+inspect AUS output, or infer agency outcomes in Rust. Product search has a
+separate pre-evaluation preparation layer for the narrow generic arithmetic in
+`docs/product-input-preparation.md`; it never supplies the agency-specific
+facts in this catalog unless the caller or a versioned upstream resolver did.
 
 ## Core loan and product facts
 
@@ -15,13 +17,13 @@ or upstream services supply facts; rules consume those facts explicitly.
 | `loan.type` | all agency bases and `appliesTo` filters | conventional, FHA, VA, USDA, jumbo |
 | `loan.purpose` | all agency bases and overlays | purchase, rate/term, streamline, and cash-out behavior is agency-specific |
 | `loan.amount` | conforming/high-balance logic and default cost-component amount basis | county/MSA high-cost limits are reference-data gaps |
-| `loan.baseAmount` | VA/USDA financed-fee cost-component basis | explicit caller input; MPEx does not derive base vs total loan amount |
+| `loan.baseAmount` | VA/USDA financed-fee cost-component basis | explicit caller input; MPEx can add explicit financed-fee inputs when `loan.amount` is absent, but never infers whether a supplied amount is base or gross |
 | `loan.termMonths` + injected `product.termMonths` | term buckets in base decisions | product term is a bucket anchor, not user input |
 | `loan.amortization`, `loan.arm.initialFixedMonths` | fixed/ARM bases, ARM constraints, buydown rules | margin/index/cap details remain gaps where agencies require them |
 | `loan.interestOnly` | product restrictions where applicable | consume as a fact; do not infer it from amortization |
 | `loan.ltv`, `loan.cltv`, `loan.hcltv`, `loan.tltv` | maximum-ratio matrices | independent caller-supplied facts; TLTV is primarily Freddie-oriented |
-| `loan.dti`, `loan.totalDti` | DTI caps and manual/AUS distinctions | `dti` is legacy; new rules prefer `totalDti` |
-| `loan.housingExpenseRatio` | USDA front-end ratio rules | caller supplied, not calculated |
+| `loan.dti`, `loan.totalDti` | DTI caps and manual/AUS distinctions | `dti` is legacy; product search normalizes it to `totalDti` or derives total DTI only from explicit payment/debt/income inputs |
+| `loan.housingExpenseRatio` | USDA front-end ratio rules | caller supplied or transparently derived from explicit proposed housing payment and monthly income |
 | `loan.units` | one- to four-unit caps | detailed exceptions can require additional transaction facts |
 
 ## Property facts

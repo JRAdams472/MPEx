@@ -22,6 +22,10 @@ pub struct LoanScenario {
     pub transaction: TransactionSection,
     #[serde(default)]
     pub existing_loan: ExistingLoanSection,
+    /// Caller/pre-evaluation resolver supplied reference-data snapshot. These
+    /// are inputs with provenance, not facts looked up inside the rules engine.
+    #[serde(default)]
+    pub reference_data: ReferenceDataSection,
     #[serde(flatten)]
     pub extra: Map<String, Value>,
 }
@@ -45,6 +49,21 @@ pub struct LoanSection {
     /// `amount` because callers may supply either the base or gross note amount
     /// depending on their upstream accounting boundary.
     pub base_amount: Option<f64>,
+    /// Borrower note rate in percent, when known. Fixed-rate derivations may
+    /// use it; ARM qualifying-rate policy is not inferred from it.
+    pub note_rate: Option<f64>,
+    /// Explicit qualifying rate in percent supplied by upstream underwriting
+    /// or a future versioned derivation artifact.
+    pub qualifying_rate: Option<f64>,
+    /// Monthly principal-and-interest payment used for underwriting. Caller
+    /// supplied values always win over product-scoped derivation.
+    pub principal_interest_payment: Option<f64>,
+    /// Total proposed monthly housing payment used in ratio calculations.
+    pub proposed_housing_payment: Option<f64>,
+    /// Monthly housing cost other than principal and interest (for example
+    /// taxes, insurance, HOA, and recurring mortgage insurance when those are
+    /// product-independent inputs). Required before MPEx derives housing payment.
+    pub additional_monthly_housing_cost: Option<f64>,
     pub term_months: Option<u32>,
     pub amortization: Option<Amortization>,
     pub arm: Option<ArmDetails>,
@@ -54,8 +73,8 @@ pub struct LoanSection {
     pub hcltv: Option<f64>,
     pub tltv: Option<f64>,
     /// Legacy total-DTI field retained for backwards compatibility. New rules
-    /// should prefer `totalDti`; both are transport inputs and neither is
-    /// derived by the eval pipeline.
+    /// should prefer `totalDti`. Product-search input preparation normalizes
+    /// this alias to `totalDti` when the newer field is absent.
     pub dti: Option<f64>,
     pub total_dti: Option<f64>,
     pub housing_expense_ratio: Option<f64>,
@@ -125,6 +144,11 @@ pub struct BorrowerSection {
     pub minimum_decision_credit_score: Option<u32>,
     pub credit_score_source: Option<CreditScoreSource>,
     pub household_income: Option<f64>,
+    /// Monthly qualifying income used for ratio derivation. This is separate
+    /// from annual household income and must already reflect source inclusion rules.
+    pub monthly_income: Option<f64>,
+    /// Recurring monthly debt obligations excluding the proposed housing payment.
+    pub monthly_debt: Option<f64>,
     /// Household-member count used by VA residual-income tables. The count is
     /// supplied by the caller after applying VA underwriting inclusion/exclusion rules.
     pub household_size: Option<u32>,
@@ -201,7 +225,44 @@ pub struct TransactionSection {
     pub usda_refinance_type: Option<String>,
     /// Whether the USDA upfront guarantee fee is financed into the note rather than paid in cash.
     pub usda_guarantee_fee_financed: Option<bool>,
+    /// Explicit financed-fee input bundle used by the pre-evaluation amount
+    /// derivation. Individual fee identity remains visible rather than being
+    /// smuggled into agency-specific Rust branches.
+    pub financed_fees: Option<FinancedFees>,
     pub refinance_benefit: Option<RefinanceBenefitInputs>,
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FinancedFees {
+    /// Total financed fees/premiums added to `loan.baseAmount`.
+    pub total: Option<f64>,
+    pub upfront_mip: Option<f64>,
+    pub va_funding_fee: Option<f64>,
+    pub usda_guarantee_fee: Option<f64>,
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ReferenceDataSection {
+    /// Resolver/source system that produced this snapshot (for example
+    /// county-limit-service, income-limit-service, or caller).
+    pub source: Option<String>,
+    /// Source data version or publication identifier.
+    pub version: Option<String>,
+    /// RFC3339/business-date string for the resolved data snapshot.
+    pub as_of: Option<String>,
+    pub county_loan_limit: Option<f64>,
+    pub high_cost_ceiling: Option<f64>,
+    pub household_income_limit: Option<f64>,
+    pub va_residual_income_requirement: Option<f64>,
+    /// Resolver result for rural location eligibility. `property.ruralEligible`
+    /// remains the rule-facing fact; this value documents the reference-data result.
+    pub usda_rural_eligible: Option<bool>,
     #[serde(flatten)]
     pub extra: Map<String, Value>,
 }
@@ -313,11 +374,12 @@ pub enum UnderwritingPath {
     Du,
     Lpa,
     Streamline,
+    Gus,
     #[serde(untagged)]
     Other(String),
 }
 
-/// Normalized AUS recommendation labels across DU/LPA and future systems.
+/// Normalized AUS recommendation labels across DU/LPA/GUS and future systems.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum AusRecommendation {

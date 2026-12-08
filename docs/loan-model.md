@@ -9,8 +9,9 @@ revision (`asOf`).
 Submitted as `loan` in `POST /api/evaluate/*` request bodies. All fields are
 optional and backwards compatible; unknown extension fields are preserved and
 visible to rules. The API validates the shape of typed fields (number, boolean,
-object, or enum-like string) but does not derive missing facts or encode
-agency-specific outcomes in Rust.
+object, or enum-like string) and does not encode agency-specific outcomes in
+Rust. Product search has a separate transparent input-preparation layer for a
+small set of generic arithmetic facts; see `docs/product-input-preparation.md`.
 
 ## Canonical shape
 
@@ -21,6 +22,11 @@ agency-specific outcomes in Rust.
     "type": "conventional",           // conventional | fha | va | usda | jumbo
     "amount": 450000,
     "baseAmount": 440000,              // explicit base amount before financed agency fees
+    "noteRate": 6.375,
+    "qualifyingRate": 7.0,
+    "principalInterestPayment": 1875.50,
+    "proposedHousingPayment": 2350.25,
+    "additionalMonthlyHousingCost": 474.75,
     "termMonths": 360,
     "amortization": "fixed",          // fixed | arm
     "arm": {                          // only when amortization = arm
@@ -65,6 +71,8 @@ agency-specific outcomes in Rust.
     "minimumDecisionCreditScore": 720,
     "creditScoreSource": "triMerge",  // triMerge | singleBureau | jointMerged | future string
     "householdIncome": 118000,
+    "monthlyIncome": 8200,             // monthly qualifying income after source inclusion rules
+    "monthlyDebt": 725,                // recurring monthly debt excluding proposed housing
     "householdSize": 4,                 // household-member count for VA residual-income rules
     "amiRatio": 75.0,                 // area median income ratio, percent
     "firstTimeBuyer": false,
@@ -105,6 +113,12 @@ agency-specific outcomes in Rust.
     "vaFundingFeeFinanced": true,
     "usdaRefinanceType": "streamlinedAssist", // nonStreamlined | streamlined | streamlinedAssist
     "usdaGuaranteeFeeFinanced": true,
+    "financedFees": {
+      "total": 6750,
+      "upfrontMip": 3500,
+      "vaFundingFee": 2150,
+      "usdaGuaranteeFee": 1100
+    },
     "refinanceBenefit": {
       "rateReductionPercent": 0.75,
       "paymentReductionAmount": 224.75,
@@ -126,6 +140,16 @@ agency-specific outcomes in Rust.
     },
     "currentPayment": 2100.25,
     "proposedPayment": 1875.50
+  },
+  "referenceData": {
+    "source": "county-limit-service",
+    "version": "2026-01",
+    "asOf": "2026-01-31",
+    "countyLoanLimit": 832750,
+    "highCostCeiling": 1249125,
+    "householdIncomeLimit": 118000,
+    "vaResidualIncomeRequirement": 1010,
+    "usdaRuralEligible": true
   }
 }
 ```
@@ -143,9 +167,10 @@ Rules reference paths like `loan.ltv`, `property.occupancy`,
   `creditScoreSource` describe the score input; they are facts, not eligibility
   outcomes.
 - **Ratio variants** — `ltv`, `cltv`, `hcltv`, and `tltv` are independent
-  caller-supplied ratio facts. `dti` is the legacy total-DTI alias; new rules
-  should use `totalDti`. `housingExpenseRatio` and `residualIncome` are separate
-  inputs. The pipeline does not calculate one ratio from another.
+  caller-supplied ratio facts. `dti` is the legacy total-DTI alias; product
+  search normalizes it to `totalDti` when needed and can derive transparent
+  housing/total ratios from explicit monthly payment, debt, and income inputs.
+  `residualIncome` remains a separate upstream-calculated input.
 - **Pricing amount basis** — `loan.amount` remains the default currency basis
   used when converting percent-of-loan cost components to dollars. Cost
   components with explicit `basis: "baseLoanAmount"` metadata instead use the
@@ -166,8 +191,10 @@ Rules reference paths like `loan.ltv`, `property.occupancy`,
 - **Property/project** — rural eligibility, project approval, manufactured-home
   class, ADU count, leasehold, and disaster classifications are caller/source
   supplied facts. Geocoding, county-limit lookup, borrower residual-income
-  calculation, AUS interpretation, and other derivation remain explicit follow-up
-  automation, not hidden eval-time behavior. Agency rule content may compare the
+  calculation, AUS interpretation, and policy-specific derivation remain
+  explicit upstream automation, not hidden eval-time behavior. The
+  `referenceData` object carries resolver provenance/version plus resolved
+  limit values. Agency rule content may compare the
   supplied residual income with published tables, but it does not calculate the
   borrower's residual income from income, debts, or shelter expense.
 - **Enum-like strings** — documented values are the canonical vocabulary. Where

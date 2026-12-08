@@ -24,7 +24,12 @@
       "initialAdjustmentCapPercent": 2.0,
       "periodicAdjustmentCapPercent": 2.0,
       "lifetimeCapPercent": 6.0
-    }
+    },
+    "noteRate": 6.375,
+    "qualifyingRate": 7.0,
+    "principalInterestPayment": 1875.5,
+    "proposedHousingPayment": 2350.25,
+    "additionalMonthlyHousingCost": 474.75
   },
   "property": {
     "type": "manufactured",
@@ -65,7 +70,9 @@
     },
     "hasNonOccupyingCoBorrower": false,
     "nonOccupyingCoBorrowerFamilyMember": false,
-    "householdSize": 4
+    "householdSize": 4,
+    "monthlyIncome": 8200.0,
+    "monthlyDebt": 725.0
   },
   "scenario": {
     "lockTermDays": 30,
@@ -109,7 +116,13 @@
     "downPaymentPercent": 20.0,
     "vaFundingFeeFinanced": true,
     "usdaRefinanceType": "streamlinedAssist",
-    "usdaGuaranteeFeeFinanced": true
+    "usdaGuaranteeFeeFinanced": true,
+    "financedFees": {
+      "total": 6750.0,
+      "upfrontMip": 3500.0,
+      "vaFundingFee": 2150.0,
+      "usdaGuaranteeFee": 1100.0
+    }
   },
   "existingLoan": {
     "agency": "fnma",
@@ -124,5 +137,15 @@
     },
     "currentPayment": 2100.25,
     "proposedPayment": 1875.5
+  },
+  "referenceData": {
+    "source": "canonical-fixture-resolver",
+    "version": "2026-test",
+    "asOf": "2026-01-31",
+    "countyLoanLimit": 832750.0,
+    "highCostCeiling": 1249125.0,
+    "householdIncomeLimit": 118000.0,
+    "vaResidualIncomeRequirement": 1010.0,
+    "usdaRuralEligible": true
   }
 }

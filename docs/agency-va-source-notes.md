@@ -56,7 +56,7 @@ The matrix uses `transaction.downPaymentPercent`, not LTV, because the circular 
 - Existing-loan amortization/note-rate facts needed to calculate the exact fixed-to-fixed, fixed-to-ARM, and ARM-to-fixed IRRRL benefit branches.
 - First-payment due date, exact 210-day calculation, and consecutive-payment count; `existingLoan.monthsSeasoned >= 7` is only a conservative proxy.
 - Itemized fees, closing costs, lender credits, discount points, and monthly payment savings needed to calculate rather than consume `recoupmentMonths`.
-- Exact financed-fee effects on gross note amount, payment, LTV/DTI, and amortization remain caller-supplied through `loan.amount`, `loan.baseAmount`, ratio inputs, and payment inputs. MPEx itemizes the fee and its base amount but does not derive underwriting facts in the eval path.
+- Exact financed-fee effects on gross note amount, payment, LTV/DTI, and amortization remain caller/upstream inputs through `loan.amount`, `loan.baseAmount`, ratio inputs, and payment inputs. MPEx itemizes the fee/base amount and product search can perform transparent generic arithmetic, but VA fee calculation and underwriting payment policy are not hardcoded in the eval path.
 - Household-count inclusion/exclusion and the 38 CFR 36.4340(e)(4) military-base-benefit reduction are underwriting determinations upstream of `borrower.householdSize` and `loan.residualIncome`.
 - ARM index lookback/rounding, conversion options, disclosure delivery, and payment recalculation are note/operational facts outside the current catalog.
 - Notice of Value/appraisal, CAIVRS, entitlement restoration, credit documentation, and closing evidence.
