@@ -31,6 +31,7 @@ pub struct MatrixMeta {
     /// Structured activation gate dimensions — when present, only facts
     /// matching every listed dimension enter the engine for this matrix.
     pub activation_agencies: Option<Vec<String>>,
+    pub activation_investors: Option<Vec<String>>,
     pub activation_purposes: Option<Vec<String>>,
     pub activation_amortization: Option<Vec<String>>,
     pub activation_loan_types: Option<Vec<String>>,
@@ -48,14 +49,14 @@ pub struct ProgramMeta {
 
 /// A revision's artifacts resolved to plain data, so evaluation threads never
 /// touch the database: compiled decision JDM in the loader, rate-sheet specs
-/// keyed by product code, and matrix metadata for product scoping. Published
+/// keyed by product/shared sheet key, and matrix metadata for product scoping. Published
 /// snapshots are cached behind a cheap fingerprint probe (max(updated_at),
 /// count across all artifact tables) — publishing bumps the fingerprint and
 /// naturally invalidates the cached snapshot.
 pub struct Snapshot {
     pub fingerprint: String,
     pub loader: Arc<CachedLoader>,
-    /// product code -> rate sheet spec.
+    /// product/shared sheet key -> rate sheet spec.
     pub rate_sheets: HashMap<String, serde_json::Value>,
     /// All loaded matrices (decisions aren't scoped to products here).
     pub matrices: Vec<MatrixMeta>,
@@ -559,6 +560,9 @@ impl SnapshotStore {
                 let activation_agencies = activation
                     .and_then(|a| a.get("agencies"))
                     .and_then(|v| serde_json::from_value(v.clone()).ok());
+                let activation_investors = activation
+                    .and_then(|a| a.get("investors"))
+                    .and_then(|v| serde_json::from_value(v.clone()).ok());
                 let activation_purposes = activation
                     .and_then(|a| a.get("purposes"))
                     .and_then(|v| serde_json::from_value(v.clone()).ok());
@@ -578,6 +582,7 @@ impl SnapshotStore {
                     cap,
                     rounding,
                     activation_agencies,
+                    activation_investors,
                     activation_purposes,
                     activation_amortization,
                     activation_loan_types,

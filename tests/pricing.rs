@@ -1246,3 +1246,119 @@ async fn warm_path_pricing_under_15ms() {
         .await
         .unwrap();
 }
+
+#[tokio::test]
+async fn investor_shared_rate_sheet_and_investor_gated_matrix_price_harborview() {
+    let Ok(url) = std::env::var("DATABASE_URL") else {
+        return;
+    };
+    let pool = PgPool::connect(&url).await.unwrap();
+    sqlx::migrate!("./migrations").run(&pool).await.unwrap();
+    mpex::seed::run(&pool, "seed").await.unwrap();
+    testkit::ensure_grants(&pool).await;
+    let app = api::router(AppState {
+        pool: pool.clone(),
+        snapshots: Arc::new(SnapshotStore::new(pool.clone())),
+        auth: Some(testkit::test_context(pool.clone())),
+        rate_limits: None,
+        rate_index: None,
+    });
+
+    let (status, investors) = call(&app, "GET", "/api/investors", None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(investors["investors"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|investor| {
+            investor["code"] == "harborview-financial"
+                && investor["contentClass"] == "representative"
+                && investor["owner"] == "platform"
+        }));
+
+    let (status, products) = call(&app, "GET", "/api/products", None).await;
+    assert_eq!(status, StatusCode::OK);
+    let catalog_hvj30 = products["products"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|product| product["code"] == "HVJ30")
+        .expect("HVJ30 product row");
+    assert_eq!(catalog_hvj30["investorKind"], "investor");
+    assert_eq!(catalog_hvj30["investorContentClass"], "representative");
+    assert_eq!(catalog_hvj30["effectiveRateSheetKey"], "HV-JUMBO-CORE");
+
+    let loan = json!({
+        "loan": {"type": "jumbo", "purpose": "purchase", "amount": 900000, "ltv": 80.0},
+        "borrower": {"creditScore": 740},
+        "property": {"occupancy": "primary"},
+        "scenario": {"lockTermDays": 30}
+    });
+    let (status, body) = price(
+        &app,
+        json!({"loan": loan, "products": ["HVJ30", "HVJ30IO"], "rate": 6.5}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "pricing failed: {body}");
+    let priced = body["priced"].as_array().unwrap();
+    assert_eq!(priced.len(), 2, "unpriced: {}", body["unpriced"]);
+    let fixed = priced
+        .iter()
+        .find(|product| product["product"]["code"] == "HVJ30")
+        .expect("HVJ30 priced row");
+    let interest_only = priced
+        .iter()
+        .find(|product| product["product"]["code"] == "HVJ30IO")
+        .expect("HVJ30IO priced row");
+    for product in [fixed, interest_only] {
+        assert_eq!(product["rateSheet"], "HV-JUMBO-CORE");
+        assert!(product["programs"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|program| { program["code"] == "hvCoreAssumptions" }));
+    }
+    let fixed_line = &fixed["lines"].as_array().unwrap()[0];
+    assert!(
+        fixed_line["adjustments"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|adjustment| {
+                adjustment["matrix"] == "llpa.hv.ficoLtv" && adjustment["value"] == -0.25
+            }),
+        "missing investor-gated grid: {fixed_line}"
+    );
+    assert!(!fixed_line["adjustments"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|adjustment| adjustment["matrix"] == "llpa.hv.interestOnly"
+            && adjustment["status"] == "applied"));
+    let legacy = fixed_line["adjustments"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|adjustment| adjustment["matrix"] == "llpa.fico-ltv")
+        .expect("legacy ficoLtv waterfall row");
+    assert_eq!(legacy["status"], "suppressed");
+    assert_eq!(legacy["suppressedBy"], "program:hvCoreAssumptions");
+    let io_line = &interest_only["lines"].as_array().unwrap()[0];
+    assert!(
+        io_line["adjustments"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|adjustment| {
+                adjustment["matrix"] == "llpa.hv.interestOnly"
+                    && adjustment["value"] == -0.375
+                    && adjustment["program"] == "program:hvInterestOnlyFeature"
+            }),
+        "missing product-scoped interest-only feature grid: {io_line}"
+    );
+    assert!(interest_only["programs"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|program| { program["code"] == "hvInterestOnlyFeature" }));
+}

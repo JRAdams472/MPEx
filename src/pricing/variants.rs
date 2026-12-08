@@ -83,13 +83,20 @@ pub fn expand_product_variants(
     programs: &[ProgramMeta],
     product_amortization: &str,
     product_agency: &str,
+    product_investor: Option<&str>,
 ) -> VariantExpansion {
     let mut optional: Vec<ProgramMeta> = Vec::new();
     let mut mandatory_programs: Vec<AttachedProgram> = Vec::new();
     let mut always_applied_programs: Vec<AttachedProgram> = Vec::new();
 
     for meta in programs {
-        if !applies_to_product(&meta.spec, loan_ctx, product_amortization, product_agency) {
+        if !applies_to_product(
+            &meta.spec,
+            loan_ctx,
+            product_amortization,
+            product_agency,
+            product_investor,
+        ) {
             continue;
         }
         match (meta.spec.variant.attachment, meta.spec.variant.behavior) {
@@ -285,7 +292,8 @@ mod tests {
             program("alpha", VariantBehavior::ProducesVariants, &[]),
             program("beta", VariantBehavior::ProducesVariants, &[]),
         ];
-        let expansion = expand_product_variants(&json!({"loan": {}}), &programs, "fixed", "fnma");
+        let expansion =
+            expand_product_variants(&json!({"loan": {}}), &programs, "fixed", "fnma", None);
         let sets: Vec<Vec<String>> = expansion
             .plans
             .iter()
@@ -306,7 +314,8 @@ mod tests {
             program("alpha", VariantBehavior::ProducesVariants, &["beta"]),
             program("beta", VariantBehavior::ProducesVariants, &[]),
         ];
-        let expansion = expand_product_variants(&json!({"loan": {}}), &programs, "fixed", "fnma");
+        let expansion =
+            expand_product_variants(&json!({"loan": {}}), &programs, "fixed", "fnma", None);
         let sets: Vec<Vec<String>> = expansion
             .plans
             .iter()
@@ -329,7 +338,8 @@ mod tests {
             program("zeta", VariantBehavior::ProducesVariants, &[]),
             program("eta", VariantBehavior::ProducesVariants, &[]),
         ];
-        let expansion = expand_product_variants(&json!({"loan": {}}), &programs, "fixed", "fnma");
+        let expansion =
+            expand_product_variants(&json!({"loan": {}}), &programs, "fixed", "fnma", None);
         assert_eq!(expansion.plans.len(), MAX_VARIANTS_PER_PRODUCT_PATH);
         assert!(expansion.truncated);
         assert_eq!(expansion.plans[0].program_set(), Vec::<String>::new());
@@ -360,6 +370,7 @@ mod tests {
             &[meta, mandatory],
             "fixed",
             "fnma",
+            None,
         );
         assert!(expansion.plans.iter().all(|plan| plan
             .program_set()

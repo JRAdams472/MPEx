@@ -4,6 +4,14 @@
 
 use sqlx::PgPool;
 
+type InvestorProductRow = (
+    String,
+    Option<String>,
+    Option<String>,
+    String,
+    Option<String>,
+);
+
 async fn pool() -> Option<PgPool> {
     let url = std::env::var("DATABASE_URL").ok()?;
     let pool = PgPool::connect(&url).await.unwrap();
@@ -31,14 +39,14 @@ async fn seeded_catalog_lane_inventory_matches_release_dispositions() {
             .map(|(_, lane)| lane.as_str())
             .unwrap_or("<missing>")
     };
-    for code in ["CONV30", "CONV15", "CONV75ARM"] {
+    for code in ["CONV30", "CONV15", "CONV75ARM", "JUMBO30"] {
         assert_eq!(
             lane(code),
             "test",
             "{code} must remain a regression fixture"
         );
     }
-    for code in ["JUMBO30", "FHA30", "VA30", "USDA30", "FNMA30", "FHLMC30"] {
+    for code in ["FHA30", "VA30", "USDA30", "FNMA30", "FHLMC30"] {
         assert_eq!(
             lane(code),
             "live",
@@ -324,6 +332,81 @@ async fn seeded_matrix_specs_validate_and_fee_artifacts_use_cost_components() {
             spec["cells"],
             serde_json::json!({}),
             "{key} must stay neutralized; invented cap/credit economics must not remain active"
+        );
+    }
+}
+
+#[tokio::test]
+async fn seeded_representative_investor_catalog_is_explicitly_governed() {
+    let Some(pool) = pool().await else {
+        return;
+    };
+
+    let (kind, owner, content_class): (String, String, String) = sqlx::query_as(
+        "SELECT kind, owner, content_class FROM investors WHERE code = 'harborview-financial'",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        (kind.as_str(), owner.as_str(), content_class.as_str()),
+        ("investor", "platform", "representative")
+    );
+
+    let rows: Vec<InvestorProductRow> = sqlx::query_as(
+        "SELECT code, investor, rate_sheet_key, agency, eligibility_base FROM products
+         WHERE code IN ('HVJ30','HVJ15','HVJ7ARM','HVJ30IO') ORDER BY code",
+    )
+    .fetch_all(&pool)
+    .await
+    .unwrap();
+    assert_eq!(rows.len(), 4);
+    let (sheet_display,): (String,) =
+        sqlx::query_as("SELECT display_name FROM rate_sheet_keys WHERE key = 'HV-JUMBO-CORE'")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(sheet_display, "Harborview representative jumbo core sheet");
+    for (code, investor, sheet_key, agency, eligibility_base) in rows {
+        assert_eq!(investor.as_deref(), Some("harborview-financial"), "{code}");
+        assert_eq!(sheet_key.as_deref(), Some("HV-JUMBO-CORE"), "{code}");
+        assert_eq!(agency, "non-agency", "{code}");
+        assert_eq!(
+            eligibility_base.as_deref(),
+            Some("eligibility.base.harborview"),
+            "{code} must use explicit Harborview assumptions rather than the generic jumbo base"
+        );
+    }
+
+    for key in [
+        "hvCoreAssumptions",
+        "hvSecondHome",
+        "hvInvestmentProperty",
+        "hvInterestOnlyFeature",
+    ] {
+        let (spec,): (serde_json::Value,) =
+            sqlx::query_as("SELECT spec FROM programs WHERE key = $1 AND status = 'draft'")
+                .bind(key)
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        let parsed = mpex::rules::program::ProgramSpec::parse(&spec, key)
+            .unwrap_or_else(|err| panic!("{key} does not validate: {err}"));
+        assert_eq!(
+            parsed
+                .applies_to
+                .as_ref()
+                .and_then(|applies| applies.investors.as_ref())
+                .map(|investors| investors
+                    .iter()
+                    .any(|investor| investor == "harborview-financial")),
+            Some(true),
+            "{key} must target the Harborview investor explicitly"
+        );
+        assert_eq!(
+            spec["metadata"]["ownership"]["contentClass"],
+            serde_json::json!("representative"),
+            "{key} must stay labeled representative"
         );
     }
 }
