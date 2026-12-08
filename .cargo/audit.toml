@@ -24,9 +24,14 @@ ignore = [
     # same reason (no archive loader exists in this binary).
     "RUSTSEC-2026-0429",
     # Marvin timing oracle — affects RSA *decryption* (PKCS#1 v1.5 unwrap
-    # oracles). `rsa` arrives via zen-engine's reqsign cloud-storage decision
-    # loaders, which MPEx never instantiates; jsonwebtoken performs signature
-    # verification only — no decryption oracle exists. No fix released.
+    # oracles). `rsa` arrives through zen-engine's optional-at-runtime reqsign
+    # cloud IAM support. Both reqsign-google and reqsign-azure-storage use rsa
+    # for RS256 signing/key parsing, not PKCS#1 v1.5 decryption, and MPEx never
+    # instantiates those IAM signers in its Postgres MemoryLoader/CachedLoader
+    # path — no decryption oracle exists. rsa 0.10 contains the upstream fix,
+    # but zen-engine 2.1.8 and current upstream master still pin reqsign 0.20,
+    # whose 3.x service crates require rsa 0.9; updating requires an upstream
+    # zen/reqsign migration rather than a compatible lockfile bump.
     "RUSTSEC-2023-0071",
     # libsqlite3-sys via sqlx-sqlite — bundled SQLite can leak uninitialized
     # page-cache memory when a process opens a crafted DB+-wal pair. MPEx
