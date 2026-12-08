@@ -59,6 +59,11 @@ pub struct AppliesTo {
     /// agency metadata (MPE-364).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub agencies: Option<Vec<String>>,
+    /// Investor/execution-owner codes the overlay applies to — matched
+    /// against the product's investor metadata (MPE-424). This is an open
+    /// catalog vocabulary, unlike the finite agency dimension.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub investors: Option<Vec<String>>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -255,6 +260,7 @@ impl ProgramSpec {
                 applies.loan_types.as_ref(),
                 applies.amortization.as_ref(),
                 applies.agencies.as_ref(),
+                applies.investors.as_ref(),
             ]
             .into_iter()
             .flatten()
@@ -373,6 +379,7 @@ pub fn applies_to(
     loan_type: Option<&str>,
     product_amortization: &str,
     product_agency: &str,
+    product_investor: Option<&str>,
 ) -> bool {
     let Some(applies) = &spec.applies_to else {
         return true;
@@ -391,6 +398,12 @@ pub fn applies_to(
     if let Some(agencies) = &applies.agencies {
         if !agencies.iter().any(|a| a == product_agency) {
             return false;
+        }
+    }
+    if let Some(investors) = &applies.investors {
+        match product_investor {
+            Some(investor) if investors.iter().any(|i| i == investor) => {}
+            _ => return false,
         }
     }
     true
@@ -484,10 +497,50 @@ mod tests {
     #[test]
     fn applies_to_matches_loan_type_and_amortization() {
         let spec = ProgramSpec::parse(&valid_spec(), "homeReady").unwrap();
-        assert!(applies_to(&spec, Some("conventional"), "fixed", "fnma"));
-        assert!(!applies_to(&spec, Some("fha"), "fixed", "fnma"));
-        assert!(!applies_to(&spec, Some("conventional"), "arm", "fnma"));
-        assert!(!applies_to(&spec, None, "fixed", "fnma"));
+        assert!(applies_to(
+            &spec,
+            Some("conventional"),
+            "fixed",
+            "fnma",
+            None
+        ));
+        assert!(!applies_to(&spec, Some("fha"), "fixed", "fnma", None));
+        assert!(!applies_to(
+            &spec,
+            Some("conventional"),
+            "arm",
+            "fnma",
+            None
+        ));
+        assert!(!applies_to(&spec, None, "fixed", "fnma", None));
+    }
+
+    #[test]
+    fn applies_to_requires_a_matching_product_investor_when_scoped() {
+        let mut spec = valid_spec();
+        spec["appliesTo"] = json!({"investors": ["harborview-financial"]});
+        let spec = ProgramSpec::parse(&spec, "homeReady").unwrap();
+        assert!(applies_to(
+            &spec,
+            Some("jumbo"),
+            "fixed",
+            "non-agency",
+            Some("harborview-financial")
+        ));
+        assert!(!applies_to(
+            &spec,
+            Some("jumbo"),
+            "fixed",
+            "non-agency",
+            Some("other-investor")
+        ));
+        assert!(!applies_to(
+            &spec,
+            Some("jumbo"),
+            "fixed",
+            "non-agency",
+            None
+        ));
     }
 
     #[test]

@@ -151,7 +151,9 @@ async fn wide_open_refinance_search_spans_agencies_and_execution_paths() {
         "FHA30:manual",
         "VA30:manual",
         "USDA30:manual",
-        "JUMBO30:manual",
+        "HVJ30:manual",
+        "HVJ7ARM:manual",
+        "HVJ30IO:manual",
     ] {
         assert!(
             outcome(&report, key).is_some(),
@@ -206,6 +208,19 @@ async fn wide_open_refinance_search_spans_agencies_and_execution_paths() {
         .unwrap()
         .iter()
         .any(|k| k == "FNMA30:du"));
+    for row in report["results"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|row| row["dimensions"]["agency"] == "non-agency")
+    {
+        assert_eq!(
+            row["dimensions"]["investor"], "harborview-financial",
+            "realistic wide-open search must not emit an unowned non-agency execution: {row}"
+        );
+        assert_eq!(row["dimensions"]["investorContentClass"], "representative");
+    }
+
     assert!(report["groups"]["byExecutionPath"]["lpa"]
         .as_array()
         .unwrap()
@@ -1544,4 +1559,133 @@ async fn usda_wide_open_search_surfaces_conditional_inputs_and_refi_variants() {
             .iter()
             .any(|r| r["id"] == "refinance.type.mismatch"));
     }
+}
+
+#[tokio::test]
+async fn investor_constraint_selects_representative_harborview_catalog() {
+    let Ok(url) = std::env::var("DATABASE_URL") else {
+        return;
+    };
+    let pool = PgPool::connect(&url).await.unwrap();
+    let app = app_with_seed(&pool).await;
+    let mut facts = common_refinance();
+    facts["loan"]["amount"] = json!(900000);
+    facts["loan"]["baseAmount"] = json!(900000);
+    facts["loan"]["termMonths"] = json!(360);
+    let mut request = search_request(facts);
+    request["constraints"] = json!({"investors": ["harborview-financial"]});
+    let report = post(&app, "/api/evaluate/product-search", request).await;
+
+    assert!(report["results"].as_array().unwrap().iter().all(|row| {
+        row["dimensions"]["investor"] == "harborview-financial"
+            && row["dimensions"]["investorContentClass"] == "representative"
+    }));
+    assert!(report["groups"]["byInvestor"]["harborview-financial"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|key| key == "HVJ30:manual"));
+    let row = outcome(&report, "HVJ30:manual").unwrap_or_else(|| {
+        panic!(
+            "HVJ30:manual missing; keys {}",
+            result_keys(&report).join(",")
+        )
+    });
+    assert_eq!(
+        row["status"], "eligible",
+        "representative fixed jumbo: {row}"
+    );
+    assert_eq!(row["dimensions"]["agency"], "non-agency");
+    assert_eq!(row["dimensions"]["rateSheetKey"], "HV-JUMBO-CORE");
+    assert!(row["programs"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|program| program["code"] == "hvCoreAssumptions"));
+
+    let arm = outcome(&report, "HVJ7ARM:manual").unwrap();
+    assert_eq!(arm["status"], "eligible", "representative ARM jumbo: {arm}");
+    assert_eq!(arm["dimensions"]["armIndex"], "SOFR");
+    assert_eq!(arm["dimensions"]["armCapFamily"], "2/2/5");
+
+    let interest_only = outcome(&report, "HVJ30IO:manual").unwrap();
+    assert_eq!(
+        interest_only["status"], "eligible",
+        "representative interest-only jumbo: {interest_only}"
+    );
+    assert!(interest_only["programs"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|program| program["code"] == "hvInterestOnlyFeature"));
+    assert!(!row["programs"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|program| program["code"] == "hvInterestOnlyFeature"));
+}
+
+#[tokio::test]
+async fn harborview_overlay_assumptions_fail_closed_without_universal_jumbo_claims() {
+    let Ok(url) = std::env::var("DATABASE_URL") else {
+        return;
+    };
+    let pool = PgPool::connect(&url).await.unwrap();
+    let app = app_with_seed(&pool).await;
+    let mut facts = common_refinance();
+    facts["loan"]["amount"] = json!(900000);
+    facts["borrower"]["creditScore"] = json!(699);
+    let mut request = search_request(facts);
+    request["constraints"] = json!({"products": ["HVJ30"]});
+    let report = post(&app, "/api/evaluate/product-search", request).await;
+    let row = outcome(&report, "HVJ30:manual").unwrap();
+    assert_eq!(row["status"], "ineligible");
+    assert!(row["reasons"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|reason| reason["id"] == "investor.fico.min"
+            && reason["source"] == "program:hvCoreAssumptions"));
+}
+
+#[tokio::test]
+async fn harborview_v2_variant_composition_is_deterministic() {
+    let Ok(url) = std::env::var("DATABASE_URL") else {
+        return;
+    };
+    let pool = PgPool::connect(&url).await.unwrap();
+    let app = app_with_seed(&pool).await;
+    let mut facts = common_refinance();
+    facts["loan"]["amount"] = json!(900000);
+    facts["loan"]["baseAmount"] = json!(900000);
+    facts["loan"]["termMonths"] = json!(360);
+    let mut request = search_request_v2(facts);
+    request["constraints"] = json!({"investors": ["harborview-financial"]});
+    let report = post(&app, "/api/evaluate/product-search", request).await;
+
+    let fixed_key = "HVJ30:manual@hvCoreAssumptions";
+    let fixed = outcome(&report, fixed_key).unwrap_or_else(|| {
+        panic!(
+            "{fixed_key} missing; keys {}",
+            result_keys(&report).join(",")
+        )
+    });
+    assert_eq!(fixed["status"], "eligible", "fixed variant: {fixed}");
+    assert_eq!(fixed["variant"]["programSet"], json!(["hvCoreAssumptions"]));
+
+    let io_key = "HVJ30IO:manual@hvCoreAssumptions+hvInterestOnlyFeature";
+    let interest_only = outcome(&report, io_key)
+        .unwrap_or_else(|| panic!("{io_key} missing; keys {}", result_keys(&report).join(",")));
+    assert_eq!(
+        interest_only["status"], "eligible",
+        "interest-only variant: {interest_only}"
+    );
+    assert_eq!(
+        interest_only["variant"]["programSet"],
+        json!(["hvCoreAssumptions", "hvInterestOnlyFeature"])
+    );
+    assert_eq!(
+        interest_only["variant"]["mandatoryPrograms"],
+        json!(["hvCoreAssumptions", "hvInterestOnlyFeature"])
+    );
 }

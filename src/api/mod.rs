@@ -4,6 +4,7 @@ mod decisions;
 mod evaluate;
 mod expressions;
 mod grants;
+mod investors;
 mod matrices;
 mod overrides;
 mod pricing_settings;
@@ -113,6 +114,7 @@ pub fn router(state: AppState) -> Router {
         .route("/api/rate-sheets", get(rate_sheets::list))
         .route("/api/rate-sheets/{key}", get(rate_sheets::get))
         .route("/api/rate-index", get(rate_index::get))
+        .route("/api/investors", get(investors::list))
         .route("/api/programs", get(programs::list))
         .route("/api/programs/{key}", get(programs::get))
         .route("/api/overrides", get(overrides::list))

@@ -167,6 +167,19 @@ pub struct PricingReport {
     pub elapsed_ms: f64,
 }
 
+#[derive(sqlx::FromRow)]
+struct PricingProductRow {
+    code: String,
+    name: String,
+    amortization: String,
+    loan_type: String,
+    term_months: i32,
+    agency: String,
+    investor: Option<String>,
+    rate_sheet_key: Option<String>,
+    interest_only: String,
+}
+
 /// Request-level pricing inputs — which products, at what rate/term.
 pub struct PricingParams<'a> {
     /// Product codes to price; unlisted products are never priced.
@@ -207,8 +220,8 @@ pub async fn evaluate_pricing(
 ) -> Result<PricingReport, AppError> {
     let started = std::time::Instant::now();
 
-    let known: Vec<(String, String, String, String, i32, String)> = sqlx::query_as(
-        "SELECT code, name, amortization, loan_type, term_months, agency
+    let known: Vec<PricingProductRow> = sqlx::query_as(
+        "SELECT code, name, amortization, loan_type, term_months, agency, investor, rate_sheet_key, interest_only
          FROM products WHERE code = ANY($1) ORDER BY code",
     )
     .bind(params.products)
@@ -217,7 +230,7 @@ pub async fn evaluate_pricing(
     let mut unpriced: Vec<UnpricedProduct> = params
         .products
         .iter()
-        .filter(|c| !known.iter().any(|(k, _, _, _, _, _)| k == *c))
+        .filter(|c| !known.iter().any(|row| row.code == c.as_str()))
         .map(|c| UnpricedProduct {
             product: ProductRef {
                 code: c.clone(),
@@ -236,8 +249,8 @@ pub async fn evaluate_pricing(
         .map(|v| v as u32);
 
     // Overlay resolution (MPE-345): conforming limit once per request via
-    // the `limits.conforming` matrix, then loan-level attachment — manual
-    // requests + autoWhen — filtered per product inside build_job.
+    // the `limits.conforming` matrix. Attachment is resolved per product inside
+    // build_job after product dimensions enter the context.
     let conforming = {
         let engine = engine.clone();
         let loan = loan.clone();
@@ -263,23 +276,28 @@ pub async fn evaluate_pricing(
         .flatten()
     };
     let loan_ctx = crate::pricing::overlays::inject_limits(loan, conforming);
-    let loan_attached =
-        crate::pricing::overlays::resolve_attachments(&loan_ctx, &snapshot.programs);
     let overlay_keys = crate::pricing::overlays::overlay_matrix_keys(&snapshot.programs);
 
     let mut jobs = Vec::new();
-    for (code, name, amortization, loan_type, term_months, agency) in known {
+    for row in known {
         let product_ctx = crate::pricing::inject_product(
             &loan_ctx,
-            &code,
-            &loan_type,
-            &amortization,
-            term_months,
-            &agency,
+            crate::pricing::ProductContext {
+                code: &row.code,
+                loan_type: &row.loan_type,
+                amortization: &row.amortization,
+                term_months: row.term_months,
+                agency: &row.agency,
+                investor: row.investor.as_deref(),
+                rate_sheet_key: row.rate_sheet_key.as_deref(),
+                interest_only: &row.interest_only,
+            },
         );
-        let product = ProductRef { code, name };
+        let product = ProductRef {
+            code: row.code,
+            name: row.name,
+        };
         let overlays = OverlayCtx {
-            loan_attached: &loan_attached,
             overlay_keys: &overlay_keys,
         };
         if let Some(job) = build_job(
@@ -372,7 +390,6 @@ struct Job {
 /// reason to `unpriced` and returns None.
 /// Overlay resolution inputs shared across every product's job (MPE-345).
 struct OverlayCtx<'a> {
-    loan_attached: &'a [crate::pricing::overlays::AttachedProgram],
     overlay_keys: &'a [String],
 }
 
@@ -385,7 +402,6 @@ fn build_job(
     unpriced: &mut Vec<UnpricedProduct>,
     overlays: &OverlayCtx<'_>,
 ) -> Option<Job> {
-    let loan_attached = overlays.loan_attached;
     let overlay_keys = overlays.overlay_keys;
     let amortization = product_ctx
         .get("product")
@@ -393,11 +409,17 @@ fn build_job(
         .and_then(Value::as_str)
         .unwrap_or_default();
     let code = product.code.clone();
+    let sheet_key = product_ctx
+        .get("product")
+        .and_then(|p| p.get("rateSheetKey"))
+        .and_then(Value::as_str)
+        .unwrap_or(&code)
+        .to_string();
     let reject = |product: ProductRef, reason: String, unpriced: &mut Vec<UnpricedProduct>| {
         unpriced.push(UnpricedProduct { product, reason });
         None
     };
-    let Some(spec_json) = snapshot.rate_sheets.get(&code) else {
+    let Some(spec_json) = snapshot.rate_sheets.get(&sheet_key) else {
         return reject(product, "no rate sheet".into(), unpriced);
     };
     let sheet = match RateSheetSpec::parse(spec_json) {
@@ -439,8 +461,18 @@ fn build_job(
         .and_then(|p| p.get("agency"))
         .and_then(Value::as_str)
         .unwrap_or("non-agency");
-    let attached =
-        crate::pricing::overlays::for_product(loan_attached, product_ctx, amortization, agency);
+    let loan_attached =
+        crate::pricing::overlays::resolve_attachments(product_ctx, snapshot.programs.as_slice());
+    let attached = crate::pricing::overlays::for_product(
+        &loan_attached,
+        product_ctx,
+        amortization,
+        agency,
+        product_ctx
+            .get("product")
+            .and_then(|p| p.get("investor"))
+            .and_then(Value::as_str),
+    );
     let suppressed_groups = crate::pricing::overlays::suppressed_groups(&attached);
     // Overlay-scoped matrices activate only when their declaring program is
     // attached to this product; every other matrix is always-on.
@@ -494,7 +526,7 @@ fn build_job(
         .collect();
     Some(Job {
         product,
-        sheet_key: code,
+        sheet_key,
         sheet,
         matrices,
         suppressed_groups,
@@ -722,6 +754,10 @@ fn gate_matches(meta: &crate::rules::snapshot::MatrixMeta, ctx: &Value) -> bool 
     // agency-gate behavior for synthetic/non-agency contexts.
     let agency = product_fact("agency").unwrap_or("non-agency");
     gate_dimension_matches(meta.activation_agencies.as_deref(), Some(agency))
+        && gate_dimension_matches(
+            meta.activation_investors.as_deref(),
+            product_fact("investor"),
+        )
         && gate_dimension_matches(meta.activation_purposes.as_deref(), purpose)
         && gate_dimension_matches(
             meta.activation_amortization.as_deref(),
@@ -895,6 +931,7 @@ mod tests {
             cap: None,
             rounding: None,
             activation_agencies: None,
+            activation_investors: None,
             activation_purposes: None,
             activation_amortization: None,
             activation_loan_types: None,
@@ -947,6 +984,18 @@ mod tests {
         let mut loan_type = ctx();
         loan_type["product"]["loanType"] = json!("fha");
         assert!(!gate_matches(&meta, &loan_type));
+    }
+
+    #[test]
+    fn activation_gate_matches_investor() {
+        let mut meta = meta();
+        meta.activation_investors = Some(vec!["harborview-financial".into()]);
+        let mut investor = ctx();
+        investor["product"]["investor"] = json!("harborview-financial");
+        assert!(gate_matches(&meta, &investor));
+        investor["product"]["investor"] = json!("other-investor");
+        assert!(!gate_matches(&meta, &investor));
+        assert!(!gate_matches(&meta, &ctx()));
     }
 
     #[test]

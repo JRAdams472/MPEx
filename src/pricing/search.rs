@@ -35,6 +35,11 @@ pub struct SearchConstraints {
     pub products: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub agencies: Vec<String>,
+    /// Investor/execution-owner catalog filter. Open vocabulary: agency rows
+    /// use their execution owner (for example fannie-mae/freddie-mac/gnma);
+    /// non-agency products use their configured investor code.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub investors: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub loan_types: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -112,6 +117,10 @@ struct SearchProductRow {
     arm_cap_family: Option<String>,
     interest_only: String,
     catalog_lane: String,
+    rate_sheet_key: Option<String>,
+    investor_kind: Option<String>,
+    investor_content_class: Option<String>,
+    investor_owner: Option<String>,
 }
 
 impl SearchProductRow {
@@ -207,6 +216,14 @@ pub struct ProductDimensions {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub arm_cap_family: Option<String>,
     pub interest_only: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub rate_sheet_key: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub investor_kind: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub investor_content_class: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub investor_owner: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -269,6 +286,7 @@ pub struct SearchOutcome {
 pub struct SearchGroups {
     pub by_product: BTreeMap<String, Vec<String>>,
     pub by_agency: BTreeMap<String, Vec<String>>,
+    pub by_investor: BTreeMap<String, Vec<String>>,
     pub by_loan_type: BTreeMap<String, Vec<String>>,
     pub by_amortization: BTreeMap<String, Vec<String>>,
     pub by_term: BTreeMap<String, Vec<String>>,
@@ -342,11 +360,13 @@ pub async fn evaluate_product_search(
 
     let (common_facts, implicit) = normalize_common_facts(&req.common_facts)?;
     let products: Vec<SearchProductRow> = sqlx::query_as(
-        "SELECT code, name, eligibility_base, amortization, loan_type, term_months,
-                exact_term_months, arm_initial_fixed_months, agency, execution_paths,
-                product_family, investor, arm_index, arm_margin, arm_cap_family, interest_only,
-                catalog_lane
-         FROM products WHERE active ORDER BY code",
+        "SELECT p.code, p.name, p.eligibility_base, p.amortization, p.loan_type, p.term_months,
+                p.exact_term_months, p.arm_initial_fixed_months, p.agency, p.execution_paths,
+                p.product_family, p.investor, p.arm_index, p.arm_margin, p.arm_cap_family, p.interest_only,
+                p.catalog_lane, p.rate_sheet_key, i.kind AS investor_kind, i.content_class AS investor_content_class, i.owner AS investor_owner
+         FROM products p
+         LEFT JOIN investors i ON i.code = p.investor
+         WHERE p.active ORDER BY p.code",
     )
     .fetch_all(pool)
     .await?;
@@ -419,6 +439,7 @@ pub async fn evaluate_product_search(
                 &base_context,
                 &base_candidate.product.amortization,
                 &base_candidate.product.agency,
+                base_candidate.product.investor.as_deref(),
             );
             let product = ProductRef {
                 code: base_candidate.product.code.clone(),
@@ -444,6 +465,7 @@ pub async fn evaluate_product_search(
             snapshot.programs.as_slice(),
             &base_candidate.product.amortization,
             &base_candidate.product.agency,
+            base_candidate.product.investor.as_deref(),
         );
         if expansion.truncated {
             truncated_product_paths.insert(base_candidate.key.clone());
@@ -683,6 +705,14 @@ fn product_matches(
     {
         return false;
     }
+    if !constraints.investors.is_empty() {
+        let Some(investor) = product.investor.as_deref() else {
+            return false;
+        };
+        if !constraints.investors.iter().any(|i| i == investor) {
+            return false;
+        }
+    }
     if !constraints.loan_types.is_empty()
         && !constraints
             .loan_types
@@ -829,6 +859,10 @@ fn candidate_context(
         "armMargin": product.arm_margin,
         "armCapFamily": product.arm_cap_family,
         "interestOnly": product.interest_only,
+        "rateSheetKey": product.rate_sheet_key.as_deref().unwrap_or(&product.code),
+        "investorKind": product.investor_kind,
+        "investorContentClass": product.investor_content_class,
+        "investorOwner": product.investor_owner,
     });
     (ctx, assumptions)
 }
@@ -1032,6 +1066,15 @@ fn search_outcome(
             arm_margin: product.arm_margin,
             arm_cap_family: product.arm_cap_family.clone(),
             interest_only: product.interest_only.clone(),
+            rate_sheet_key: Some(
+                product
+                    .rate_sheet_key
+                    .clone()
+                    .unwrap_or_else(|| product.code.clone()),
+            ),
+            investor_kind: product.investor_kind.clone(),
+            investor_content_class: product.investor_content_class.clone(),
+            investor_owner: product.investor_owner.clone(),
         },
         status,
         reasons,
@@ -1168,6 +1211,7 @@ fn build_groups(rows: &[SearchOutcome]) -> SearchGroups {
     let mut groups = SearchGroups {
         by_product: BTreeMap::new(),
         by_agency: BTreeMap::new(),
+        by_investor: BTreeMap::new(),
         by_loan_type: BTreeMap::new(),
         by_amortization: BTreeMap::new(),
         by_term: BTreeMap::new(),
@@ -1180,6 +1224,9 @@ fn build_groups(rows: &[SearchOutcome]) -> SearchGroups {
             row.dimensions.agency.clone(),
             &row.key,
         );
+        if let Some(investor) = &row.dimensions.investor {
+            insert_group(&mut groups.by_investor, investor.clone(), &row.key);
+        }
         insert_group(
             &mut groups.by_loan_type,
             row.dimensions.loan_type.clone(),

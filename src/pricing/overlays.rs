@@ -88,12 +88,19 @@ pub fn applies_to_product(
     loan_ctx: &Value,
     product_amortization: &str,
     product_agency: &str,
+    product_investor: Option<&str>,
 ) -> bool {
     let loan_type = loan_ctx
         .get("loan")
         .and_then(|l| l.get("type"))
         .and_then(Value::as_str);
-    applies_to(spec, loan_type, product_amortization, product_agency)
+    applies_to(
+        spec,
+        loan_type,
+        product_amortization,
+        product_agency,
+        product_investor,
+    )
 }
 
 /// Per-product attachment filter — `appliesTo` matches loan type and the
@@ -103,10 +110,19 @@ pub fn for_product(
     loan_ctx: &Value,
     product_amortization: &str,
     product_agency: &str,
+    product_investor: Option<&str>,
 ) -> Vec<AttachedProgram> {
     attached
         .iter()
-        .filter(|p| applies_to_product(&p.spec, loan_ctx, product_amortization, product_agency))
+        .filter(|p| {
+            applies_to_product(
+                &p.spec,
+                loan_ctx,
+                product_amortization,
+                product_agency,
+                product_investor,
+            )
+        })
         .cloned()
         .collect()
 }

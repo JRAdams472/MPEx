@@ -90,10 +90,11 @@ scoped to one lane.
 | `DELETE /api/matrices/{key}` | Delete draft only |
 | `POST /api/simulate/matrix` | `{spec, context}` → `{result, cells[]}` editor preview with per-cell match detail |
 | `GET /api/rate-sheets[?asOf=&env=]` | Draft list, or published snapshot at `asOf` |
-| `GET /api/rate-sheets/{key}` | `{draft, published, history[]}` (`key` = product code) |
+| `GET /api/rate-sheets/{key}` | `{draft, published, history[]}` (`key` = product code or associated shared sheet key) |
 | `PUT /api/rate-sheets/{key}` | Upsert draft (`{spec}`; spec validated) |
 | `PATCH /api/rate-sheets/{key}/cells` | Sparse cell edits on generated/manual grids (`{cells}`); generated sheets store deltas off `generated_spec` |
 | `DELETE /api/rate-sheets/{key}` | Delete draft only |
+| `GET /api/investors` | Investor/tenant catalog registry: kind, owner, content class, and provenance metadata |
 | `GET /api/rate-index` | Index labels + rate-index import provenance |
 | `POST /api/admin/rate-index/preview` | Resolve current index + product rate sources into ladder preview without writes |
 | `POST /api/admin/rate-index/import` | Regenerate ladder drafts, reapply surviving cell overrides, scoped publish |

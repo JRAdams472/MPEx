@@ -167,8 +167,8 @@ pub struct UpsertSheet {
     pub spec: Value,
 }
 
-/// Upsert the mutable draft for `key` — which is the product code, so the
-/// product must already exist.
+/// Upsert the mutable draft for `key` — normally the product code. Investor
+/// catalogs may alternatively name a shared sheet through products.rate_sheet_key.
 pub async fn put(
     State(state): State<AppState>,
     principal: crate::auth::Principal,
@@ -178,13 +178,14 @@ pub async fn put(
     super::validate::validate_key(&key)?;
     super::validate::validate_spec_size(&req.spec, "spec")?;
     RateSheetSpec::parse(&req.spec).map_err(AppError::BadRequest)?;
-    let exists: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM products WHERE code = $1)")
-        .bind(&key)
-        .fetch_one(&state.pool)
-        .await?;
+    let exists: bool =
+        sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM rate_sheet_keys WHERE key = $1)")
+            .bind(&key)
+            .fetch_one(&state.pool)
+            .await?;
     if !exists {
         return Err(AppError::BadRequest(format!(
-            "rate sheet key must be a known product code, got {key}"
+            "rate sheet key must be registered, got {key}"
         )));
     }
 

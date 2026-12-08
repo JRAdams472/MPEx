@@ -93,7 +93,18 @@ pub struct EligibilityReport {
 /// `reasons` lists why the product was rejected (typically collected via a
 /// `reasons[]` output column on a fail-condition decision table).
 ///
-type ProductEligibilityRow = (String, String, Option<String>, String, String, i32, String);
+type ProductEligibilityRow = (
+    String,
+    String,
+    Option<String>,
+    String,
+    String,
+    i32,
+    String,
+    Option<String>,
+    Option<String>,
+    String,
+);
 
 /// One product decision evaluation with its fully constructed context.
 /// Search and legacy eligibility share this spine; callers own how the
@@ -209,7 +220,7 @@ pub async fn evaluate_eligibility(
 ) -> Result<EligibilityReport, AppError> {
     let started = std::time::Instant::now();
     let products: Vec<ProductEligibilityRow> = sqlx::query_as(
-        "SELECT code, name, eligibility_base, amortization, loan_type, term_months, agency
+        "SELECT code, name, eligibility_base, amortization, loan_type, term_months, agency, investor, rate_sheet_key, interest_only
          FROM products WHERE active ORDER BY code",
     )
     .fetch_all(pool)
@@ -247,37 +258,64 @@ pub async fn evaluate_eligibility(
     };
     let loan_ctx = crate::pricing::overlays::inject_limits(loan, conforming);
     let snapshot_programs = snapshot.programs.as_slice();
-    // Attachment itself is product-neutral and identical for every product:
-    // resolve once, then let each product apply its own appliesTo filter.
-    let loan_attachments =
-        crate::pricing::overlays::resolve_attachments(&loan_ctx, snapshot_programs);
+    let mut attachment_union: std::collections::BTreeMap<
+        String,
+        crate::pricing::overlays::AttachedProgram,
+    > = std::collections::BTreeMap::new();
 
     let eval_inputs: Vec<_> = products
         .iter()
         .map(
-            |(code, name, base, amortization, loan_type, term_months, agency)| {
+            |(
+                code,
+                name,
+                base,
+                amortization,
+                loan_type,
+                term_months,
+                agency,
+                investor,
+                rate_sheet_key,
+                interest_only,
+            )| {
                 let product = ProductRef {
                     code: code.clone(),
                     name: name.clone(),
                 };
                 // Product metadata joins the eval context here (MPE-346):
                 // `product.termMonths` is the term-bucket anchor shared base
-                // decisions use. Loan-level attachment stays product-neutral
-                // (manual + autoWhen); appliesTo filtering and overlay deltas
-                // run against the per-product context.
+                // decisions use. Attachment resolves after this injection so
+                // autoWhen may use explicit product/feature dimensions.
                 let product_ctx = crate::pricing::inject_product(
                     &loan_ctx,
-                    &product.code,
-                    loan_type,
-                    amortization,
-                    *term_months,
-                    agency,
+                    crate::pricing::ProductContext {
+                        code: &product.code,
+                        loan_type,
+                        amortization,
+                        term_months: *term_months,
+                        agency,
+                        investor: investor.as_deref(),
+                        rate_sheet_key: rate_sheet_key.as_deref(),
+                        interest_only,
+                    },
                 );
+                let loan_attachments =
+                    crate::pricing::overlays::resolve_attachments(&product_ctx, snapshot_programs);
+                // The response preview remains pre-appliesTo, but product-scoped
+                // autoWhen can now differ by candidate. Unioning in sorted key
+                // order keeps that deterministic without claiming every previewed
+                // program attaches to every product.
+                for program in &loan_attachments {
+                    attachment_union
+                        .entry(program.key.clone())
+                        .or_insert_with(|| program.clone());
+                }
                 let attached = crate::pricing::overlays::for_product(
                     &loan_attachments,
                     &product_ctx,
                     amortization,
                     agency,
+                    investor.as_deref(),
                 );
                 ProductDecisionEval {
                     span_key: product.code.clone(),
@@ -405,8 +443,8 @@ pub async fn evaluate_eligibility(
         .record("eligible", eligible.len())
         .record("ineligible", ineligible.len())
         .record("elapsed_ms", elapsed_ms);
-    let program_attachments = loan_attachments
-        .iter()
+    let program_attachments = attachment_union
+        .values()
         .map(|p| ProgramAttachmentPreview {
             code: p.key.clone(),
             name: p.spec.name.clone(),

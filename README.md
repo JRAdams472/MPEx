@@ -142,6 +142,11 @@ Web UI: http://localhost:3000 · API: http://localhost:8080 (`/healthz`, `/api/h
   `GET /api/rate-index` (viewer+) lists the index labels and import
   provenance. `RATE_INDEX_DAILY_AT=HH:MM` enables a daily scheduled import
   audited under the `rate-index-scheduler` actor.
+- **Investor catalogs**: non-agency products can carry an open-vocabulary
+  `investor` plus an optional shared `rateSheetKey`. `GET /api/investors`
+  exposes registry ownership/content classification; representative Harborview
+  jumbo content is explicitly synthetic representative data, not universal
+  non-agency guidance (see `docs/investor-catalog-framework.md`).
 - **PII guard**: `/api/evaluate/*` loan payloads are recursively scanned
   before parsing — denylisted field names and SSN/email value shapes are
   rejected 400 with the JSON path only.

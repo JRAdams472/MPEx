@@ -1,7 +1,7 @@
 -- MPE-381 phase 7: synthetic tenant/investor customization overlays.
 --
--- MPEx has no first-class tenant/investor primitive. These rows demonstrate
--- tenant customization as layered program/matrix content over the seeded
+-- These rows predate the phase-12 investor registry and demonstrate tenant
+-- customization as layered program/matrix content over the seeded
 -- agency catalog. They are deliberately manual-attachment programs: callers
 -- opt in with scenario.programs because there is no canonical tenant fact and
 -- no tenant-resolution service. All content is PII-free, idempotent draft
