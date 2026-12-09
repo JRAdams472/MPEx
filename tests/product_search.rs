@@ -232,6 +232,18 @@ async fn wide_open_refinance_search_spans_agencies_and_execution_paths() {
         .unwrap()
         .iter()
         .any(|k| k == "FHLMC30:lpa"));
+    assert!(report["groups"]["byProductFamily"]["conforming"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|k| k == "FNMA30:du"));
+    assert!(report["groups"]["byProgram"]["<none>"].is_array());
+    assert!(report["groups"]["byStrictness"]["strict"]
+        .as_array()
+        .is_some_and(|keys| !keys.is_empty()));
+    assert!(report["groups"]["byStatus"]["eligible"]
+        .as_array()
+        .is_some_and(|keys| !keys.is_empty()));
 
     assert_eq!(
         outcome(&report, "FNMA30:du").unwrap()["status"],
@@ -245,6 +257,99 @@ async fn wide_open_refinance_search_spans_agencies_and_execution_paths() {
         "FHLMC LPA baseline should pass the complete conforming scenario: {}",
         outcome(&report, "FHLMC30:lpa").unwrap()
     );
+}
+
+#[tokio::test]
+async fn inline_pricing_prices_exact_program_variant_contexts() {
+    let Ok(url) = std::env::var("DATABASE_URL") else {
+        return;
+    };
+    let pool = PgPool::connect(&url).await.unwrap();
+    let app = app_with_seed(&pool).await;
+    let mut facts = common_refinance();
+    facts["borrower"]["amiRatio"] = json!(75);
+    let mut request = search_request_v2(facts);
+    request["constraints"] = json!({"products": ["FNMA30"], "executionPaths": ["du"]});
+    request["pricing"] = json!({"rate": 6.5, "lockTermDays": 30});
+    let report = post(&app, "/api/evaluate/product-search", request).await;
+
+    assert!(
+        report["pricingSummary"]["candidates"].as_u64().unwrap() >= 2,
+        "baseline plus expanded variants should be priced: {report}"
+    );
+    assert_eq!(report["pricingSummary"]["unpriced"], 0);
+    for key in ["FNMA30:du", "FNMA30:du@homeReady"] {
+        let row = outcome(&report, key).unwrap_or_else(|| panic!("missing {key}"));
+        assert_eq!(row["status"], "eligible");
+        assert_eq!(row["pricing"]["status"], "priced", "{key} pricing: {row}");
+        assert_eq!(row["pricing"]["variantKey"], key);
+        assert_eq!(row["pricing"]["lines"][0]["rate"], 6.5);
+        assert_eq!(row["pricing"]["lines"][0]["lockTermDays"], 30);
+        assert!(row["pricing"]["lines"][0]["price"].is_number());
+        if let Some(components) = row["pricing"]["lines"][0].get("costComponents") {
+            assert!(components.is_array());
+        }
+    }
+
+    let baseline = outcome(&report, "FNMA30:du").unwrap();
+    let home_ready = outcome(&report, "FNMA30:du@homeReady").unwrap();
+    assert!(home_ready["pricing"]["programs"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|program| program["code"] == "homeReady"));
+    assert_ne!(
+        baseline["pricing"]["lines"][0]["price"], home_ready["pricing"]["lines"][0]["price"],
+        "the homeReady variant must preserve waiver economics rather than copying baseline pricing"
+    );
+    assert!(home_ready["pricing"]["lines"][0]["adjustments"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|adjustment| adjustment["suppressedBy"] == "program:homeReady"));
+}
+
+#[tokio::test]
+async fn wide_open_conditional_search_returns_inline_pricing_without_request_reshaping() {
+    let Ok(url) = std::env::var("DATABASE_URL") else {
+        return;
+    };
+    let pool = PgPool::connect(&url).await.unwrap();
+    let app = app_with_seed(&pool).await;
+    let mut request = search_request_v2(common_refinance());
+    request["mode"] = json!("conditional");
+    request["pricing"] = json!({"rate": 6.5, "lockTermDays": 30});
+    let report = post(&app, "/api/evaluate/product-search", request).await;
+
+    let priceable: Vec<_> = report["results"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|row| row["status"] == "eligible" || row["status"] == "conditional")
+        .collect();
+    assert!(
+        priceable.len() >= 4,
+        "wide-open mixed-catalog search should expose several eligible/conditional variants"
+    );
+    assert_eq!(
+        report["pricingSummary"]["candidates"].as_u64().unwrap() as usize,
+        priceable.len()
+    );
+    for row in priceable {
+        assert_eq!(
+            row["pricing"]["status"], "priced",
+            "{} must carry pricing assembled from its exact execution context: {row}",
+            row["key"]
+        );
+        assert_eq!(row["pricing"]["variantKey"], row["key"]);
+        assert_eq!(row["pricing"]["lines"][0]["rate"], 6.5);
+    }
+    assert!(report["results"].as_array().unwrap().iter().any(|row| {
+        row["pricing"]["status"] == "priced" && row["dimensions"]["agency"] == "fnma"
+    }));
+    assert!(report["results"].as_array().unwrap().iter().any(|row| {
+        row["pricing"]["status"] == "priced" && row["dimensions"]["agency"] == "fhlmc"
+    }));
 }
 
 #[tokio::test]
@@ -1878,4 +1983,295 @@ async fn fact_overrides_cannot_rewrite_search_dimensions() {
             "expected {expected} in {body}"
         );
     }
+}
+
+#[tokio::test]
+async fn inline_pricing_unpriced_variant_does_not_fail_search() {
+    let Ok(url) = std::env::var("DATABASE_URL") else {
+        return;
+    };
+    let pool = PgPool::connect(&url).await.unwrap();
+    let app = app_with_seed(&pool).await;
+    let mut request = search_request_v2(common_refinance());
+    request["constraints"] = json!({"products": ["FNMA30"], "executionPaths": ["du"]});
+    request["pricing"] = json!({"rate": 9.99, "lockTermDays": 30});
+    let report = post(&app, "/api/evaluate/product-search", request).await;
+
+    let row = outcome(&report, "FNMA30:du").expect("FNMA30 baseline row");
+    assert_eq!(row["status"], "eligible");
+    assert_eq!(row["pricing"]["status"], "unpriced");
+    assert!(row["pricing"]["reason"]
+        .as_str()
+        .unwrap_or_default()
+        .contains("not on sheet"));
+    assert!(report["pricingSummary"]["unpriced"].as_u64().unwrap() >= 1);
+}
+
+async fn post_measure(app: &Router, body: Value) -> (f64, usize, StatusCode, Value) {
+    let started = std::time::Instant::now();
+    let res = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/evaluate/product-search")
+                .header("content-type", "application/json")
+                .header(
+                    "authorization",
+                    format!("Bearer {}", testkit::admin_token()),
+                )
+                .body(Body::from(serde_json::to_vec(&body).unwrap()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let elapsed_ms = started.elapsed().as_secs_f64() * 1000.0;
+    let status = res.status();
+    let bytes = to_bytes(res.into_body(), usize::MAX).await.unwrap();
+    let byte_len = bytes.len();
+    let body = serde_json::from_slice(&bytes).unwrap();
+    (elapsed_ms, byte_len, status, body)
+}
+
+fn percentile(sorted: &[f64], p: f64) -> f64 {
+    let index = ((sorted.len() - 1) as f64 * p).round() as usize;
+    sorted[index]
+}
+
+fn benchmark_request(mut request: Value, products: Option<&[&str]>) -> Value {
+    request["mode"] = json!("strict");
+    request["trace"] = json!(false);
+    request["pricing"] = json!({"rate": 6.5, "lockTermDays": 30});
+    if let Some(products) = products {
+        request["constraints"] = json!({"products": products});
+    }
+    request
+}
+
+/// Phase 14 performance artifact: exercises the real v2 variant-expanded
+/// workload rather than a synthetic single-decision loop. The test writes
+/// machine-local measurements to target/benchmarks; it intentionally reports
+/// rather than asserting wall-clock thresholds because CI hardware varies.
+#[tokio::test]
+async fn wide_open_variant_expanded_benchmark_artifact() {
+    let Ok(url) = std::env::var("DATABASE_URL") else {
+        eprintln!("DATABASE_URL unset — skipping product-search benchmark");
+        return;
+    };
+    let pool = PgPool::connect(&url).await.unwrap();
+    let app = app_with_seed(&pool).await;
+
+    let perf_products = [
+        "FNMA30",
+        "FNMA5ARM",
+        "FHLMC30",
+        "FHLMC5ARM",
+        "HVJ30",
+        "HVJ7ARM",
+    ];
+    let perf_request =
+        benchmark_request(search_request_v2(common_refinance()), Some(&perf_products));
+
+    // Snapshot/cache behavior: the first request resolves and compiles the
+    // draft snapshot; repeated byte-identical requests reuse that warm snapshot.
+    let (cold_ms, cold_bytes, cold_status, cold_report) =
+        post_measure(&app, perf_request.clone()).await;
+    assert_eq!(
+        cold_status,
+        StatusCode::OK,
+        "cold benchmark failed: {cold_report}"
+    );
+    let mut warm_ms = Vec::new();
+    for _ in 0..3 {
+        let (ms, _, status, body) = post_measure(&app, perf_request.clone()).await;
+        assert_eq!(status, StatusCode::OK, "warm benchmark failed: {body}");
+        warm_ms.push(ms);
+    }
+    warm_ms.sort_by(f64::total_cmp);
+
+    // Sequential latency on subtly varying but realistic requests.
+    let mut sequential_ms = Vec::new();
+    for i in 0..5 {
+        let mut request = perf_request.clone();
+        request["commonFacts"]["borrower"]["creditScore"] = json!(740 + i);
+        let (ms, _, status, body) = post_measure(&app, request).await;
+        assert_eq!(
+            status,
+            StatusCode::OK,
+            "sequential benchmark failed: {body}"
+        );
+        sequential_ms.push(ms);
+    }
+    sequential_ms.sort_by(f64::total_cmp);
+
+    // Concurrent latency. The router futures are driven together; engine work
+    // itself fans out onto blocking eval workers inside the service.
+    let concurrent_started = std::time::Instant::now();
+    let concurrent_results = futures::future::join_all((0..4).map(|i| {
+        let mut request = perf_request.clone();
+        request["commonFacts"]["borrower"]["creditScore"] = json!(740 + i);
+        post_measure(&app, request)
+    }))
+    .await;
+    let concurrent_batch_ms = concurrent_started.elapsed().as_secs_f64() * 1000.0;
+    let mut concurrent_ms = Vec::new();
+    for (ms, _, status, body) in concurrent_results {
+        assert_eq!(
+            status,
+            StatusCode::OK,
+            "concurrent benchmark failed: {body}"
+        );
+        concurrent_ms.push(ms);
+    }
+    concurrent_ms.sort_by(f64::total_cmp);
+
+    // Variant-expansion cost: v1 keeps one row per product/path; v2 expands
+    // compatible optional-program subsets on the same constrained catalog.
+    let mut v1_request = perf_request.clone();
+    v1_request["version"] = json!(1);
+    let (v1_ms, v1_bytes, v1_status, v1_report) = post_measure(&app, v1_request).await;
+    assert_eq!(
+        v1_status,
+        StatusCode::OK,
+        "v1 comparison failed: {v1_report}"
+    );
+    let (v2_ms, v2_bytes, v2_status, v2_report) = post_measure(&app, perf_request.clone()).await;
+    assert_eq!(
+        v2_status,
+        StatusCode::OK,
+        "v2 comparison failed: {v2_report}"
+    );
+
+    // Response-size cost: compare eligibility-only, pinned-rate inline pricing,
+    // and an unpinned single-product ladder without multiplying every wide-open
+    // variant by every offered rate.
+    let mut eligibility_only = perf_request.clone();
+    eligibility_only.as_object_mut().unwrap().remove("pricing");
+    let (_, eligibility_only_bytes, status, body) = post_measure(&app, eligibility_only).await;
+    assert_eq!(
+        status,
+        StatusCode::OK,
+        "eligibility-only comparison failed: {body}"
+    );
+    let mut unpinned = benchmark_request(search_request_v2(common_refinance()), Some(&["FNMA30"]));
+    unpinned["pricing"] = json!({"lockTermDays": 30});
+    let (_, unpinned_single_product_bytes, status, body) = post_measure(&app, unpinned).await;
+    assert_eq!(status, StatusCode::OK, "unpinned comparison failed: {body}");
+
+    let mut scenarios = Vec::new();
+    let wide_open = benchmark_request(search_request_v2(common_refinance()), None);
+    scenarios.push(("mixedAgencyConformingRefinanceWideOpen", wide_open));
+
+    let fixed_arm = benchmark_request(
+        search_request_v2(common_refinance()),
+        Some(&["FNMA30", "FNMA5ARM", "FHLMC30", "FHLMC5ARM"]),
+    );
+    scenarios.push(("fixedAndArmProgramVariants", fixed_arm));
+
+    let mut government_facts = common_refinance();
+    government_facts["loan"]["purpose"] = json!("purchase");
+    government_facts["loan"]["baseAmount"] = json!(450000.0);
+    government_facts["loan"]["housingExpenseRatio"] = json!(29.0);
+    government_facts["loan"]["residualIncome"] = json!(1500.0);
+    government_facts["property"]["ruralEligible"] = json!(true);
+    government_facts["borrower"]["householdSize"] = json!(4);
+    government_facts["borrower"]["amiRatio"] = json!(100.0);
+    government_facts["borrower"]["va"] = json!({
+        "entitlementAmount": 766550.0,
+        "entitlementUsed": 0.0,
+        "coeStatus": "confirmed",
+        "fundingFeeExempt": false,
+        "fundingFeeFirstUse": true
+    });
+    government_facts["transaction"]["downPaymentPercent"] = json!(20.0);
+    government_facts["transaction"]["vaFundingFeeFinanced"] = json!(true);
+    government_facts["transaction"]["usdaGuaranteeFeeFinanced"] = json!(true);
+    let mut government = benchmark_request(
+        search_request_v2(government_facts),
+        Some(&["FHA30", "FHA5ARM", "VA30", "VA5ARM", "USDA30"]),
+    );
+    government["underwriting"]["byPath"]["gus"] = json!({"ausRecommendation": "accept"});
+    scenarios.push(("governmentProgramAndPathVariants", government));
+
+    let mut jumbo_facts = common_refinance();
+    jumbo_facts["loan"]["amount"] = json!(1_200_000);
+    jumbo_facts["borrower"]["creditScore"] = json!(760);
+    let jumbo = benchmark_request(
+        search_request_v2(jumbo_facts),
+        Some(&["HVJ30", "HVJ7ARM", "HVJ30IO"]),
+    );
+    scenarios.push(("representativeInvestorJumboEconomics", jumbo));
+
+    let mut scenario_measurements = Vec::new();
+    for (name, request) in scenarios {
+        let (ms, bytes, status, body) = post_measure(&app, request).await;
+        assert_eq!(status, StatusCode::OK, "scenario {name} failed: {body}");
+        scenario_measurements.push(json!({
+            "name": name,
+            "wallMs": ms,
+            "responseBytes": bytes,
+            "candidatesEvaluated": body["summary"]["candidatesEvaluated"],
+            "returnedRows": body["summary"]["returned"],
+            "eligible": body["summary"]["eligible"],
+            "conditional": body["summary"]["conditional"],
+            "ineligible": body["summary"]["ineligible"],
+            "pricing": body["pricingSummary"],
+        }));
+    }
+
+    let artifact = json!({
+        "schema": "mpex.product-search-benchmark.v1",
+        "workload": {
+            "revision": "draft",
+            "mode": "strict",
+            "pricing": {"rate": 6.5, "lockTermDays": 30},
+            "perfProducts": perf_products,
+            "notes": "v2 product/path/variant-expanded search with inline exact-context pricing"
+        },
+        "snapshotCache": {
+            "coldMs": cold_ms,
+            "coldBytes": cold_bytes,
+            "warmMedianMs": percentile(&warm_ms, 0.5),
+            "warmP95Ms": percentile(&warm_ms, 0.95)
+        },
+        "sequential": {
+            "iterations": sequential_ms.len(),
+            "minMs": sequential_ms[0],
+            "medianMs": percentile(&sequential_ms, 0.5),
+            "p95Ms": percentile(&sequential_ms, 0.95)
+        },
+        "concurrent": {
+            "requests": concurrent_ms.len(),
+            "batchWallMs": concurrent_batch_ms,
+            "medianRequestMs": percentile(&concurrent_ms, 0.5),
+            "p95RequestMs": percentile(&concurrent_ms, 0.95)
+        },
+        "variantExpansion": {
+            "v1Ms": v1_ms,
+            "v1Bytes": v1_bytes,
+            "v1Candidates": v1_report["summary"]["candidatesEvaluated"],
+            "v2Ms": v2_ms,
+            "v2Bytes": v2_bytes,
+            "v2Candidates": v2_report["summary"]["candidatesEvaluated"]
+        },
+        "responseSize": {
+            "eligibilityOnlyBytes": eligibility_only_bytes,
+            "pinnedInlinePricingBytes": v2_bytes,
+            "unpinnedSingleProductBytes": unpinned_single_product_bytes
+        },
+        "scenarios": scenario_measurements
+    });
+    let dir = std::path::Path::new("target/benchmarks");
+    std::fs::create_dir_all(dir).unwrap();
+    std::fs::write(
+        dir.join("product-search-phase14.json"),
+        serde_json::to_string_pretty(&artifact).unwrap(),
+    )
+    .unwrap();
+    eprintln!(
+        "product-search benchmark: sequential median {:.2} ms p95 {:.2} ms; concurrent batch {:.2} ms; artifact target/benchmarks/product-search-phase14.json",
+        percentile(&sequential_ms, 0.5),
+        percentile(&sequential_ms, 0.95),
+        concurrent_batch_ms
+    );
 }

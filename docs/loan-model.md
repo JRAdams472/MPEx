@@ -12,6 +12,10 @@ visible to rules. The API validates the shape of typed fields (number, boolean,
 object, or enum-like string) and does not encode agency-specific outcomes in
 Rust. Product search has a separate transparent input-preparation layer for a
 small set of generic arithmetic facts; see `docs/product-input-preparation.md`.
+When product search performs inline pricing, that pricing uses the same canonical
+model after catalog-dimension injection, scoped overrides, derivations, and variant
+resolution — the caller does not reshape this contract into a second per-product
+loan payload.
 
 ## Canonical shape
 

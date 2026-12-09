@@ -70,10 +70,14 @@ mortgage product eligibility and pricing. Rules are metadata-driven and executed
   take the full loan model in the request body and need no external data beyond the resolved
   publication snapshot. Eligibility returns eligible products plus the complete ineligible
   reason bucket by default; `includeIneligible: false` shapes an eligible-only response.
-  `POST /api/evaluate/product-search` is the versioned multi-agency shopping contract: it
-  separates common facts, constraints, catalog product dimensions, and per-path underwriting
-  assumptions, then returns grouped candidates across agencies, fixed/ARM structures, terms,
-  and execution lanes (`docs/product-search-api.md`). Wide-open search scans the realistic
+  `POST /api/evaluate/product-search` is the versioned multi-agency shopping and
+  LOS-orchestration contract: it separates common facts, constraints, catalog product
+  dimensions, and per-path underwriting assumptions, expands product/program/path variants,
+  and can price every eligible or conditional variant inline with the exact context that
+  eligibility evaluated (`docs/product-search-api.md`). Responses carry provenance,
+  cost-component economics, server-computed groups, and row dimensions for filtering by
+  agency, investor, loan type, product family, amortization, exact term, program,
+  execution path, strictness, and eligibility state. Wide-open search scans the realistic
   `live` catalog lane; legacy/demo regression fixtures stay in the explicit additive `test`
   lane so they cannot masquerade as sellable inventory.
 - **Environment lanes**: artifacts and publications carry `env` (`dev`/`qa`/`uat`/`prod`).
@@ -198,17 +202,20 @@ cd clients/web && npm run e2e    # specs in e2e/, auto-starts `next dev`
 - `migrations/` — sqlx migrations
 - `clients/web/` — Next.js admin app
 - `seed/` — lane-tagged demo/platform fixtures plus versioned agency baseline rules content
-- `docs/` — loan model schema, agency rules/input/golden-scenario catalogs, tenant customization, architecture notes
+- `docs/` — loan model schema, product-search API/performance docs, agency rules/input/golden-scenario catalogs, tenant customization, architecture notes
 
 ## Status
 
-All planned phases are in: P1 loan model + eligibility spine, P2 rules
-persistence & publications, P3 adjustment matrices, P4 rate sheets + pricing
-pipeline, P5/P6 the admin UI (JDM decision editor, expression library,
-matrix/rate-sheet grid editors, publications history with `asOf` picker), and
-P7 the pricer sandbox (`/sandbox`: scenario editor → eligibility → pricing
-with decision traces and the per-line LLPA waterfall) plus Playwright e2e and
-determinism/concurrency tests (`tests/hardening.rs`).
+All planned phases are in: loan model + eligibility spine, rules persistence and
+publications, adjustment matrices, rate sheets and pricing, the admin/rule-editing UI,
+agency and representative-investor catalogs, derived input preparation, and final
+LOS-style product-search orchestration. The pricer sandbox (`/sandbox`) now includes both
+the selected-product eligibility/pricing workflow and a wide-open product-search panel:
+strictness selection, result filtering/grouping, variant inspection, assumptions and
+required-input evidence, inline pricing, cost-component detail, and decision traces.
+Representative benchmark methodology and artifacts live in
+`docs/product-search-performance.md`; determinism/concurrency coverage remains in
+`tests/hardening.rs` and product-search integration coverage in `tests/product_search.rs`.
 
 `POST /api/publications` atomically publishes changed drafts under a named
 publication; `POST /api/admin/promotions` advances them through

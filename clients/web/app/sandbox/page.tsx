@@ -26,6 +26,7 @@ import PlayArrowIcon from "@mui/icons-material/PlayArrow";
 import { useMutation, useQuery } from "@tanstack/react-query";
 
 import EmptyState from "@/components/EmptyState";
+import ProductSearchSandbox from "@/components/ProductSearchSandbox";
 import PageHeader from "@/components/PageHeader";
 import {
   endpoints,
@@ -44,6 +45,8 @@ const SAMPLE = {
     type: "conventional",
     amount: 320000,
     termMonths: 360,
+    amortization: "fixed",
+    units: 1,
     ltv: 78,
   },
   property: { type: "sfr", occupancy: "primary", state: "TX" },
@@ -82,6 +85,7 @@ const SAMPLE_EXTRAS_JSON = JSON.stringify(SAMPLE_EXTRAS, null, 2);
 
 const LOAN_TYPES = ["conventional", "fha", "va", "usda", "jumbo"];
 const PURPOSES = ["purchase", "rateTermRefi", "streamlineRefi", "cashOutRefi"];
+const AMORTIZATION_TYPES = ["fixed", "arm"];
 const CREDIT_MODELS = ["FICO", "VantageScore", "F10T"];
 const PROPERTY_TYPES = [
   "sfr",
@@ -98,6 +102,7 @@ type Fields = {
   type: string;
   amount: string;
   termMonths: string;
+  amortization: string;
   ltv: string;
   dti: string;
   units: string;
@@ -118,9 +123,10 @@ function toFields(loan: typeof SAMPLE): Fields {
     type: loan.loan.type,
     amount: String(loan.loan.amount),
     termMonths: String(loan.loan.termMonths),
+    amortization: loan.loan.amortization,
     ltv: String(loan.loan.ltv),
     dti: "",
-    units: "",
+    units: String(loan.loan.units),
     propertyType: loan.property.type,
     occupancy: loan.property.occupancy,
     state: loan.property.state,
@@ -153,6 +159,7 @@ function toLoan(f: Fields, extras: Record<string, unknown>) {
   if (f.type) loan.type = f.type;
   if (num(f.amount) !== undefined) loan.amount = num(f.amount);
   if (num(f.termMonths) !== undefined) loan.termMonths = num(f.termMonths);
+  if (f.amortization) loan.amortization = f.amortization;
   if (num(f.ltv) !== undefined) loan.ltv = num(f.ltv);
   if (num(f.dti) !== undefined) loan.dti = num(f.dti);
   if (num(f.units) !== undefined) loan.units = num(f.units);
@@ -337,6 +344,19 @@ export default function SandboxPage() {
               value={fields.amount}
               onChange={set("amount")}
             />
+            <TextField
+              select
+              size="small"
+              label="Amortization"
+              value={fields.amortization}
+              onChange={set("amortization")}
+            >
+              {AMORTIZATION_TYPES.map((t) => (
+                <MenuItem key={t} value={t}>
+                  {t}
+                </MenuItem>
+              ))}
+            </TextField>
             <TextField
               size="small"
               label="Term (mo)"
@@ -799,6 +819,14 @@ export default function SandboxPage() {
           )}
         </Box>
       </Box>
+
+      <ProductSearchSandbox
+        buildLoan={buildLoan}
+        env={env}
+        asOf={asOf}
+        rate={num(rate)}
+        lockTermDays={num(lockTerm)}
+      />
     </Stack>
   );
 }
