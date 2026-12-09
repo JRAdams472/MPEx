@@ -87,6 +87,25 @@ pub struct SearchFactOverrides {
     pub by_program: BTreeMap<String, Value>,
 }
 
+/// Optional inline pricing orchestration for the exact rows returned by
+/// eligibility. Presence of this object prices eligible rows (and conditional
+/// rows unless disabled) without requiring the caller to reshape product,
+/// program-variant, execution-path, derived-fact, or reference-data context.
+#[derive(Debug, Clone, Copy, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct SearchPricingOptions {
+    /// Pin pricing to one offered rate; omitted evaluates every offered rate.
+    pub rate: Option<f64>,
+    /// Lock term in days; falls back to the request scenario, then the sheet.
+    pub lock_term_days: Option<u32>,
+    #[serde(default = "default_include_conditional_pricing")]
+    pub include_conditional: bool,
+}
+
+fn default_include_conditional_pricing() -> bool {
+    true
+}
+
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct FactOverrideApplication {
@@ -111,6 +130,8 @@ pub struct ProductSearchRequest {
     pub underwriting: SearchUnderwriting,
     #[serde(default)]
     pub fact_overrides: SearchFactOverrides,
+    #[serde(default)]
+    pub pricing: Option<SearchPricingOptions>,
     #[serde(default)]
     pub mode: SearchMode,
     pub as_of: Option<String>,
@@ -307,6 +328,10 @@ pub struct SearchOutcome {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub variant: Option<VariantInfo>,
     pub execution_context: Value,
+    /// Inline eligibility-then-pricing outcome for this exact variant when
+    /// the request carries `pricing`; omitted when pricing was not requested.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pricing: Option<Value>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub trace: Option<Value>,
 }
@@ -318,9 +343,13 @@ pub struct SearchGroups {
     pub by_agency: BTreeMap<String, Vec<String>>,
     pub by_investor: BTreeMap<String, Vec<String>>,
     pub by_loan_type: BTreeMap<String, Vec<String>>,
+    pub by_product_family: BTreeMap<String, Vec<String>>,
     pub by_amortization: BTreeMap<String, Vec<String>>,
     pub by_term: BTreeMap<String, Vec<String>>,
+    pub by_program: BTreeMap<String, Vec<String>>,
     pub by_execution_path: BTreeMap<String, Vec<String>>,
+    pub by_strictness: BTreeMap<String, Vec<String>>,
+    pub by_status: BTreeMap<String, Vec<String>>,
 }
 
 #[derive(Debug, Serialize)]
@@ -337,6 +366,15 @@ pub struct SearchSummary {
 
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
+pub struct SearchPricingSummary {
+    pub candidates: usize,
+    pub priced: usize,
+    pub unpriced: usize,
+    pub elapsed_ms: f64,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct ProductSearchReport {
     pub version: u32,
     pub revision: String,
@@ -347,6 +385,8 @@ pub struct ProductSearchReport {
     pub groups: SearchGroups,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub variant_expansion: Option<VariantExpansionReport>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pricing_summary: Option<SearchPricingSummary>,
 }
 
 /// Validate and evaluate a version-1 product-search request.
@@ -581,23 +621,42 @@ pub async fn evaluate_product_search(
     }
 
     tracing::Span::current().record("candidates", eval_inputs.len());
-    let evals = evaluate_product_decisions(engine, eval_inputs, req.trace).await;
+    let evals = evaluate_product_decisions(engine.clone(), eval_inputs, req.trace).await;
 
     let mut rows = Vec::new();
+    let mut pricing_inputs = Vec::new();
     for (join, (candidate, assumptions, derived_facts, fact_overrides)) in
         evals.into_iter().zip(eval_meta.into_iter())
     {
         let row = match join {
-            Ok(output) => outcome_row(
-                candidate,
-                assumptions,
-                derived_facts,
-                fact_overrides,
-                output.outcome,
-                output.attached,
-                output.context,
-                req.mode,
-            ),
+            Ok(output) => {
+                let pricing_product = output.product.clone();
+                let pricing_context = output.context.clone();
+                let pricing_attached = output.attached.clone();
+                let row = outcome_row(
+                    candidate,
+                    assumptions,
+                    derived_facts,
+                    fact_overrides,
+                    output.outcome,
+                    output.attached,
+                    output.context,
+                    req.mode,
+                );
+                if req.pricing.is_some_and(|options| {
+                    row.status == SearchOutcomeStatus::Eligible
+                        || (row.status == SearchOutcomeStatus::Conditional
+                            && options.include_conditional)
+                }) {
+                    pricing_inputs.push((
+                        rows.len(),
+                        pricing_product,
+                        pricing_context,
+                        pricing_attached,
+                    ));
+                }
+                row
+            }
             Err(e) => error_row(
                 candidate,
                 assumptions,
@@ -612,6 +671,62 @@ pub async fn evaluate_product_search(
         };
         rows.push(row);
     }
+
+    let pricing_summary = if let Some(options) = req.pricing {
+        let started = std::time::Instant::now();
+        let candidates = pricing_inputs.len();
+        let pricing_evals: Vec<_> = pricing_inputs
+            .into_iter()
+            .map(|(row_index, product, context, attached)| {
+                let engine = engine.clone();
+                async move {
+                    let product_code = product.code.clone();
+                    let result = crate::pricing::pipeline::price_prepared_candidate(
+                        snapshot,
+                        engine,
+                        product,
+                        context,
+                        attached,
+                        options.rate,
+                        options.lock_term_days,
+                        req.trace,
+                    )
+                    .await;
+                    (row_index, product_code, result)
+                }
+            })
+            .collect();
+        let mut priced_count = 0;
+        let mut unpriced_count = 0;
+        for (row_index, product_code, result) in futures::future::join_all(pricing_evals).await {
+            rows[row_index].pricing = Some(match result {
+                Ok(priced) => {
+                    priced_count += 1;
+                    let mut value = serde_json::to_value(priced).unwrap_or_default();
+                    value["status"] = json!("priced");
+                    value["variantKey"] = json!(rows[row_index].key);
+                    value
+                }
+                Err(reason) => {
+                    unpriced_count += 1;
+                    json!({
+                        "status": "unpriced",
+                        "reason": reason,
+                        "variantKey": rows[row_index].key,
+                        "product": {"code": product_code},
+                    })
+                }
+            });
+        }
+        Some(SearchPricingSummary {
+            candidates,
+            priced: priced_count,
+            unpriced: unpriced_count,
+            elapsed_ms: started.elapsed().as_secs_f64() * 1000.0,
+        })
+    } else {
+        None
+    };
 
     let eligible_count = rows
         .iter()
@@ -629,7 +744,7 @@ pub async fn evaluate_product_search(
     if !req.include_ineligible.unwrap_or(true) {
         rows.retain(|r| r.status != SearchOutcomeStatus::Ineligible);
     }
-    let groups = build_groups(&rows);
+    let groups = build_groups(&rows, req.mode);
     let mut applied_constraints = serde_json::to_value(&req.constraints).unwrap_or_default();
     let implicit_json = implicit.as_json();
     if !implicit_json.as_object().is_none_or(Map::is_empty) {
@@ -669,6 +784,7 @@ pub async fn evaluate_product_search(
         results: rows,
         groups,
         variant_expansion,
+        pricing_summary,
     })
 }
 
@@ -1376,6 +1492,7 @@ fn search_outcome(
         programs,
         variant: candidate.variant,
         execution_context,
+        pricing: None,
         trace,
     }
 }
@@ -1500,15 +1617,19 @@ fn fact_missing(context: &Value, path: &str) -> bool {
     false
 }
 
-fn build_groups(rows: &[SearchOutcome]) -> SearchGroups {
+fn build_groups(rows: &[SearchOutcome], mode: SearchMode) -> SearchGroups {
     let mut groups = SearchGroups {
         by_product: BTreeMap::new(),
         by_agency: BTreeMap::new(),
         by_investor: BTreeMap::new(),
         by_loan_type: BTreeMap::new(),
+        by_product_family: BTreeMap::new(),
         by_amortization: BTreeMap::new(),
         by_term: BTreeMap::new(),
+        by_program: BTreeMap::new(),
         by_execution_path: BTreeMap::new(),
+        by_strictness: BTreeMap::new(),
+        by_status: BTreeMap::new(),
     };
     for row in rows {
         insert_group(&mut groups.by_product, row.product.code.clone(), &row.key);
@@ -1525,6 +1646,20 @@ fn build_groups(rows: &[SearchOutcome]) -> SearchGroups {
             row.dimensions.loan_type.clone(),
             &row.key,
         );
+        insert_group(
+            &mut groups.by_product_family,
+            row.dimensions.product_family.clone(),
+            &row.key,
+        );
+        if row.programs.is_empty() {
+            insert_group(&mut groups.by_program, "<none>".into(), &row.key);
+        } else {
+            for program in &row.programs {
+                if let Some(code) = program.get("code").and_then(Value::as_str) {
+                    insert_group(&mut groups.by_program, code.to_string(), &row.key);
+                }
+            }
+        }
         insert_group(
             &mut groups.by_amortization,
             row.dimensions.amortization.clone(),
@@ -1543,6 +1678,16 @@ fn build_groups(rows: &[SearchOutcome]) -> SearchGroups {
                 .unwrap_or_else(|| "unspecified".into()),
             &row.key,
         );
+        let strictness = serde_json::to_value(mode)
+            .ok()
+            .and_then(|value| value.as_str().map(str::to_string))
+            .unwrap_or_else(|| "unknown".into());
+        insert_group(&mut groups.by_strictness, strictness, &row.key);
+        let status = serde_json::to_value(row.status)
+            .ok()
+            .and_then(|value| value.as_str().map(str::to_string))
+            .unwrap_or_else(|| "unknown".into());
+        insert_group(&mut groups.by_status, status, &row.key);
     }
     groups
 }

@@ -132,3 +132,12 @@ hypothesis and is listed in `assumptions`. The legacy flat form
 `{"ausRecommendation": "approveEligible"}` remains accepted, but is always
 reported as assumed so old integrations cannot masquerade as supplied AUS
 output.
+
+## Use in eligibility-then-pricing orchestration
+
+Inline product-search pricing consumes the same finalized context described
+here. Derived payments, ratios, financed amounts, reference-data provenance,
+and scoped fact overrides are therefore inputs to both the eligibility verdict
+and the pricing matrices for that exact variant. Pricing does not derive a
+second, possibly divergent set of facts and does not require the caller to
+reshape the loan per product.

@@ -701,6 +701,17 @@ export interface ProductSearchRequest {
     /** Per-path normalized outcomes/assumptions merged into underwriting. */
     byPath?: Record<string, Record<string, unknown>>;
   };
+  factOverrides?: {
+    byProduct?: Record<string, Record<string, unknown>>;
+    byProgram?: Record<string, Record<string, unknown>>;
+  };
+  /** Presence prices eligible/conditional rows inline using their exact
+   *  product/program/path execution context. */
+  pricing?: {
+    rate?: number;
+    lockTermDays?: number;
+    includeConditional?: boolean;
+  };
   mode?: ProductSearchMode;
   asOf?: string;
   env?: Env;
@@ -722,6 +733,10 @@ export interface ProductSearchDimensions {
   armMargin?: number;
   armCapFamily?: string;
   interestOnly: string;
+  rateSheetKey?: string;
+  investorKind?: string;
+  investorContentClass?: string;
+  investorOwner?: string;
 }
 
 export interface RequiredInput {
@@ -802,10 +817,18 @@ export interface ProductSearchOutcome {
   reasons: Reason[];
   requiredInputs?: RequiredInput[];
   assumptions?: SearchAssumption[];
+  derivedFacts?: Array<{ path: string; value: unknown; source: string }>;
+  factOverrides?: Array<{ scope: string; key: string; source: string }>;
   programs?: ProgramAttachment[];
   /** Present on v2 rows, including the empty baseline program set. */
   variant?: ProductSearchVariant;
   executionContext: ProductExecutionContext;
+  /** Inline exact-context pricing outcome when requested. */
+  pricing?: (Partial<PricedProduct> & {
+    status: "priced" | "unpriced";
+    variantKey?: string;
+    reason?: string;
+  }) | null;
   trace?: unknown;
 }
 
@@ -832,12 +855,23 @@ export interface ProductSearchReport {
   groups: Record<
     | "byProduct"
     | "byAgency"
+    | "byInvestor"
     | "byLoanType"
+    | "byProductFamily"
     | "byAmortization"
     | "byTerm"
-    | "byExecutionPath",
+    | "byProgram"
+    | "byExecutionPath"
+    | "byStrictness"
+    | "byStatus",
     Record<string, string[]>
   >;
+  pricingSummary?: {
+    candidates: number;
+    priced: number;
+    unpriced: number;
+    elapsedMs: number;
+  };
 }
 
 export const endpoints = {

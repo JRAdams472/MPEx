@@ -402,12 +402,57 @@ fn build_job(
     unpriced: &mut Vec<UnpricedProduct>,
     overlays: &OverlayCtx<'_>,
 ) -> Option<Job> {
-    let overlay_keys = overlays.overlay_keys;
     let amortization = product_ctx
         .get("product")
         .and_then(|p| p.get("amortization"))
         .and_then(Value::as_str)
         .unwrap_or_default();
+    let agency = product_ctx
+        .get("product")
+        .and_then(|p| p.get("agency"))
+        .and_then(Value::as_str)
+        .unwrap_or("non-agency");
+    let investor = product_ctx
+        .get("product")
+        .and_then(|p| p.get("investor"))
+        .and_then(Value::as_str);
+    let loan_attached =
+        crate::pricing::overlays::resolve_attachments(product_ctx, snapshot.programs.as_slice());
+    let attached = crate::pricing::overlays::for_product(
+        &loan_attached,
+        product_ctx,
+        amortization,
+        agency,
+        investor,
+    );
+    build_job_for_attachment(
+        product,
+        product_ctx,
+        snapshot,
+        params,
+        loan_term,
+        unpriced,
+        overlays,
+        attached,
+    )
+}
+
+/// Builds a pricing job from the exact attachment set used by eligibility.
+/// Product search v2 variants already resolve mandatory/optional/manual
+/// overlays as part of their execution identity; pricing must reuse that set
+/// rather than re-inferring attachment from a reshaped loan request.
+#[allow(clippy::too_many_arguments)]
+fn build_job_for_attachment(
+    product: ProductRef,
+    product_ctx: &Value,
+    snapshot: &Snapshot,
+    params: &PricingParams<'_>,
+    loan_term: Option<u32>,
+    unpriced: &mut Vec<UnpricedProduct>,
+    overlays: &OverlayCtx<'_>,
+    attached: Vec<crate::pricing::overlays::AttachedProgram>,
+) -> Option<Job> {
+    let overlay_keys = overlays.overlay_keys;
     let code = product.code.clone();
     let sheet_key = product_ctx
         .get("product")
@@ -454,28 +499,9 @@ fn build_job(
     if rates.is_empty() {
         return reject(product, format!("no prices at lock term {term}"), unpriced);
     }
-    // Per-product overlay filtering (MPE-345): appliesTo matches the loan
-    // type and this product's amortization.
-    let agency = product_ctx
-        .get("product")
-        .and_then(|p| p.get("agency"))
-        .and_then(Value::as_str)
-        .unwrap_or("non-agency");
-    let loan_attached =
-        crate::pricing::overlays::resolve_attachments(product_ctx, snapshot.programs.as_slice());
-    let attached = crate::pricing::overlays::for_product(
-        &loan_attached,
-        product_ctx,
-        amortization,
-        agency,
-        product_ctx
-            .get("product")
-            .and_then(|p| p.get("investor"))
-            .and_then(Value::as_str),
-    );
     let suppressed_groups = crate::pricing::overlays::suppressed_groups(&attached);
     // Overlay-scoped matrices activate only when their declaring program is
-    // attached to this product; every other matrix is always-on.
+    // attached to this exact product variant; every other matrix is always-on.
     let active_overlay_keys: Vec<&str> = attached
         .iter()
         .filter_map(|p| p.spec.pricing.as_ref())
@@ -501,9 +527,6 @@ fn build_job(
                 return false;
             }
             if overlay_keys.iter().any(|k| k == &m.key) {
-                // Overlay-scoped: active only when a program declaring it is
-                // attached to this product (active_overlay_keys derives
-                // exclusively from attached programs).
                 active_overlay_keys.iter().any(|k| *k == m.key)
             } else {
                 true
@@ -536,6 +559,68 @@ fn build_job(
         term,
         rates,
     })
+}
+
+/// Prices one already-assembled product/program/path execution context. This
+/// is the product-search orchestration entry point: the caller supplies the
+/// exact derived facts and variant attachment identity evaluated for
+/// eligibility, so no LOS integration has to reshape the loan or reconstruct
+/// overlays before pricing.
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn price_prepared_candidate(
+    snapshot: &Snapshot,
+    engine: DecisionEngine,
+    product: ProductRef,
+    context: Value,
+    attached: Vec<crate::pricing::overlays::AttachedProgram>,
+    rate: Option<f64>,
+    lock_term_days: Option<u32>,
+    trace: bool,
+) -> Result<PricedProduct, String> {
+    let product_codes = vec![product.code.clone()];
+    let params = PricingParams {
+        products: &product_codes,
+        rate,
+        lock_term_days,
+        trace,
+    };
+    let mut unpriced = Vec::new();
+    let loan_term = context
+        .get("scenario")
+        .and_then(|s| s.get("lockTermDays"))
+        .and_then(Value::as_u64)
+        .map(|v| v as u32);
+    let overlay_keys = crate::pricing::overlays::overlay_matrix_keys(&snapshot.programs);
+    let overlays = OverlayCtx {
+        overlay_keys: &overlay_keys,
+    };
+    let Some(job) = build_job_for_attachment(
+        product,
+        &context,
+        snapshot,
+        &params,
+        loan_term,
+        &mut unpriced,
+        &overlays,
+        attached,
+    ) else {
+        return Err(unpriced
+            .first()
+            .map(|u| u.reason.clone())
+            .unwrap_or_else(|| "pricing inputs unavailable".into()));
+    };
+    let opts = EvaluationSerializedOptions {
+        trace: if trace {
+            EvaluationTraceKind::Default
+        } else {
+            EvaluationTraceKind::None
+        },
+        ..Default::default()
+    };
+    let parent = tracing::Span::current();
+    tokio::task::spawn_blocking(move || price_product(job, engine, opts, parent))
+        .await
+        .map_err(|e| format!("pricing eval task failed: {e}"))
 }
 
 /// Prices one product across its resolved rates. Runs on a spawn_blocking

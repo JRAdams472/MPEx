@@ -3,8 +3,12 @@
 `POST /api/evaluate/product-search` evaluates one common transaction across the
 active catalog without requiring the caller to preselect agency, loan type,
 amortization, exact term, ARM fixed period, or underwriting execution path.
-It is a search/eligibility contract only; selected-product pricing remains on
-`/api/evaluate/pricing` until the pricing phases of the multi-agency plan.
+It can stop at search/eligibility, or it can perform the final
+eligibility-then-pricing orchestration inline: when the optional `pricing`
+object is present, every eligible row (and conditional rows unless disabled)
+is priced with the exact product/program/path context that eligibility
+evaluated. The legacy `/api/evaluate/pricing` endpoint remains available for
+selected-product pricing after an LOS has made its own product choice.
 
 The endpoint is snapshot-scoped and idempotent in the same way as legacy
 evaluation: candidate outcomes depend only on the request body and the resolved
@@ -65,6 +69,11 @@ Phase 1 consumers do not experience a semantic break.
     "byProduct": {"FNMA15": {"loan": {"additionalMonthlyHousingCost": 450}}},
     "byProgram": {"homeReady": {"borrower": {"amiRatio": 75}}}
   },
+  "pricing": {
+    "rate": 6.5,                   // optional pin; omit for every offered rate
+    "lockTermDays": 30,            // optional; scenario/sheet fallback applies
+    "includeConditional": true
+  },
   "asOf": "draft",                 // omitted = latest published/draft-fill; RFC3339 = historic
   "env": "dev",                    // omitted = dev
   "trace": false,
@@ -105,6 +114,12 @@ Phase 1 consumers do not experience a semantic break.
   `executionContext.derived` and row-level `derivedFacts` with source/formula
   provenance. See `docs/product-input-preparation.md` for formulas and explicit
   upstream/reference-data boundaries.
+- `pricing` is optional orchestration, not a reshaped second request. Pinning
+  `rate` is recommended for wide-open shopping because omitting it evaluates
+  every offered rate for every priceable variant and materially increases
+  response size. Conditional rows are priced by default so a shopper can compare
+  economics while collecting missing evidence; set `includeConditional: false`
+  to price only fully eligible rows.
 
 For compatibility, scalar product selectors inside `commonFacts` are lifted out
 rather than treated as catalog-wide facts:
@@ -221,6 +236,25 @@ product/path keys.
           "mandatoryPrograms": ["fnmaHighBalance"],
           "alwaysAppliedPrograms": []
         }
+      },
+      "pricing": {
+        "status": "priced",
+        "variantKey": "FNMA30:du@fnmaHighBalance+homeReady",
+        "product": {"code": "FNMA30", "name": "Fannie Mae 30-Year Fixed"},
+        "rateSheet": "FNMA30",
+        "programs": [
+          {"code": "fnmaHighBalance", "name": "Fannie Mae High Balance", "source": "mandatory"},
+          {"code": "homeReady", "name": "Fannie Mae HomeReady", "source": "variant"}
+        ],
+        "lines": [{
+          "rate": 6.5,
+          "lockTermDays": 30,
+          "basePrice": 99.0,
+          "adjustmentTotal": -0.25,
+          "price": 98.75,
+          "adjustments": [],
+          "costComponents": []
+        }]
       }
     }
   ],
@@ -229,13 +263,22 @@ product/path keys.
     "maxVariantsPerProductPath": 8,
     "truncatedProductPaths": ["FNMA30:du"]
   },
+  "pricingSummary": {"candidates": 7, "priced": 7, "unpriced": 0, "elapsedMs": 5.2},
   "groups": {
     "byProduct": {"FNMA30": ["FNMA30:du@fnmaHighBalance+homeReady"]},
     "byAgency": {"fnma": ["FNMA30:du@fnmaHighBalance+homeReady"]},
+    "byInvestor": {"fannie-mae": ["FNMA30:du@fnmaHighBalance+homeReady"]},
     "byLoanType": {"conventional": ["FNMA30:du@fnmaHighBalance+homeReady"]},
+    "byProductFamily": {"conforming": ["FNMA30:du@fnmaHighBalance+homeReady"]},
     "byAmortization": {"fixed": ["FNMA30:du@fnmaHighBalance+homeReady"]},
     "byTerm": {"360": ["FNMA30:du@fnmaHighBalance+homeReady"]},
-    "byExecutionPath": {"du": ["FNMA30:du@fnmaHighBalance+homeReady"]}
+    "byProgram": {
+      "fnmaHighBalance": ["FNMA30:du@fnmaHighBalance+homeReady"],
+      "homeReady": ["FNMA30:du@fnmaHighBalance+homeReady"]
+    },
+    "byExecutionPath": {"du": ["FNMA30:du@fnmaHighBalance+homeReady"]},
+    "byStrictness": {"conditional": ["FNMA30:du@fnmaHighBalance+homeReady"]},
+    "byStatus": {"conditional": ["FNMA30:du@fnmaHighBalance+homeReady"]}
   }
 }
 ```
@@ -249,9 +292,24 @@ resolver provenance, and v2 rows also carry the exact variant identity
 evaluated. Row-level `assumptions`, `derivedFacts`, and `factOverrides` separate
 shopping hypotheses, computed inputs, and explicit scoped overrides.
 
+Inline `pricing` reuses the exact merged context and exact v2 attachment set;
+it does not re-infer overlays from `scenario.programs`. A priced row therefore
+preserves variant-program economics, mandatory feature layering, derived facts,
+reference-data inputs, matrix activation dimensions, suppression provenance,
+and normalized `costComponents`. If the row cannot be priced (for example the
+pinned rate is not offered), the row carries `pricing.status: "unpriced"` with
+a reason instead of failing the whole search. `pricingSummary` counts the
+priceable candidates and measures the inline pricing fan-out. Result `groups`
+are server-computed row-key indexes for product, agency, investor, loan type,
+product family, amortization, exact term, program, execution path, strictness,
+and eligibility state; clients may additionally filter rows locally on the same
+dimensions without another evaluation.
+
 ### Key stability
 
-Keys are deterministic and suitable for correlating a later pricing call:
+Keys are deterministic and suitable for diagnostics, row selection, and correlating
+a later explicitly selected pricing call when an integration chooses not to use
+inline pricing:
 
 - without an execution path: `<productCode>`
 - with an execution path: `<productCode>:<executionPath>`

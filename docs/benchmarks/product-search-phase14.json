@@ -1,0 +1,117 @@
+{
+  "concurrent": {
+    "batchWallMs": 307.5865,
+    "medianRequestMs": 278.71790000000004,
+    "p95RequestMs": 299.8879,
+    "requests": 4
+  },
+  "responseSize": {
+    "eligibilityOnlyBytes": 142035,
+    "pinnedInlinePricingBytes": 195626,
+    "unpinnedSingleProductBytes": 816881
+  },
+  "scenarios": [
+    {
+      "candidatesEvaluated": 408,
+      "conditional": 0,
+      "eligible": 36,
+      "ineligible": 372,
+      "name": "mixedAgencyConformingRefinanceWideOpen",
+      "pricing": {
+        "candidates": 36,
+        "elapsedMs": 12.770399999999999,
+        "priced": 36,
+        "unpriced": 0
+      },
+      "responseBytes": 1111918,
+      "returnedRows": 408,
+      "wallMs": 353.74519999999995
+    },
+    {
+      "candidatesEvaluated": 64,
+      "conditional": 0,
+      "eligible": 8,
+      "ineligible": 56,
+      "name": "fixedAndArmProgramVariants",
+      "pricing": {
+        "candidates": 8,
+        "elapsedMs": 4.8736,
+        "priced": 8,
+        "unpriced": 0
+      },
+      "responseBytes": 181196,
+      "returnedRows": 64,
+      "wallMs": 58.9525
+    },
+    {
+      "candidatesEvaluated": 60,
+      "conditional": 0,
+      "eligible": 9,
+      "ineligible": 51,
+      "name": "governmentProgramAndPathVariants",
+      "pricing": {
+        "candidates": 9,
+        "elapsedMs": 4.4912,
+        "priced": 9,
+        "unpriced": 0
+      },
+      "responseBytes": 198856,
+      "returnedRows": 60,
+      "wallMs": 110.3982
+    },
+    {
+      "candidatesEvaluated": 3,
+      "conditional": 0,
+      "eligible": 3,
+      "ineligible": 0,
+      "name": "representativeInvestorJumboEconomics",
+      "pricing": {
+        "candidates": 3,
+        "elapsedMs": 1.4243999999999999,
+        "priced": 3,
+        "unpriced": 0
+      },
+      "responseBytes": 23424,
+      "returnedRows": 3,
+      "wallMs": 15.071299999999999
+    }
+  ],
+  "schema": "mpex.product-search-benchmark.v1",
+  "sequential": {
+    "iterations": 5,
+    "medianMs": 59.7028,
+    "minMs": 59.3016,
+    "p95Ms": 60.366499999999995
+  },
+  "snapshotCache": {
+    "coldBytes": 195631,
+    "coldMs": 193.3436,
+    "warmMedianMs": 60.987100000000005,
+    "warmP95Ms": 62.7173
+  },
+  "variantExpansion": {
+    "v1Bytes": 45490,
+    "v1Candidates": 10,
+    "v1Ms": 31.801999999999996,
+    "v2Bytes": 195626,
+    "v2Candidates": 66,
+    "v2Ms": 61.2472
+  },
+  "workload": {
+    "mode": "strict",
+    "notes": "v2 product/path/variant-expanded search with inline exact-context pricing",
+    "perfProducts": [
+      "FNMA30",
+      "FNMA5ARM",
+      "FHLMC30",
+      "FHLMC5ARM",
+      "HVJ30",
+      "HVJ7ARM"
+    ],
+    "pricing": {
+      "lockTermDays": 30,
+      "rate": 6.5
+    },
+    "revision": "draft"
+  }
+}

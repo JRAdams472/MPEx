@@ -51,3 +51,21 @@ test("sandbox: deterministic repeat — same request twice, same prices", async 
     .textContent();
   expect(second).toBe(first);
 });
+
+test("sandbox: wide-open search shows variant pricing evidence", async ({
+  page,
+}) => {
+  await page.goto("/sandbox");
+
+  await page.getByRole("button", { name: /run wide search/i }).click();
+  await expect(page.getByText(/\d+ candidates/).first()).toBeVisible({
+    timeout: 45_000,
+  });
+  await expect(page.getByText(/strictness: conditional/i)).toBeVisible();
+  await expect(page.getByText(/priced in/i).first()).toBeVisible();
+
+  await page.getByRole("button", { name: "Inspect" }).first().click();
+  await expect(page.getByText("Variant and execution evidence")).toBeVisible();
+  await expect(page.getByText("Eligibility status, assumptions, and required inputs")).toBeVisible();
+  await expect(page.getByText("Pricing and cost components")).toBeVisible();
+});
