@@ -572,12 +572,19 @@ mod tests {
         assert_eq!(s.loan.total_dti, Some(36.0));
         assert_eq!(s.loan.housing_expense_ratio, Some(24.0));
         assert_eq!(s.loan.residual_income, Some(2450.0));
+        assert_eq!(s.loan.note_rate, Some(6.375));
+        assert_eq!(s.loan.qualifying_rate, Some(7.0));
+        assert_eq!(s.loan.principal_interest_payment, Some(1875.5));
+        assert_eq!(s.loan.proposed_housing_payment, Some(2350.25));
+        assert_eq!(s.loan.additional_monthly_housing_cost, Some(474.75));
         assert_eq!(s.borrower.minimum_decision_credit_score, Some(720));
         assert_eq!(
             s.borrower.credit_score_source,
             Some(CreditScoreSource::TriMerge)
         );
         assert_eq!(s.borrower.household_income, Some(118000.0));
+        assert_eq!(s.borrower.monthly_income, Some(8200.0));
+        assert_eq!(s.borrower.monthly_debt, Some(725.0));
         assert_eq!(
             s.borrower.va.as_ref().and_then(|v| v.coe_status.clone()),
             Some(VaCoeStatus::Confirmed)
@@ -602,6 +609,18 @@ mod tests {
         );
         assert_eq!(s.transaction.renovation_cost, Some(28000.0));
         assert_eq!(s.transaction.energy_improvement_cost, Some(6500.0));
+        assert_eq!(
+            s.transaction
+                .financed_fees
+                .as_ref()
+                .and_then(|fees| fees.total),
+            Some(6750.0)
+        );
+        assert_eq!(s.reference_data.county_loan_limit, Some(832750.0));
+        assert_eq!(
+            s.reference_data.source.as_deref(),
+            Some("canonical-fixture-resolver")
+        );
         assert_eq!(s.existing_loan.agency, Some(ExistingLoanAgency::Fnma));
         assert_eq!(s.existing_loan.months_seasoned, Some(18));
         assert_eq!(
@@ -631,6 +650,10 @@ mod tests {
             r#"{"transaction":{"temporaryBuydown":{"termMonths":"24"}}}"#,
             r#"{"existingLoan":{"paymentHistory":{"current":"yes"}}}"#,
             r#"{"property":{"ruralEligible":"yes"}}"#,
+            r#"{"loan":{"noteRate":"6.375"}}"#,
+            r#"{"borrower":{"monthlyIncome":"8200"}}"#,
+            r#"{"transaction":{"financedFees":{"total":"6750"}}}"#,
+            r#"{"referenceData":{"countyLoanLimit":"832750"}}"#,
         ] {
             assert!(
                 serde_json::from_str::<LoanScenario>(raw).is_err(),
