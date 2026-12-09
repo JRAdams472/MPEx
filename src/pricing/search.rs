@@ -755,6 +755,11 @@ fn validate_fact_overrides(overrides: &SearchFactOverrides) -> Result<(), AppErr
                     "factOverrides.{scope}.{key} must be an object"
                 )));
             };
+            crate::domain::loan::LoanScenario::parse(value).map_err(|e| {
+                AppError::BadRequest(format!(
+                    "invalid factOverrides.{scope}.{key} loan model: {e}"
+                ))
+            })?;
             for forbidden in ["product", "variant", "derived"] {
                 if obj.contains_key(forbidden) {
                     return Err(AppError::BadRequest(format!(

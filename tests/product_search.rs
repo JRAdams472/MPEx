@@ -29,7 +29,7 @@ async fn app_with_seed(pool: &PgPool) -> Router {
     })
 }
 
-async fn post(app: &Router, uri: &str, body: Value) -> Value {
+async fn post_raw(app: &Router, uri: &str, body: Value) -> (StatusCode, Value) {
     let res = app
         .clone()
         .oneshot(
@@ -46,9 +46,15 @@ async fn post(app: &Router, uri: &str, body: Value) -> Value {
         )
         .await
         .unwrap();
-    assert_eq!(res.status(), StatusCode::OK);
+    let status = res.status();
     let bytes = to_bytes(res.into_body(), usize::MAX).await.unwrap();
-    serde_json::from_slice(&bytes).unwrap()
+    (status, serde_json::from_slice(&bytes).unwrap())
+}
+
+async fn post(app: &Router, uri: &str, body: Value) -> Value {
+    let (status, body) = post_raw(app, uri, body).await;
+    assert_eq!(status, StatusCode::OK);
+    body
 }
 
 fn common_refinance() -> Value {
@@ -1846,31 +1852,26 @@ async fn fact_overrides_cannot_rewrite_search_dimensions() {
     };
     let pool = PgPool::connect(&url).await.unwrap();
     let app = app_with_seed(&pool).await;
-    let mut request = search_request(common_refinance());
-    request["constraints"] = json!({"products": ["FNMA30"], "executionPaths": ["du"]});
-    request["factOverrides"] = json!({
-        "byProduct": {"FNMA30": {"loan": {"termMonths": 180}}}
-    });
-    let response = app
-        .oneshot(
-            Request::builder()
-                .method("POST")
-                .uri("/api/evaluate/product-search")
-                .header("content-type", "application/json")
-                .header(
-                    "authorization",
-                    format!("Bearer {}", testkit::admin_token()),
-                )
-                .body(Body::from(serde_json::to_vec(&request).unwrap()))
-                .unwrap(),
-        )
-        .await
-        .unwrap();
-    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
-    let bytes = to_bytes(response.into_body(), usize::MAX).await.unwrap();
-    let body: Value = serde_json::from_slice(&bytes).unwrap();
-    assert!(body["error"]
-        .as_str()
-        .unwrap_or_default()
-        .contains("termMonths"));
+    for (override_value, expected) in [
+        (json!({"loan": {"termMonths": 180}}), "termMonths"),
+        (
+            json!({"borrower": {"amiRatio": "75"}}),
+            "invalid factOverrides.byProduct.FNMA30 loan model",
+        ),
+    ] {
+        let mut request = search_request(common_refinance());
+        request["constraints"] = json!({"products": ["FNMA30"], "executionPaths": ["du"]});
+        request["factOverrides"] = json!({
+            "byProduct": {"FNMA30": override_value}
+        });
+        let (status, body) = post_raw(&app, "/api/evaluate/product-search", request).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        assert!(
+            body["error"]
+                .as_str()
+                .unwrap_or_default()
+                .contains(expected),
+            "expected {expected} in {body}"
+        );
+    }
 }
