@@ -55,9 +55,15 @@ Phase 1 consumers do not experience a semantic break.
   },
   "underwriting": {
     "byPath": {
-      "du": {"ausRecommendation": "approveEligible"},
-      "lpa": {"ausRecommendation": "accept"}
+      "du": {
+        "result": {"system": "du", "recommendation": "approveEligible", "source": "supplied"}
+      },
+      "lpa": {"ausRecommendation": "accept"} // legacy explicit assumption form
     }
+  },
+  "factOverrides": {
+    "byProduct": {"FNMA15": {"loan": {"additionalMonthlyHousingCost": 450}}},
+    "byProgram": {"homeReady": {"borrower": {"amiRatio": 75}}}
   },
   "asOf": "draft",                 // omitted = latest published/draft-fill; RFC3339 = historic
   "env": "dev",                    // omitted = dev
@@ -83,9 +89,22 @@ Phase 1 consumers do not experience a semantic break.
   and supported execution paths. They are injected separately into each
   candidate's evaluation context.
 - `underwriting.byPath` supplies normalized path-specific outcomes or explicit
-  assumptions. The object for the candidate path is merged into
-  `underwriting`, after which the catalog execution path supplies
-  `underwriting.path`. `path` may not appear inside a `byPath` object.
+  assumptions. The preferred result envelope is
+  `{result: {system?, recommendation, source}}`; `source: "supplied"` is real
+  caller evidence and is not reported as an assumption, while omitted/`assumed`
+  and legacy flat `ausRecommendation` values are explicitly reported as assumed.
+  The object for the candidate path is merged into `underwriting`, after which
+  the catalog execution path supplies `underwriting.path`. `path` may not
+  appear inside a `byPath` object.
+- `factOverrides.byProduct` and `factOverrides.byProgram` merge scenario facts
+  only into the matching product/program candidate. They cannot alter catalog
+  search dimensions (loan type, amortization, exact term, ARM fixed period, or
+  execution path). Applied overrides are echoed in row-level `factOverrides`.
+- Product-scoped input preparation then fills missing generic economic facts
+  without overwriting caller or override values. Derived values are visible in
+  `executionContext.derived` and row-level `derivedFacts` with source/formula
+  provenance. See `docs/product-input-preparation.md` for formulas and explicit
+  upstream/reference-data boundaries.
 
 For compatibility, scalar product selectors inside `commonFacts` are lifted out
 rather than treated as catalog-wide facts:
@@ -223,9 +242,12 @@ product/path keys.
 
 `executionContext` is a compact candidate-context projection: product-derived
 loan dimensions use the canonical nested loan shape (`arm.initialFixedMonths`
-for ARMs), `underwriting` is the actual merged per-path underwriting object,
-`product` carries catalog metadata, and v2 rows also carry the exact variant
-identity evaluated.
+for ARMs), `underwriting` is the actual merged per-path underwriting object
+including `ausResultSource`, `product` carries catalog metadata, `derived`
+contains derived economic facts when present, `referenceData` carries caller
+resolver provenance, and v2 rows also carry the exact variant identity
+evaluated. Row-level `assumptions`, `derivedFacts`, and `factOverrides` separate
+shopping hypotheses, computed inputs, and explicit scoped overrides.
 
 ### Key stability
 

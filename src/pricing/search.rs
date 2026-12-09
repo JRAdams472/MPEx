@@ -68,10 +68,31 @@ pub struct SearchConstraints {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct SearchUnderwriting {
     /// Per-execution-path normalized results or assumptions. Keys are paths
-    /// such as du/lpa/manual/streamline; values merge into the candidate's
+    /// such as du/lpa/manual/streamline/gus; values merge into the candidate's
     /// `underwriting` object before its `path` is set.
     #[serde(default)]
     pub by_path: BTreeMap<String, Value>,
+}
+
+/// Explicit fact overrides for dimensions that cannot be represented as one
+/// catalog-wide scalar. Product overrides apply before derivation. Program
+/// overrides apply only to rows whose evaluated variant/attachment contains
+/// the named program; they cannot influence whether that program attaches.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct SearchFactOverrides {
+    #[serde(default)]
+    pub by_product: BTreeMap<String, Value>,
+    #[serde(default)]
+    pub by_program: BTreeMap<String, Value>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FactOverrideApplication {
+    pub scope: String,
+    pub key: String,
+    pub source: String,
 }
 
 #[derive(Debug, Deserialize)]
@@ -88,6 +109,8 @@ pub struct ProductSearchRequest {
     pub constraints: SearchConstraints,
     #[serde(default)]
     pub underwriting: SearchUnderwriting,
+    #[serde(default)]
+    pub fact_overrides: SearchFactOverrides,
     #[serde(default)]
     pub mode: SearchMode,
     pub as_of: Option<String>,
@@ -272,6 +295,13 @@ pub struct SearchOutcome {
     pub required_inputs: Vec<Value>,
     #[serde(skip_serializing_if = "Vec::is_empty", default)]
     pub assumptions: Vec<SearchAssumption>,
+    /// Product-scoped facts derived before evaluation. These are distinct from
+    /// caller-supplied facts and underwriting assumptions.
+    #[serde(skip_serializing_if = "Vec::is_empty", default)]
+    pub derived_facts: Vec<crate::pricing::derived::DerivedFact>,
+    /// Explicit caller-supplied product/program fact overrides applied to this row.
+    #[serde(skip_serializing_if = "Vec::is_empty", default)]
+    pub fact_overrides: Vec<FactOverrideApplication>,
     #[serde(skip_serializing_if = "Vec::is_empty", default)]
     pub programs: Vec<Value>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -339,6 +369,7 @@ pub async fn evaluate_product_search(
         )));
     }
     validate_underwriting(&req.underwriting)?;
+    validate_fact_overrides(&req.fact_overrides)?;
     if req.constraints.min_term_months.is_some()
         && req.constraints.max_term_months.is_some()
         && req.constraints.min_term_months > req.constraints.max_term_months
@@ -420,11 +451,12 @@ pub async fn evaluate_product_search(
     let mut eval_inputs = Vec::with_capacity(candidates.len());
     let mut eval_meta = Vec::with_capacity(candidates.len());
     for base_candidate in candidates {
-        let (base_context, assumptions) = candidate_context(
+        let (base_context, assumptions, fact_override_applications) = candidate_context(
             &base_ctx,
             &base_candidate.product,
             base_candidate.execution_path.as_deref(),
             &req.underwriting,
+            &req.fact_overrides,
         );
 
         if !v2 {
@@ -441,6 +473,15 @@ pub async fn evaluate_product_search(
                 &base_candidate.product.agency,
                 base_candidate.product.investor.as_deref(),
             );
+            let program_keys: Vec<String> =
+                attached.iter().map(|program| program.key.clone()).collect();
+            let (context, derived_facts, fact_overrides) = finalize_candidate_context(
+                base_context,
+                &base_candidate.product,
+                &program_keys,
+                &req.fact_overrides,
+                fact_override_applications,
+            );
             let product = ProductRef {
                 code: base_candidate.product.code.clone(),
                 name: base_candidate.product.name.clone(),
@@ -448,11 +489,11 @@ pub async fn evaluate_product_search(
             eval_inputs.push(ProductDecisionEval {
                 span_key: base_candidate.key.clone(),
                 base_key: base_candidate.product.eligibility_base.clone(),
-                context: base_context,
+                context,
                 attached,
                 product,
             });
-            eval_meta.push((base_candidate, assumptions));
+            eval_meta.push((base_candidate, assumptions, derived_facts, fact_overrides));
             continue;
         }
 
@@ -506,12 +547,19 @@ pub async fn evaluate_product_search(
             let mut context = base_context.clone();
             context["variant"] = json!({
                 "key": candidate.key,
-                "programSet": program_set,
+                "programSet": program_set.clone(),
                 "optionalPrograms": optional_programs,
                 "mandatoryPrograms": mandatory_programs,
                 "alwaysAppliedPrograms": always_applied_programs,
             });
             let attached = plan.attached_programs();
+            let (context, derived_facts, fact_overrides) = finalize_candidate_context(
+                context,
+                &candidate.product,
+                &program_set,
+                &req.fact_overrides,
+                fact_override_applications.clone(),
+            );
             let product = ProductRef {
                 code: candidate.product.code.clone(),
                 name: candidate.product.name.clone(),
@@ -523,7 +571,12 @@ pub async fn evaluate_product_search(
                 attached,
                 product,
             });
-            eval_meta.push((candidate, assumptions.clone()));
+            eval_meta.push((
+                candidate,
+                assumptions.clone(),
+                derived_facts,
+                fact_overrides,
+            ));
         }
     }
 
@@ -531,11 +584,15 @@ pub async fn evaluate_product_search(
     let evals = evaluate_product_decisions(engine, eval_inputs, req.trace).await;
 
     let mut rows = Vec::new();
-    for (join, (candidate, assumptions)) in evals.into_iter().zip(eval_meta.into_iter()) {
+    for (join, (candidate, assumptions, derived_facts, fact_overrides)) in
+        evals.into_iter().zip(eval_meta.into_iter())
+    {
         let row = match join {
             Ok(output) => outcome_row(
                 candidate,
                 assumptions,
+                derived_facts,
+                fact_overrides,
                 output.outcome,
                 output.attached,
                 output.context,
@@ -544,6 +601,8 @@ pub async fn evaluate_product_search(
             Err(e) => error_row(
                 candidate,
                 assumptions,
+                derived_facts,
+                fact_overrides,
                 json!({
                     "id": "error.evalTask",
                     "message": format!("eval task failed: {e}"),
@@ -635,8 +694,165 @@ fn validate_underwriting(underwriting: &SearchUnderwriting) -> Result<(), AppErr
                 "underwriting.byPath.{path}.path is reserved; the execution-path dimension supplies it"
             )));
         }
+        if obj.contains_key("result") && obj.contains_key("ausRecommendation") {
+            return Err(AppError::BadRequest(format!(
+                "underwriting.byPath.{path} must not mix result.recommendation with legacy flat ausRecommendation"
+            )));
+        }
+        if let Some(result) = obj.get("result") {
+            let Some(result_obj) = result.as_object() else {
+                return Err(AppError::BadRequest(format!(
+                    "underwriting.byPath.{path}.result must be an object"
+                )));
+            };
+            if let Some(source) = result_obj.get("source") {
+                let Some(source) = source.as_str() else {
+                    return Err(AppError::BadRequest(format!(
+                        "underwriting.byPath.{path}.result.source must be a string"
+                    )));
+                };
+                if !matches!(source, "supplied" | "assumed") {
+                    return Err(AppError::BadRequest(format!(
+                        "underwriting.byPath.{path}.result.source must be 'supplied' or 'assumed'"
+                    )));
+                }
+            }
+            if result_obj
+                .get("system")
+                .is_some_and(|value| !value.is_string())
+            {
+                return Err(AppError::BadRequest(format!(
+                    "underwriting.byPath.{path}.result.system must be a string"
+                )));
+            }
+            match result_obj.get("recommendation") {
+                Some(value) if value.as_str().is_some_and(|text| !text.trim().is_empty()) => {}
+                _ => {
+                    return Err(AppError::BadRequest(format!(
+                        "underwriting.byPath.{path}.result.recommendation must be a non-empty string"
+                    )));
+                }
+            }
+        }
     }
     Ok(())
+}
+
+fn validate_fact_overrides(overrides: &SearchFactOverrides) -> Result<(), AppError> {
+    crate::security::pii_guard::check_loan(&serde_json::to_value(overrides).unwrap_or_default())?;
+    for (scope, entries) in [
+        ("byProduct", &overrides.by_product),
+        ("byProgram", &overrides.by_program),
+    ] {
+        for (key, value) in entries {
+            if key.trim().is_empty() {
+                return Err(AppError::BadRequest(format!(
+                    "factOverrides.{scope} keys must be non-empty"
+                )));
+            }
+            let Some(obj) = value.as_object() else {
+                return Err(AppError::BadRequest(format!(
+                    "factOverrides.{scope}.{key} must be an object"
+                )));
+            };
+            crate::domain::loan::LoanScenario::parse(value).map_err(|e| {
+                AppError::BadRequest(format!(
+                    "invalid factOverrides.{scope}.{key} loan model: {e}"
+                ))
+            })?;
+            for forbidden in ["product", "variant", "derived"] {
+                if obj.contains_key(forbidden) {
+                    return Err(AppError::BadRequest(format!(
+                        "factOverrides.{scope}.{key}.{forbidden} is reserved catalog/eval context"
+                    )));
+                }
+            }
+            if let Some(loan) = obj.get("loan").and_then(Value::as_object) {
+                for dimension in ["type", "amortization", "termMonths"] {
+                    if loan.contains_key(dimension) {
+                        return Err(AppError::BadRequest(format!(
+                            "factOverrides.{scope}.{key}.loan.{dimension} is a search constraint, not an override"
+                        )));
+                    }
+                }
+                if loan
+                    .get("arm")
+                    .and_then(Value::as_object)
+                    .is_some_and(|arm| arm.contains_key("initialFixedMonths"))
+                {
+                    return Err(AppError::BadRequest(format!(
+                        "factOverrides.{scope}.{key}.loan.arm.initialFixedMonths is a search constraint, not an override"
+                    )));
+                }
+            }
+            if obj
+                .get("underwriting")
+                .and_then(Value::as_object)
+                .is_some_and(|underwriting| underwriting.contains_key("path"))
+            {
+                return Err(AppError::BadRequest(format!(
+                    "factOverrides.{scope}.{key}.underwriting.path is a search constraint, not an override"
+                )));
+            }
+        }
+    }
+    Ok(())
+}
+
+fn merge_root_objects(target: &mut Value, overlay: &Value) {
+    let Some(overlay_obj) = overlay.as_object() else {
+        return;
+    };
+    for (key, value) in overlay_obj {
+        match (target.get_mut(key), value) {
+            (Some(Value::Object(target_child)), Value::Object(_)) => {
+                merge_objects_value(target_child, value);
+            }
+            _ => {
+                target[key] = value.clone();
+            }
+        }
+    }
+}
+
+fn apply_program_fact_overrides(
+    ctx: &mut Value,
+    program_keys: &[String],
+    overrides: &SearchFactOverrides,
+    applications: &mut Vec<FactOverrideApplication>,
+) {
+    for key in program_keys {
+        if let Some(overlay) = overrides.by_program.get(key) {
+            merge_root_objects(ctx, overlay);
+            applications.push(FactOverrideApplication {
+                scope: "program".into(),
+                key: key.clone(),
+                source: format!("factOverrides.byProgram.{key}"),
+            });
+        }
+    }
+}
+
+fn finalize_candidate_context(
+    mut ctx: Value,
+    product: &SearchProductRow,
+    program_keys: &[String],
+    overrides: &SearchFactOverrides,
+    mut applications: Vec<FactOverrideApplication>,
+) -> (
+    Value,
+    Vec<crate::pricing::derived::DerivedFact>,
+    Vec<FactOverrideApplication>,
+) {
+    apply_program_fact_overrides(&mut ctx, program_keys, overrides, &mut applications);
+    let exact_term_u32 = u32::try_from(product.exact_term()).unwrap_or(1).max(1);
+    let derived_facts = crate::pricing::derived::apply_product_fact_derivations(
+        &mut ctx,
+        exact_term_u32,
+        &product.amortization,
+        &product.interest_only,
+    );
+    (ctx, derived_facts, applications)
 }
 
 /// Lifts legacy scalar product dimensions out of common facts and returns
@@ -807,7 +1023,8 @@ fn candidate_context(
     product: &SearchProductRow,
     execution_path: Option<&str>,
     underwriting: &SearchUnderwriting,
-) -> (Value, Vec<SearchAssumption>) {
+    fact_overrides: &SearchFactOverrides,
+) -> (Value, Vec<SearchAssumption>, Vec<FactOverrideApplication>) {
     let mut ctx = base.clone();
     let exact_term = product.exact_term();
     {
@@ -827,14 +1044,25 @@ fn candidate_context(
         }
     }
 
+    let mut applications = Vec::new();
+    if let Some(overlay) = fact_overrides.by_product.get(&product.code) {
+        merge_root_objects(&mut ctx, overlay);
+        applications.push(FactOverrideApplication {
+            scope: "product".into(),
+            key: product.code.clone(),
+            source: format!("factOverrides.byProduct.{}", product.code),
+        });
+    }
+
     let mut assumptions = Vec::new();
     {
         let underwriting_obj = ensure_object(&mut ctx, "underwriting");
         if let Some(path) = execution_path {
             if let Some(overlay) = underwriting.by_path.get(path) {
-                let source = format!("underwriting.byPath.{path}");
-                collect_assumptions("underwriting", overlay, &source, &mut assumptions);
-                merge_objects_value(underwriting_obj, overlay);
+                let (merge_overlay, mut overlay_assumptions) =
+                    normalize_underwriting_overlay(path, overlay);
+                assumptions.append(&mut overlay_assumptions);
+                merge_objects_value(underwriting_obj, &merge_overlay);
             }
             underwriting_obj.insert("path".into(), json!(path));
         } else {
@@ -864,7 +1092,47 @@ fn candidate_context(
         "investorContentClass": product.investor_content_class,
         "investorOwner": product.investor_owner,
     });
-    (ctx, assumptions)
+    (ctx, assumptions, applications)
+}
+
+/// Normalizes a path-specific underwriting overlay. The preferred shape is
+/// `{result: {recommendation, source, system?}}`; `source: "supplied"` is
+/// caller evidence and therefore not reported as an assumption. Legacy flat
+/// `ausRecommendation` overlays remain accepted and are explicitly marked as
+/// assumed so old integrations can never masquerade as supplied AUS results.
+fn normalize_underwriting_overlay(path: &str, overlay: &Value) -> (Value, Vec<SearchAssumption>) {
+    let source = format!("underwriting.byPath.{path}");
+    let mut merge_overlay = overlay.clone();
+    let mut assumptions = Vec::new();
+
+    if let Some(result) = overlay.get("result").and_then(Value::as_object) {
+        let result_source = result
+            .get("source")
+            .and_then(Value::as_str)
+            .unwrap_or("assumed");
+        if let Some(recommendation) = result.get("recommendation").and_then(Value::as_str) {
+            merge_overlay["ausRecommendation"] = json!(recommendation);
+            merge_overlay["ausResultSource"] = json!(result_source);
+            if result_source == "assumed" {
+                assumptions.push(SearchAssumption {
+                    path: "underwriting.ausRecommendation".into(),
+                    value: json!(recommendation),
+                    source: source.clone(),
+                });
+            }
+        }
+        let mut remainder = overlay.clone();
+        if let Some(obj) = remainder.as_object_mut() {
+            obj.remove("result");
+        }
+        collect_assumptions("underwriting", &remainder, &source, &mut assumptions);
+    } else {
+        collect_assumptions("underwriting", overlay, &source, &mut assumptions);
+        if overlay.get("ausRecommendation").is_some() {
+            merge_overlay["ausResultSource"] = json!("assumed");
+        }
+    }
+    (merge_overlay, assumptions)
 }
 
 fn ensure_object<'a>(value: &'a mut Value, key: &str) -> &'a mut Map<String, Value> {
@@ -906,9 +1174,12 @@ fn collect_assumptions(prefix: &str, value: &Value, source: &str, out: &mut Vec<
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn outcome_row(
     candidate: Candidate,
     assumptions: Vec<SearchAssumption>,
+    derived_facts: Vec<crate::pricing::derived::DerivedFact>,
+    fact_overrides: Vec<FactOverrideApplication>,
     outcome: crate::pricing::eligibility::DecisionOutcome,
     attached: Vec<crate::pricing::overlays::AttachedProgram>,
     context: Value,
@@ -968,6 +1239,8 @@ fn outcome_row(
             search_outcome(
                 candidate,
                 assumptions,
+                derived_facts,
+                fact_overrides,
                 status,
                 hard_reasons,
                 required_inputs,
@@ -976,18 +1249,28 @@ fn outcome_row(
                 value.get("trace").cloned(),
             )
         }
-        Err(err) => error_row(candidate, assumptions, json_reason(&err)),
+        Err(err) => error_row(
+            candidate,
+            assumptions,
+            derived_facts,
+            fact_overrides,
+            json_reason(&err),
+        ),
     }
 }
 
 fn error_row(
     candidate: Candidate,
     assumptions: Vec<SearchAssumption>,
+    derived_facts: Vec<crate::pricing::derived::DerivedFact>,
+    fact_overrides: Vec<FactOverrideApplication>,
     reason: Value,
 ) -> SearchOutcome {
     search_outcome(
         candidate,
         assumptions,
+        derived_facts,
+        fact_overrides,
         SearchOutcomeStatus::Ineligible,
         vec![reason],
         Vec::new(),
@@ -1001,6 +1284,8 @@ fn error_row(
 fn search_outcome(
     candidate: Candidate,
     assumptions: Vec<SearchAssumption>,
+    derived_facts: Vec<crate::pricing::derived::DerivedFact>,
+    fact_overrides: Vec<FactOverrideApplication>,
     status: SearchOutcomeStatus,
     reasons: Vec<Value>,
     required_inputs: Vec<Value>,
@@ -1046,6 +1331,12 @@ fn search_outcome(
     if let Some(variant) = context.get("variant") {
         execution_context["variant"] = variant.clone();
     }
+    if let Some(derived) = context.get("derived") {
+        execution_context["derived"] = derived.clone();
+    }
+    if let Some(reference_data) = context.get("referenceData") {
+        execution_context["referenceData"] = reference_data.clone();
+    }
     SearchOutcome {
         key: candidate.key,
         product: ProductRef {
@@ -1080,6 +1371,8 @@ fn search_outcome(
         reasons,
         required_inputs,
         assumptions,
+        derived_facts,
+        fact_overrides,
         programs,
         variant: candidate.variant,
         execution_context,

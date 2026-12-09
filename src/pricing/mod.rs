@@ -1,4 +1,5 @@
 pub mod curve;
+pub mod derived;
 pub mod eligibility;
 pub mod overlays;
 pub mod pipeline;

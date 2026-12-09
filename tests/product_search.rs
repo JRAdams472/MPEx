@@ -29,7 +29,7 @@ async fn app_with_seed(pool: &PgPool) -> Router {
     })
 }
 
-async fn post(app: &Router, uri: &str, body: Value) -> Value {
+async fn post_raw(app: &Router, uri: &str, body: Value) -> (StatusCode, Value) {
     let res = app
         .clone()
         .oneshot(
@@ -46,9 +46,15 @@ async fn post(app: &Router, uri: &str, body: Value) -> Value {
         )
         .await
         .unwrap();
-    assert_eq!(res.status(), StatusCode::OK);
+    let status = res.status();
     let bytes = to_bytes(res.into_body(), usize::MAX).await.unwrap();
-    serde_json::from_slice(&bytes).unwrap()
+    (status, serde_json::from_slice(&bytes).unwrap())
+}
+
+async fn post(app: &Router, uri: &str, body: Value) -> Value {
+    let (status, body) = post_raw(app, uri, body).await;
+    assert_eq!(status, StatusCode::OK);
+    body
 }
 
 fn common_refinance() -> Value {
@@ -1688,4 +1694,188 @@ async fn harborview_v2_variant_composition_is_deterministic() {
         interest_only["variant"]["mandatoryPrograms"],
         json!(["hvCoreAssumptions", "hvInterestOnlyFeature"])
     );
+}
+
+#[tokio::test]
+async fn product_scoped_derivation_makes_payment_and_dti_term_dependent() {
+    let Ok(url) = std::env::var("DATABASE_URL") else {
+        return;
+    };
+    let pool = PgPool::connect(&url).await.unwrap();
+    let app = app_with_seed(&pool).await;
+    let mut facts = common_refinance();
+    facts["loan"]["amount"] = json!(300000.0);
+    facts["loan"].as_object_mut().unwrap().remove("totalDti");
+    facts["loan"].as_object_mut().unwrap().remove("dti");
+    facts["loan"]["noteRate"] = json!(6.5);
+    facts["loan"]["additionalMonthlyHousingCost"] = json!(400.0);
+    facts["borrower"]["monthlyIncome"] = json!(6500.0);
+    facts["borrower"]["monthlyDebt"] = json!(800.0);
+    facts["referenceData"] = json!({
+        "source": "county-limit-service",
+        "version": "2026-test",
+        "countyLoanLimit": 832750.0
+    });
+    let mut request = search_request(facts);
+    request["constraints"] = json!({"products": ["FNMA30", "FNMA15"], "executionPaths": ["du"]});
+    request["factOverrides"] = json!({
+        "byProduct": {
+            "FNMA15": {"loan": {"additionalMonthlyHousingCost": 600.0}}
+        }
+    });
+    let report = post(&app, "/api/evaluate/product-search", request).await;
+
+    let thirty = outcome(&report, "FNMA30:du").expect("FNMA30 row");
+    let fifteen = outcome(&report, "FNMA15:du").expect("FNMA15 row");
+    let thirty_payment = thirty["executionContext"]["derived"]["principalInterestPayment"]
+        .as_f64()
+        .expect("30y derived payment");
+    let fifteen_payment = fifteen["executionContext"]["derived"]["principalInterestPayment"]
+        .as_f64()
+        .expect("15y derived payment");
+    assert!(fifteen_payment > thirty_payment);
+    let thirty_dti = thirty["executionContext"]["derived"]["totalDti"]
+        .as_f64()
+        .expect("30y derived DTI");
+    let fifteen_dti = fifteen["executionContext"]["derived"]["totalDti"]
+        .as_f64()
+        .expect("15y derived DTI");
+    assert!(fifteen_dti > thirty_dti);
+    assert!(
+        thirty_dti < 50.0,
+        "30y fixture should fit DU ratio boundary: {thirty}"
+    );
+    assert!(
+        fifteen_dti > 50.0,
+        "15y fixture should cross DU ratio boundary: {fifteen}"
+    );
+    assert_eq!(thirty["status"], "eligible", "30y row: {thirty}");
+    assert_eq!(fifteen["status"], "ineligible", "15y row: {fifteen}");
+    assert!(thirty["derivedFacts"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|fact| fact["path"] == "loan.totalDti" && fact["source"] == "derived.totalDti"));
+    assert!(fifteen["factOverrides"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|override_row| override_row["scope"] == "product" && override_row["key"] == "FNMA15"));
+    assert!(thirty["factOverrides"]
+        .as_array()
+        .is_none_or(|overrides| overrides.is_empty()));
+    let fifteen_pi = fifteen["executionContext"]["derived"]["principalInterestPayment"]
+        .as_f64()
+        .unwrap();
+    let fifteen_housing = fifteen["executionContext"]["derived"]["proposedHousingPayment"]
+        .as_f64()
+        .unwrap();
+    assert!((fifteen_housing - fifteen_pi - 600.0).abs() < 0.01);
+    assert_eq!(
+        thirty["executionContext"]["referenceData"]["source"],
+        "county-limit-service"
+    );
+}
+
+#[tokio::test]
+async fn structured_underwriting_results_distinguish_supplied_from_assumed() {
+    let Ok(url) = std::env::var("DATABASE_URL") else {
+        return;
+    };
+    let pool = PgPool::connect(&url).await.unwrap();
+    let app = app_with_seed(&pool).await;
+
+    let mut supplied = search_request(common_refinance());
+    supplied["constraints"] = json!({"products": ["FNMA30"], "executionPaths": ["du"]});
+    supplied["underwriting"]["byPath"]["du"] = json!({
+        "result": {"system": "du", "recommendation": "approveEligible", "source": "supplied"}
+    });
+    let report = post(&app, "/api/evaluate/product-search", supplied).await;
+    let row = outcome(&report, "FNMA30:du").expect("supplied-result row");
+    assert_eq!(
+        row["executionContext"]["underwriting"]["ausResultSource"],
+        "supplied"
+    );
+    assert!(row["assumptions"].as_array().is_none_or(|assumptions| {
+        !assumptions
+            .iter()
+            .any(|assumption| assumption["path"] == "underwriting.ausRecommendation")
+    }));
+
+    let mut assumed = search_request(common_refinance());
+    assumed["constraints"] = json!({"products": ["FNMA30"], "executionPaths": ["du"]});
+    let report = post(&app, "/api/evaluate/product-search", assumed).await;
+    let row = outcome(&report, "FNMA30:du").expect("legacy assumed-result row");
+    assert_eq!(
+        row["executionContext"]["underwriting"]["ausResultSource"],
+        "assumed"
+    );
+    assert!(row["assumptions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|assumption| assumption["path"] == "underwriting.ausRecommendation"));
+}
+
+#[tokio::test]
+async fn program_fact_overrides_apply_only_to_matching_variant_rows() {
+    let Ok(url) = std::env::var("DATABASE_URL") else {
+        return;
+    };
+    let pool = PgPool::connect(&url).await.unwrap();
+    let app = app_with_seed(&pool).await;
+    let mut facts = common_refinance();
+    facts["borrower"]["amiRatio"] = json!(100.0);
+    let mut request = search_request_v2(facts);
+    request["constraints"] = json!({"products": ["FNMA30"], "executionPaths": ["du"]});
+    request["factOverrides"] = json!({
+        "byProgram": {
+            "homeReady": {"borrower": {"amiRatio": 75.0}}
+        }
+    });
+    let report = post(&app, "/api/evaluate/product-search", request).await;
+
+    let baseline = outcome(&report, "FNMA30:du").expect("baseline row");
+    let home_ready = outcome(&report, "FNMA30:du@homeReady").expect("HomeReady row");
+    assert!(baseline["factOverrides"]
+        .as_array()
+        .is_none_or(|overrides| overrides.is_empty()));
+    assert!(home_ready["factOverrides"].as_array().unwrap().iter().any(
+        |override_row| override_row["scope"] == "program" && override_row["key"] == "homeReady"
+    ));
+    assert_eq!(
+        home_ready["status"], "eligible",
+        "program-scoped AMI override must be visible to variant eligibility: {home_ready}"
+    );
+}
+
+#[tokio::test]
+async fn fact_overrides_cannot_rewrite_search_dimensions() {
+    let Ok(url) = std::env::var("DATABASE_URL") else {
+        return;
+    };
+    let pool = PgPool::connect(&url).await.unwrap();
+    let app = app_with_seed(&pool).await;
+    for (override_value, expected) in [
+        (json!({"loan": {"termMonths": 180}}), "termMonths"),
+        (
+            json!({"borrower": {"amiRatio": "75"}}),
+            "invalid factOverrides.byProduct.FNMA30 loan model",
+        ),
+    ] {
+        let mut request = search_request(common_refinance());
+        request["constraints"] = json!({"products": ["FNMA30"], "executionPaths": ["du"]});
+        request["factOverrides"] = json!({
+            "byProduct": {"FNMA30": override_value}
+        });
+        let (status, body) = post_raw(&app, "/api/evaluate/product-search", request).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        assert!(
+            body["error"]
+                .as_str()
+                .unwrap_or_default()
+                .contains(expected),
+            "expected {expected} in {body}"
+        );
+    }
 }
