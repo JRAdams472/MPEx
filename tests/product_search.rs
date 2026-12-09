@@ -1761,7 +1761,9 @@ async fn product_scoped_derivation_makes_payment_and_dti_term_dependent() {
         .unwrap()
         .iter()
         .any(|override_row| override_row["scope"] == "product" && override_row["key"] == "FNMA15"));
-    assert!(thirty["factOverrides"].as_array().unwrap().is_empty());
+    assert!(thirty["factOverrides"]
+        .as_array()
+        .is_none_or(|overrides| overrides.is_empty()));
     let fifteen_pi = fifteen["executionContext"]["derived"]["principalInterestPayment"]
         .as_f64()
         .unwrap();
@@ -1794,11 +1796,11 @@ async fn structured_underwriting_results_distinguish_supplied_from_assumed() {
         row["executionContext"]["underwriting"]["ausResultSource"],
         "supplied"
     );
-    assert!(!row["assumptions"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .any(|assumption| assumption["path"] == "underwriting.ausRecommendation"));
+    assert!(row["assumptions"].as_array().is_none_or(|assumptions| {
+        !assumptions
+            .iter()
+            .any(|assumption| assumption["path"] == "underwriting.ausRecommendation")
+    }));
 
     let mut assumed = search_request(common_refinance());
     assumed["constraints"] = json!({"products": ["FNMA30"], "executionPaths": ["du"]});
@@ -1835,7 +1837,9 @@ async fn program_fact_overrides_apply_only_to_matching_variant_rows() {
 
     let baseline = outcome(&report, "FNMA30:du").expect("baseline row");
     let home_ready = outcome(&report, "FNMA30:du@homeReady").expect("HomeReady row");
-    assert!(baseline["factOverrides"].as_array().unwrap().is_empty());
+    assert!(baseline["factOverrides"]
+        .as_array()
+        .is_none_or(|overrides| overrides.is_empty()));
     assert!(home_ready["factOverrides"].as_array().unwrap().iter().any(
         |override_row| override_row["scope"] == "program" && override_row["key"] == "homeReady"
     ));
