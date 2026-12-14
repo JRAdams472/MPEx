@@ -1,4 +1,4 @@
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use anyhow::Context;
 use sqlx::PgPool;
@@ -7,18 +7,18 @@ use sqlx::PgPool;
 /// Seed scripts must be idempotent upserts so a repeated boot converges the
 /// source-controlled draft catalog instead of preserving stale first-seed bytes.
 pub async fn run(pool: &PgPool, dir: &str) -> anyhow::Result<()> {
-    let dir_path = Path::new(dir);
-    if !dir_path.is_dir() {
-        tracing::debug!(dir, "seed dir absent — skipping");
-        return Ok(());
-    }
-    let mut files: Vec<_> = std::fs::read_dir(dir_path)
-        .with_context(|| format!("read seed dir {dir}"))?
-        .filter_map(Result::ok)
-        .map(|e| e.path())
-        .filter(|p| p.extension().is_some_and(|e| e == "sql"))
-        .collect();
-    files.sort();
+    run_with_excluded_files(pool, dir, &[]).await
+}
+
+/// Like [`run`], but skips exact filenames listed in `excluded_files`. Release
+/// deployments use this to keep development-only identity grants out of the
+/// otherwise source-controlled demo catalog seed.
+pub async fn run_with_excluded_files(
+    pool: &PgPool,
+    dir: &str,
+    excluded_files: &[String],
+) -> anyhow::Result<()> {
+    let files = sql_files(dir, excluded_files)?;
 
     // Tests and local stacked services can invoke seeding concurrently. Serialize
     // those runs inside the target database and keep the catalog atomic; a
@@ -60,6 +60,99 @@ pub async fn run(pool: &PgPool, dir: &str) -> anyhow::Result<()> {
         }
     }
     Ok(())
+}
+
+fn sql_files(dir: &str, excluded_files: &[String]) -> anyhow::Result<Vec<PathBuf>> {
+    let dir_path = Path::new(dir);
+    if !dir_path.is_dir() {
+        tracing::debug!(dir, "seed dir absent — skipping");
+        return Ok(Vec::new());
+    }
+    let mut files: Vec<_> = std::fs::read_dir(dir_path)
+        .with_context(|| format!("read seed dir {dir}"))?
+        .filter_map(Result::ok)
+        .map(|e| e.path())
+        .filter(|p| p.extension().is_some_and(|e| e == "sql"))
+        .filter(|p| {
+            let Some(name) = p.file_name().and_then(|n| n.to_str()) else {
+                return true;
+            };
+            let excluded = excluded_files.iter().any(|excluded| excluded == name);
+            if excluded {
+                tracing::info!(file = %p.display(), "seed file excluded");
+            }
+            !excluded
+        })
+        .collect();
+    files.sort();
+    Ok(files)
+}
+
+/// Insert bootstrap role grants supplied by deployment configuration.
+///
+/// Format: comma-separated `subject_type:subject:role` entries, for example
+/// `email:admin@example.com:admin,email:viewer@example.com:viewer`. This is
+/// intentionally environment input rather than seed SQL so public deployments
+/// can bootstrap their own identities without committing environment-specific
+/// principals or reusing development credentials.
+pub async fn bootstrap_role_grants(pool: &PgPool, spec: &str) -> anyhow::Result<usize> {
+    let grants = parse_bootstrap_grants(spec)?;
+    let mut tx = pool.begin().await?;
+    let mut inserted = 0usize;
+    for (subject_type, subject, role) in &grants {
+        let result = sqlx::query(
+            "INSERT INTO role_grants (subject_type, subject, role, granted_by)
+             VALUES ($1, $2, $3, 'seed-bootstrap-env')
+             ON CONFLICT (subject_type, subject, role) DO NOTHING",
+        )
+        .bind(subject_type)
+        .bind(subject)
+        .bind(role)
+        .execute(&mut *tx)
+        .await?;
+        inserted += result.rows_affected() as usize;
+    }
+    tx.commit().await?;
+    if !grants.is_empty() {
+        tracing::info!(
+            count = grants.len(),
+            inserted,
+            "bootstrap role grants converged"
+        );
+    }
+    Ok(inserted)
+}
+
+fn parse_bootstrap_grants(spec: &str) -> anyhow::Result<Vec<(String, String, String)>> {
+    spec.split(',')
+        .map(str::trim)
+        .filter(|entry| !entry.is_empty())
+        .map(|entry| {
+            let parts: Vec<_> = entry.split(':').collect();
+            if parts.len() != 3 {
+                anyhow::bail!("bootstrap grant must be subject_type:subject:role, got {entry:?}");
+            }
+            let subject_type = parts[0].trim();
+            let subject = parts[1].trim();
+            let role = parts[2].trim();
+            if !matches!(subject_type, "sub" | "email" | "aud") {
+                anyhow::bail!("bootstrap grant subject_type must be sub|email|aud: {entry:?}");
+            }
+            if !matches!(role, "viewer" | "pricer" | "admin" | "auditor" | "service") {
+                anyhow::bail!("bootstrap grant role is invalid: {entry:?}");
+            }
+            if subject.is_empty() || subject.len() > 320 || subject.chars().any(char::is_control) {
+                anyhow::bail!(
+                    "bootstrap grant subject is empty, too long, or control-character-bearing"
+                );
+            }
+            Ok((
+                subject_type.to_string(),
+                subject.to_string(),
+                role.to_string(),
+            ))
+        })
+        .collect()
 }
 
 /// Return artifact identities whose current dev draft differs from the latest
@@ -114,4 +207,53 @@ pub async fn validate_published_convergence(pool: &PgPool) -> anyhow::Result<Vec
     .fetch_all(pool)
     .await?;
     Ok(rows)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{parse_bootstrap_grants, sql_files};
+
+    #[test]
+    fn seed_exclusion_matches_exact_filenames() {
+        let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/seed");
+        let excluded = vec!["002_dev_principals.sql".to_string()];
+        let files = sql_files(dir, &excluded).expect("seed files enumerate");
+        assert!(files.len() >= 10, "expected realistic catalog seed files");
+        assert!(files.iter().all(|path| {
+            path.file_name().and_then(|name| name.to_str()) != Some("002_dev_principals.sql")
+        }));
+        assert!(files.iter().any(|path| {
+            path.file_name().and_then(|name| name.to_str()) == Some("001_demo.sql")
+        }));
+    }
+
+    #[test]
+    fn bootstrap_grant_parser_validates_shape_and_values() {
+        let grants = parse_bootstrap_grants(
+            "email:admin@example.com:admin, email:viewer@example.com:viewer,aud:mpex-svc:service",
+        )
+        .expect("valid bootstrap grants parse");
+        assert_eq!(grants.len(), 3);
+        assert_eq!(
+            grants[0],
+            (
+                "email".to_string(),
+                "admin@example.com".to_string(),
+                "admin".to_string()
+            )
+        );
+
+        for invalid in [
+            "email:admin@example.com",
+            "bad:admin@example.com:admin",
+            "email:admin@example.com:owner",
+            "email::admin",
+            "email:admin@example.com:admin:extra",
+        ] {
+            assert!(
+                parse_bootstrap_grants(invalid).is_err(),
+                "invalid grant unexpectedly parsed: {invalid}"
+            );
+        }
+    }
 }

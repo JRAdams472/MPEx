@@ -38,6 +38,14 @@ source bytes as a fresh database. This never updates immutable published rows;
 when a published row already exists for a key, operators must publish the seed
 change intentionally so history and audit attribution remain explicit.
 
+Production-style one-shot seeding can exclude environment-specific files with
+`SEED_EXCLUDE_FILES` (comma-separated exact filenames). The VPS deployment uses
+that seam to skip `002_dev_principals.sql`, while `SEED_BOOTSTRAP_GRANTS` adds
+operator-specific typed role grants from deployment configuration instead of
+committing production principals to seed SQL. `SEED_AND_EXIT=1` makes the API
+binary run migrations/seeding as a convergence job and exit; steady-state
+services should run without `RUN_SEED`.
+
 For release validation, set `SEED_REQUIRE_PUBLISHED_CONVERGENCE=1` in the seeding
 environment. After seeds run, boot fails if any dev draft decision, matrix,
 rate sheet, or program differs from the latest published row for the same key —

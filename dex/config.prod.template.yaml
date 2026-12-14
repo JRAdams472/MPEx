@@ -1,0 +1,44 @@
+# Production Dex template for the VPS deployment. deploy/render-dex-config.sh
+# replaces the __PLACEHOLDER__ values from .env.prod.local into a private
+# docker volume at container start. Do not commit rendered production config.
+issuer: https://__MPEX_DOMAIN__/dex
+
+storage:
+  type: sqlite3
+  config:
+    file: /var/dex/dex.db
+
+web:
+  http: 0.0.0.0:5556
+
+oauth2:
+  skipApprovalScreen: true
+  grantTypes: ["authorization_code", "refresh_token", "client_credentials"]
+  clientCredentialsEnabled: true
+
+logger:
+  level: info
+  format: json
+
+enablePasswordDB: true
+staticPasswords:
+  # Bcrypt hashes come from the operator-only .env.prod.local. These are not
+  # the weak development identities and must use unique VPS passwords.
+  - email: "__DEX_ADMIN_EMAIL__"
+    hash: "__DEX_ADMIN_PASSWORD_HASH__"
+    username: "admin"
+    userID: "production-admin"
+  - email: "__DEX_VIEWER_EMAIL__"
+    hash: "__DEX_VIEWER_PASSWORD_HASH__"
+    username: "viewer"
+    userID: "production-viewer"
+
+staticClients:
+  - id: mpex-web
+    name: "MPEx Web UI"
+    public: true
+    redirectURIs:
+      - https://__MPEX_DOMAIN__/auth/callback
+  - id: mpex-svc
+    name: "MPEx service account"
+    secretEnv: DEX_MPEX_SVC_SECRET

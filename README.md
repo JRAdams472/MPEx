@@ -111,6 +111,13 @@ Compose interpolates secrets from `.env` and refuses to start without them;
 
 Web UI: http://localhost:3000 · API: http://localhost:8080 (`/healthz`, `/api/health`).
 
+For the synthetic VPS portfolio deployment, use the separate production shape in
+`docker-compose.prod.yml`: either the optional Caddy profile is the only
+published ingress or `web`/`dex` attach to an operator-managed shared proxy
+network; Postgres/API stay on the private container network, one-shot seeding
+excludes development principals, and steady-state services do not reseed.
+Operator setup and firewall validation live in `docs/vps-production-deployment.md`.
+
 ## Security
 
 - **AuthN/Z**: every `/api/*` route (except health) requires an OIDC bearer
@@ -202,7 +209,8 @@ cd clients/web && npm run e2e    # specs in e2e/, auto-starts `next dev`
 - `migrations/` — sqlx migrations
 - `clients/web/` — Next.js admin app
 - `seed/` — lane-tagged demo/platform fixtures plus versioned agency baseline rules content
-- `docs/` — loan model schema, product-search API/performance docs, agency rules/input/golden-scenario catalogs, tenant customization, architecture notes
+- `deploy/` — production ingress/proxy configuration and deployment rendering scripts
+- `docs/` — loan model schema, product-search API/performance docs, agency rules/input/golden-scenario catalogs, tenant customization, VPS deployment, architecture notes
 
 ## Status
 

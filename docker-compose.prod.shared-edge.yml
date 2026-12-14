@@ -1,0 +1,39 @@
+# Optional override for VPSes that already run a shared reverse proxy for
+# multiple applications. Create the external network once, attach the existing
+# proxy to it, and route the MPEx hostname to the aliases below:
+#   mpex-web:3000 for the application
+#   mpex-dex:5556 for /dex/*
+#
+# Usage:
+#   docker network create vps_edge   # once, if absent
+#   docker compose \
+#     -f docker-compose.prod.yml \
+#     -f docker-compose.prod.shared-edge.yml \
+#     --env-file .env.prod.local up -d
+
+services:
+  api:
+    environment:
+      # Fail closed behind an operator-managed proxy whose XFF behavior is
+      # unknown. Operators may opt back into 1 only after verifying that the
+      # shared proxy ignores/replaces client-supplied X-Forwarded-For.
+      RATE_LIMIT_TRUST_XFF: "${RATE_LIMIT_TRUST_XFF:-0}"
+
+  web:
+    networks:
+      internal: {}
+      vps_edge:
+        aliases:
+          - mpex-web
+
+  dex:
+    networks:
+      internal: {}
+      vps_edge:
+        aliases:
+          - mpex-dex
+
+networks:
+  vps_edge:
+    external: true
+    name: ${VPS_EDGE_NETWORK:-vps_edge}
