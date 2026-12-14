@@ -7,10 +7,36 @@ use mpex::{api, config, db, seed, telemetry};
 use tower_http::cors::CorsLayer;
 use tower_http::trace::TraceLayer;
 
+fn env_truthy(name: &str) -> bool {
+    std::env::var(name).is_ok_and(|value| {
+        matches!(
+            value.to_ascii_lowercase().as_str(),
+            "1" | "true" | "yes" | "on"
+        )
+    })
+}
+
+fn csv_env(name: &str) -> Vec<String> {
+    std::env::var(name)
+        .map(|value| {
+            value
+                .split(',')
+                .map(str::trim)
+                .filter(|entry| !entry.is_empty())
+                .map(ToOwned::to_owned)
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
     dotenvy::dotenv().ok();
     let cfg = config::Config::from_env();
+    let seed_and_exit = env_truthy("SEED_AND_EXIT");
+    if seed_and_exit && std::env::var("RUN_SEED").is_err() {
+        anyhow::bail!("SEED_AND_EXIT requires RUN_SEED=1");
+    }
     let telemetry_guard = telemetry::init(&cfg).context("telemetry init")?;
 
     let pool = db::connect(&cfg.database_url).await.context("db connect")?;
@@ -19,7 +45,21 @@ async fn main() -> anyhow::Result<()> {
 
     if std::env::var("RUN_SEED").is_ok() {
         let dir = std::env::var("SEED_DIR").unwrap_or_else(|_| "seed".into());
-        seed::run(&pool, &dir).await.context("seed")?;
+        let excluded = csv_env("SEED_EXCLUDE_FILES");
+        seed::run_with_excluded_files(&pool, &dir, &excluded)
+            .await
+            .context("seed")?;
+        if let Ok(spec) = std::env::var("SEED_BOOTSTRAP_GRANTS") {
+            seed::bootstrap_role_grants(&pool, &spec)
+                .await
+                .context("bootstrap role grants")?;
+        }
+    }
+
+    if seed_and_exit {
+        tracing::info!("seed-and-exit complete");
+        telemetry_guard.shutdown();
+        return Ok(());
     }
 
     let backfill = mpex::rate_index::backfill::backfill_legacy_ladders(&pool)

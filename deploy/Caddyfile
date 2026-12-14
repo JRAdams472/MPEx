@@ -1,0 +1,36 @@
+{
+	# Keep the admin API loopback-only inside the container. It is not published
+	# to the VPS; it exists so compose can healthcheck the live reverse proxy.
+	admin localhost:2019
+	email {$MPEX_TLS_EMAIL}
+}
+
+{$MPEX_DOMAIN} {
+	encode zstd gzip
+	log
+
+	# Caddy's reverse_proxy ignores client-supplied X-Forwarded-* values unless
+	# trusted proxies are configured, then sets them from the direct peer. The
+	# API's per-IP limiter relies on that anti-spoofing behavior; do not add
+	# trusted_proxies here without re-reviewing RATE_LIMIT_TRUST_XFF.
+	@dex path /dex /dex/*
+	handle @dex {
+		reverse_proxy dex:5556
+	}
+
+	handle {
+		reverse_proxy web:3000
+	}
+
+	# HSTS belongs at the TLS terminator. The application already emits the
+	# remaining baseline headers; repeating the non-CSP baseline here also covers
+	# proxy-generated error responses.
+	header {
+		Strict-Transport-Security "max-age=31536000; includeSubDomains"
+		X-Content-Type-Options "nosniff"
+		X-Frame-Options "DENY"
+		Referrer-Policy "no-referrer"
+		Permissions-Policy "camera=(), microphone=(), geolocation=(), payment=()"
+		-Server
+	}
+}

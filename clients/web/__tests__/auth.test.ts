@@ -218,4 +218,12 @@ describe("getSession refresh hardening (MPE-122)", () => {
     expect(opts.maxAge).toBeGreaterThan(500);
     expect(opts.maxAge).toBeLessThanOrEqual(600);
   });
+
+  it("derives the canonical application origin from the OIDC redirect URI", async () => {
+    process.env.OIDC_REDIRECT_URI = "https://mpex.example.com/auth/callback";
+    const { APP_ORIGIN } = await load();
+
+    expect(APP_ORIGIN).toBe("https://mpex.example.com");
+    delete process.env.OIDC_REDIRECT_URI;
+  });
 });

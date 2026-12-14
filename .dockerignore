@@ -3,5 +3,7 @@ node_modules
 .next
 .git
 .env
+.env.local
+.env.*.local
 clients/web/node_modules
 clients/web/.next

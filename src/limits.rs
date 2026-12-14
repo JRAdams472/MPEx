@@ -6,7 +6,7 @@
 //! draw the tighter mutation quota. Env-tunable — RATE_LIMIT_PER_MIN,
 //! RATE_LIMIT_MUTATIONS_PER_MIN, RATE_LIMIT_DISABLE=1, RATE_LIMIT_TRUST_XFF=1.
 //!
-//! X-Forwarded-For is only honored when RATE_LIMIT_TRUST_XFF is set: without
+//! X-Forwarded-For is only honored when RATE_LIMIT_TRUST_XFF is truthy: without
 //! a deployed proxy rewriting it, XFF is attacker-controlled and would let
 //! anyone reset their own bucket. Peer IP comes from `ConnectInfo`.
 
@@ -50,8 +50,8 @@ impl EdgeLimits {
     }
 
     pub fn from_env() -> Option<Arc<Self>> {
-        if std::env::var("RATE_LIMIT_DISABLE").is_ok() {
-            tracing::warn!("RATE_LIMIT_DISABLE set — per-IP limits off");
+        if env_flag("RATE_LIMIT_DISABLE") {
+            tracing::warn!("RATE_LIMIT_DISABLE truthy — per-IP limits off");
             return None;
         }
         Some(Arc::new(
@@ -59,9 +59,20 @@ impl EdgeLimits {
                 env_u32("RATE_LIMIT_PER_MIN", DEFAULT_PER_MIN),
                 env_u32("RATE_LIMIT_MUTATIONS_PER_MIN", DEFAULT_MUTATIONS_PER_MIN),
             )
-            .trust_xff(std::env::var("RATE_LIMIT_TRUST_XFF").is_ok()),
+            .trust_xff(env_flag("RATE_LIMIT_TRUST_XFF")),
         ))
     }
+}
+
+fn env_flag(name: &str) -> bool {
+    std::env::var(name).is_ok_and(|value| flag_truthy(&value))
+}
+
+fn flag_truthy(value: &str) -> bool {
+    matches!(
+        value.to_ascii_lowercase().as_str(),
+        "1" | "true" | "yes" | "on"
+    )
 }
 
 fn nz(v: u32) -> NonZeroU32 {
@@ -146,4 +157,19 @@ pub async fn edge_limit(
 
 fn retry_secs(wait: std::time::Duration) -> u64 {
     wait.as_secs().max(1)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::flag_truthy;
+
+    #[test]
+    fn boolean_env_flags_parse_explicit_truthy_values() {
+        for truthy in ["1", "true", "TRUE", "yes", "on"] {
+            assert!(flag_truthy(truthy), "{truthy} should be truthy");
+        }
+        for falsey in ["", "0", "false", "no", "off", "anything-else"] {
+            assert!(!flag_truthy(falsey), "{falsey} should be falsey");
+        }
+    }
 }

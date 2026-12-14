@@ -1,0 +1,223 @@
+name: mpex-prod
+
+x-logging: &default-logging
+  driver: json-file
+  options:
+    max-size: "10m"
+    max-file: "3"
+
+services:
+  # Render operator-specific Dex configuration into a private volume without
+  # committing domains, email addresses, or bcrypt hashes to git.
+  dex-config:
+    image: postgres:18-alpine
+    restart: "no"
+    network_mode: none
+    environment:
+      MPEX_DOMAIN: ${MPEX_DOMAIN:?set MPEX_DOMAIN in .env.prod.local}
+      DEX_ADMIN_EMAIL: ${DEX_ADMIN_EMAIL:?set DEX_ADMIN_EMAIL in .env.prod.local}
+      DEX_ADMIN_PASSWORD_HASH_B64: ${DEX_ADMIN_PASSWORD_HASH_B64:?set DEX_ADMIN_PASSWORD_HASH_B64 in .env.prod.local}
+      DEX_VIEWER_EMAIL: ${DEX_VIEWER_EMAIL:?set DEX_VIEWER_EMAIL in .env.prod.local}
+      DEX_VIEWER_PASSWORD_HASH_B64: ${DEX_VIEWER_PASSWORD_HASH_B64:?set DEX_VIEWER_PASSWORD_HASH_B64 in .env.prod.local}
+    volumes:
+      - ./deploy/render-dex-config.sh:/render-dex-config.sh:ro
+      - ./dex/config.prod.template.yaml:/config.prod.template.yaml:ro
+      - dex_config:/rendered
+    command: ["sh", "/render-dex-config.sh"]
+    mem_limit: 64m
+    cpus: 0.10
+    logging: *default-logging
+
+  caddy:
+    image: caddy:2.10.2-alpine
+    # Optional self-contained ingress. VPSes with an existing shared reverse
+    # proxy can omit this profile and attach web/dex through the shared-edge
+    # override instead; see docs/vps-production-deployment.md.
+    profiles: ["self-contained"]
+    restart: unless-stopped
+    # The only intentionally published service ports in the production shape.
+    ports:
+      - "${MPEX_HTTP_PORT:-80}:80"
+      - "${MPEX_HTTPS_PORT:-443}:443"
+    environment:
+      MPEX_DOMAIN: ${MPEX_DOMAIN:?set MPEX_DOMAIN in .env.prod.local}
+      MPEX_TLS_EMAIL: ${MPEX_TLS_EMAIL:?set MPEX_TLS_EMAIL in .env.prod.local}
+    volumes:
+      - ./deploy/Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+    networks:
+      edge: {}
+      internal: {}
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:2019/config/ >/dev/null 2>&1"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+    mem_limit: 128m
+    cpus: 0.25
+    logging: *default-logging
+
+  db:
+    image: postgres:18-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: mpex
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env.prod.local}
+      POSTGRES_DB: mpex
+    expose:
+      - "5432"
+    volumes:
+      - pgdata:/var/lib/postgresql
+    networks:
+      internal: {}
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U mpex -d mpex"]
+      interval: 10s
+      timeout: 3s
+      retries: 12
+      start_period: 10s
+    mem_limit: 512m
+    cpus: 1.00
+    logging: *default-logging
+
+  # One-shot convergence job. It applies migrations and source-controlled demo
+  # content, excludes development principal grants, bootstraps the operator's
+  # production role grants from env, then exits. The long-lived api service
+  # starts only after this job has completed successfully and does not reseed.
+  db-seed:
+    image: mpex-api:local
+    restart: "no"
+    environment:
+      DATABASE_URL: postgres://mpex:${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env.prod.local}@db:5432/mpex
+      PORT: "8080"
+      RUST_LOG: info,mpex=info
+      RUN_SEED: "1"
+      SEED_AND_EXIT: "1"
+      SEED_DIR: /seed
+      SEED_EXCLUDE_FILES: 002_dev_principals.sql
+      SEED_BOOTSTRAP_GRANTS: email:${DEX_ADMIN_EMAIL:?set DEX_ADMIN_EMAIL in .env.prod.local}:admin,email:${DEX_VIEWER_EMAIL:?set DEX_VIEWER_EMAIL in .env.prod.local}:viewer,aud:mpex-svc:service
+    volumes:
+      - ./seed:/seed:ro
+    networks:
+      internal: {}
+    depends_on:
+      db:
+        condition: service_healthy
+    mem_limit: 512m
+    cpus: 0.50
+    logging: *default-logging
+
+  api:
+    build: .
+    image: mpex-api:local
+    restart: unless-stopped
+    environment:
+      DATABASE_URL: postgres://mpex:${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env.prod.local}@db:5432/mpex
+      PORT: "8080"
+      RUST_LOG: info,mpex=info,tower_http=info
+      CORS_ORIGIN: https://${MPEX_DOMAIN:?set MPEX_DOMAIN in .env.prod.local}
+      OIDC_ISSUER: https://${MPEX_DOMAIN:?set MPEX_DOMAIN in .env.prod.local}/dex
+      OIDC_AUDIENCE: mpex-api,mpex-web,mpex-svc
+      OIDC_JWKS_URL: http://dex:5556/dex/keys
+      RATE_INDEX_URL: ${RATE_INDEX_URL:-https://www.mortgagenewsdaily.com/mortgage-rates/mnd}
+      RATE_INDEX_TIMEOUT_SECS: "15"
+      RATE_INDEX_DAILY_AT: "${RATE_INDEX_DAILY_AT:-14:00}"
+      RATE_LIMIT_PER_MIN: "${RATE_LIMIT_PER_MIN:-120}"
+      RATE_LIMIT_MUTATIONS_PER_MIN: "${RATE_LIMIT_MUTATIONS_PER_MIN:-30}"
+      # Safe for the bundled direct Caddy ingress, which ignores and replaces
+      # client-supplied XFF. External-proxy deployments may override this to 0
+      # when their proxy does not provide the same anti-spoofing guarantee.
+      RATE_LIMIT_TRUST_XFF: "${RATE_LIMIT_TRUST_XFF:-1}"
+    expose:
+      - "8080"
+    networks:
+      internal: {}
+    depends_on:
+      db-seed:
+        condition: service_completed_successfully
+      dex:
+        condition: service_healthy
+    healthcheck:
+      test: >-
+        bash -c "exec 3<>/dev/tcp/127.0.0.1/8080 && printf 'GET /healthz HTTP/1.0\r\nHost: localhost\r\n\r\n' >&3 && grep -q '200 OK' <&3"
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 20s
+    mem_limit: 768m
+    cpus: 1.00
+    logging: *default-logging
+
+  dex:
+    image: dexidp/dex:v2.46.0
+    restart: unless-stopped
+    command: ["dex", "serve", "/etc/dex/config.yaml"]
+    environment:
+      DEX_MPEX_SVC_SECRET: ${DEX_MPEX_SVC_SECRET:?set DEX_MPEX_SVC_SECRET in .env.prod.local}
+      DEX_CLIENT_CREDENTIAL_GRANT_ENABLED_BY_DEFAULT: "true"
+    expose:
+      - "5556"
+    volumes:
+      - dex_config:/etc/dex:ro
+      - dexdata:/var/dex
+    networks:
+      internal: {}
+    depends_on:
+      dex-config:
+        condition: service_completed_successfully
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:5556/dex/healthz >/dev/null 2>&1"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+    mem_limit: 128m
+    cpus: 0.25
+    logging: *default-logging
+
+  web:
+    build: clients/web
+    image: mpex-web:local
+    restart: unless-stopped
+    environment:
+      API_URL: http://api:8080
+      OIDC_ISSUER: https://${MPEX_DOMAIN:?set MPEX_DOMAIN in .env.prod.local}/dex
+      OIDC_TOKEN_URL: http://dex:5556/dex/token
+      OIDC_CLIENT_ID: mpex-web
+      OIDC_REDIRECT_URI: https://${MPEX_DOMAIN:?set MPEX_DOMAIN in .env.prod.local}/auth/callback
+      SESSION_SECRET: ${SESSION_SECRET:?set SESSION_SECRET in .env.prod.local}
+      SESSION_SECURE: "1"
+    expose:
+      - "3000"
+    networks:
+      internal: {}
+    depends_on:
+      api:
+        condition: service_healthy
+      dex:
+        condition: service_healthy
+    healthcheck:
+      test: >-
+        node -e "fetch('http://127.0.0.1:3000/auth/me').then(r=>process.exit(r.status<500?0:1)).catch(()=>process.exit(1))"
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 20s
+    mem_limit: 384m
+    cpus: 0.50
+    logging: *default-logging
+
+networks:
+  edge:
+    driver: bridge
+  internal:
+    driver: bridge
+
+volumes:
+  pgdata:
+  dexdata:
+  dex_config:
+  caddy_data:
+  caddy_config:

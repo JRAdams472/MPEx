@@ -6,9 +6,10 @@ environment and rotate what rotates.
 
 ## Secrets
 
-Tracked files contain **no secret values** — `docker-compose.yml` interpolates
-`${VAR:?}` from `.env` (gitignored), and `.env.example` ships placeholders
-only. Compose fails closed on any unset secret.
+Tracked files contain **no secret values** — development `docker-compose.yml`
+interpolates `${VAR:?}` from `.env` (gitignored), the VPS production compose
+interpolates `.env.prod.local` (also gitignored), and the env examples ship
+placeholders only. Compose fails closed on any unset secret.
 
 | Secret | Used by | Notes |
 |---|---|---|
@@ -19,19 +20,22 @@ only. Compose fails closed on any unset secret.
 | `SESSION_MAX_AGE_S` | `web` | Session-cookie ceiling (default 43200 = 12h); the cookie is further bounded by the refresh grant's expiry when the IdP exposes it. |
 | `SEQ_ADMIN_PASSWORD_HASH` | `seq` | First-boot admin seed (`SEQ_FIRSTRUN_*`) — salted hash, not plaintext: `echo 'pw' \| docker run --rm -i datalust/seq config hash`. |
 | `SEQ_API_KEY` | `api` | Seq ingest key, `x-seq-apikey` header. Create after first boot. |
+| `DEX_*_PASSWORD_HASH_B64` | production `dex-config` | Base64-encoded bcrypt password hash. Encoding is required because bcrypt `$` characters are compose interpolation syntax; the plaintext password is never stored in compose config. |
 
 - **Local dev**: `cp .env.example .env`, fill values, `docker compose up --build`.
 - **CI**: generates all secrets per run (`openssl rand -hex`) — nothing static
   in `ci.yml` either.
-- **Production**: inject via your secret manager (k8s secrets, SSM, Vault) as
-  env vars — same names. Never bake into images or files.
+- **VPS production**: copy `.env.prod.example` to `.env.prod.local`, fill unique
+  values, and keep the file operator-only (`docs/vps-production-deployment.md`).
+  For a larger platform, inject the same names through the secret manager as
+  env vars. Never bake secrets into images or tracked files.
 
 ## TLS
 
 | Env | Termination |
 |---|---|
 | **dev** | Plain HTTP on loopback only (`localhost`). No TLS — nothing leaves the host. |
-| **prod** | TLS at the reverse proxy / ingress (nginx, ALB, Traefik). API and web stay HTTP behind it. Set `SESSION_SECURE=1` (Secure cookies), point `CORS_ORIGIN`/`OIDC_ISSUER`/`OIDC_REDIRECT_URI`/`SEQ_URL` at `https://` endpoints. |
+| **prod** | TLS at the reverse proxy / ingress. The VPS compose shape uses Caddy (`deploy/Caddyfile`); nginx/ALB/Traefik or another real IdP remain possible larger-platform alternatives. API and web stay HTTP behind it. Set `SESSION_SECURE=1` (Secure cookies) and point `CORS_ORIGIN`/`OIDC_ISSUER`/`OIDC_REDIRECT_URI` at `https://` endpoints. |
 
 - **HSTS** belongs at the terminator — set `Strict-Transport-Security:
   max-age=31536000; includeSubDomains` in the proxy config, not in the app
@@ -43,8 +47,12 @@ only. Compose fails closed on any unset secret.
 
 Dev runs Dex (`dex/config.dev.yaml`) — auth-code+PKCE for the UI
 (`mpex-web`, public client), client-credentials for machines (`mpex-svc`,
-`mpex-ci`; requires dex ≥ v2.46.0 for `clientCredentialsEnabled`). Production
-repoints `OIDC_ISSUER`/`OIDC_JWKS_URL` at the real IdP — no code changes.
+`mpex-ci`; requires dex ≥ v2.46.0 for `clientCredentialsEnabled`). The VPS
+compose path renders a separate hardened Dex config from
+`dex/config.prod.template.yaml`: persistent SQLite storage, HTTPS issuer,
+operator-supplied users, no `mpex-ci` client, and no development credential
+pattern. A larger production platform can instead repoint
+`OIDC_ISSUER`/`OIDC_JWKS_URL` at a real external IdP — no code changes.
 
 - `OIDC_AUDIENCE` = comma-separated **client IDs**, not a resource indicator —
   Dex stamps `aud` with the client_id. List every registered client that may
@@ -52,7 +60,8 @@ repoints `OIDC_ISSUER`/`OIDC_JWKS_URL` at the real IdP — no code changes.
 - Roles resolve from `role_grants` keyed by **typed** subject
   (`subject_type` `sub`/`email`/`aud`): humans by `email`, machines by `aud`
   (client_id), plus `sub`. Seed file `seed/002_dev_principals.sql` is the dev
-  example. Grant and revoke without SQL via the admin-gated surface
+  example; VPS seeding explicitly excludes it and uses environment-supplied
+  `SEED_BOOTSTRAP_GRANTS` instead. Grant and revoke without SQL via the admin-gated surface
   (`GET`/`PUT /api/admin/grants`, `DELETE /api/admin/grants/{id}`); mutations
   write attributed `grant.put`/`grant.delete` audit rows in-transaction,
   take effect on the caller's next request on the same instance (other
@@ -81,7 +90,7 @@ docker exec mpex-seq-1 seqcli apikey create -t mpex-ingest \
 | `POSTGRES_PASSWORD` | `ALTER ROLE mpex WITH PASSWORD '…'`, update `.env`, recreate `api`/`db`. |
 | `SEQ_API_KEY` | Create a new key, update `.env`, restart `api`, revoke the old key in Seq. |
 | OIDC signing keys | IdP-side rotation only — the validator refreshes JWKS automatically on unknown `kid`. |
-| Dex user passwords | `dex/config.dev.yaml` holds bcrypt hashes — regenerate with a bcrypt tool and restart dex (dev only). |
+| Dex user passwords | Dev: regenerate bcrypt hashes in `dex/config.dev.yaml` and restart dex. VPS: generate a fresh bcrypt hash, base64-encode it in `.env.prod.local`, re-render/recreate `dex-config`/`dex` as documented in `docs/vps-production-deployment.md`, and revoke any replaced grants/sessions intentionally. |
 
 ## Edge hardening
 
@@ -100,6 +109,8 @@ docker exec mpex-seq-1 seqcli apikey create -t mpex-ingest \
   `{key}` `^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$`, publication label ≤ 200 chars,
   expression ≤ 64 KiB, serialized spec/jdm ≤ 1 MiB.
 - `RATE_LIMIT_DISABLE=1` turns limits off (local dev escape hatch — never prod).
+  Boolean flags use truthy values `1`/`true`/`yes`/`on`; `0`/empty values are
+  false rather than being enabled merely because the variable is present.
 
 ## Rate-index import
 

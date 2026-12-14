@@ -15,6 +15,10 @@ const TOKEN_URL = process.env.OIDC_TOKEN_URL ?? `${ISSUER}/token`;
 export const CLIENT_ID = process.env.OIDC_CLIENT_ID ?? "mpex-web";
 export const REDIRECT_URI =
   process.env.OIDC_REDIRECT_URI ?? "http://localhost:3000/auth/callback";
+/** Browser-visible application origin. Auth redirects use this canonical
+ *  public URL rather than the container-facing request origin behind a
+ *  reverse proxy. */
+export const APP_ORIGIN = new URL(REDIRECT_URI).origin;
 const SECURE = process.env.SESSION_SECURE === "1";
 // No fallback: a compiled-in default would let anyone forge session JWEs.
 // Evaluated lazily so `next build` (which imports this module) never throws.

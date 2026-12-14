@@ -1,0 +1,11 @@
+node_modules
+.next
+coverage
+playwright-report
+test-results
+e2e/.auth
+.env
+.env.local
+.env.*.local
+Dockerfile
+.dockerignore
