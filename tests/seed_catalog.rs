@@ -437,16 +437,27 @@ async fn seeded_catalog_prevalidation_is_valid_source_traceable_and_mirrored() {
         return;
     };
 
+    // Exact seed-owned inventory: reseeding must never stamp catalog evidence
+    // onto tenant or test products, and adding a government product without its
+    // prevalidation evidence must fail here rather than silently gap coverage.
     let products: Vec<(String, String, serde_json::Value)> = sqlx::query_as(
         "SELECT code, eligibility_base, prevalidation FROM products
-         WHERE prevalidation IS NOT NULL ORDER BY code",
+         WHERE prevalidation IS NOT NULL AND catalog_lane = 'live' ORDER BY code",
     )
     .fetch_all(&pool)
     .await
     .unwrap();
-    assert!(
-        products.len() >= 10,
-        "government catalog products should carry seeded prevalidation metadata"
+    let expected = [
+        "FHA10ARM", "FHA15", "FHA1ARM", "FHA30", "FHA3ARM", "FHA5ARM", "FHA7ARM", "USDA30",
+        "VA10ARM", "VA15", "VA1ARM", "VA30", "VA3ARM", "VA5ARM", "VA7ARM",
+    ];
+    let actual = products
+        .iter()
+        .map(|(code, _, _)| code.as_str())
+        .collect::<Vec<_>>();
+    assert_eq!(
+        actual, expected,
+        "seeded live-lane prevalidation inventory must exactly match the governed government catalog"
     );
     for (code, base_key, raw) in products {
         let owner = format!("product:{code}");
