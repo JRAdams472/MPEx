@@ -14,8 +14,8 @@ use zen_engine::{DecisionEngine, EvaluationSerializedOptions};
 
 use crate::error::AppError;
 use crate::pricing::eligibility::{
-    evaluate_product_decisions, json_reason, normalize_reason, EvalRevision, ProductDecisionEval,
-    ProductRef,
+    decision_share_key, evaluate_product_decisions, json_reason, normalize_reason, EvalRevision,
+    ProductDecisionEval, ProductRef,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
@@ -358,6 +358,17 @@ pub struct SearchSummary {
     pub products_scanned: usize,
     pub products_excluded: usize,
     pub candidates_evaluated: usize,
+    /// Composed base+product eligibility evaluations actually executed after
+    /// conservative pre-overlay sharing. This is the scaling counterpart to
+    /// `candidates_evaluated`, which remains the expanded-row count.
+    pub main_eval_invocations: usize,
+    /// Additional expanded rows served by an already-evaluated shareable input.
+    pub sharing_hits: usize,
+    /// First evaluations of distinct shareable inputs.
+    pub sharing_misses: usize,
+    /// Rows evaluated without reuse because tracing was requested or static
+    /// dependency analysis could not prove outcome sharing safe.
+    pub unshared_rows: usize,
     pub eligible: usize,
     pub conditional: usize,
     pub ineligible: usize,
@@ -526,12 +537,19 @@ pub async fn evaluate_product_search(
                 code: base_candidate.product.code.clone(),
                 name: base_candidate.product.name.clone(),
             };
+            let share_key = decision_share_key(
+                snapshot,
+                base_candidate.product.eligibility_base.as_deref(),
+                &product.code,
+                &context,
+            );
             eval_inputs.push(ProductDecisionEval {
                 span_key: base_candidate.key.clone(),
                 base_key: base_candidate.product.eligibility_base.clone(),
                 context,
                 attached,
                 product,
+                share_key,
             });
             eval_meta.push((base_candidate, assumptions, derived_facts, fact_overrides));
             continue;
@@ -604,12 +622,19 @@ pub async fn evaluate_product_search(
                 code: candidate.product.code.clone(),
                 name: candidate.product.name.clone(),
             };
+            let share_key = decision_share_key(
+                snapshot,
+                candidate.product.eligibility_base.as_deref(),
+                &product.code,
+                &context,
+            );
             eval_inputs.push(ProductDecisionEval {
                 span_key: candidate.key.clone(),
                 base_key: candidate.product.eligibility_base.clone(),
                 context,
                 attached,
                 product,
+                share_key,
             });
             eval_meta.push((
                 candidate,
@@ -621,7 +646,9 @@ pub async fn evaluate_product_search(
     }
 
     tracing::Span::current().record("candidates", eval_inputs.len());
-    let evals = evaluate_product_decisions(engine.clone(), eval_inputs, req.trace).await;
+    let eval_batch = evaluate_product_decisions(engine.clone(), eval_inputs, req.trace).await;
+    let evals = eval_batch.results;
+    let eval_stats = eval_batch.stats;
 
     let mut rows = Vec::new();
     let mut pricing_inputs = Vec::new();
@@ -776,6 +803,10 @@ pub async fn evaluate_product_search(
             products_scanned: products.len(),
             products_excluded,
             candidates_evaluated,
+            main_eval_invocations: eval_stats.main_eval_invocations,
+            sharing_hits: eval_stats.sharing_hits,
+            sharing_misses: eval_stats.sharing_misses,
+            unshared_rows: eval_stats.unshared_rows,
             eligible: eligible_count,
             conditional: conditional_count,
             ineligible: ineligible_count,

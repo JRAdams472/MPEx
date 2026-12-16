@@ -63,6 +63,15 @@ pub struct Snapshot {
     /// Program overlays keyed by artifact key — pure data, evaluated in the
     /// pipeline (attachment/suppression), never entering the JDM loader.
     pub programs: Vec<ProgramMeta>,
+    /// Static dependency profiles for the exact post-override JDM entries in
+    /// this snapshot. Product search uses these to omit only candidate-volatile
+    /// fields the composed decisions cannot observe.
+    pub decision_dependencies:
+        HashMap<String, crate::rules::dependencies::DecisionDependencyProfile>,
+    /// Content identity for each loader entry after overrides. Equal artifact
+    /// bytes can share outcomes across investor/catalog key names; differing
+    /// bytes can never do so merely because their keys happen to match shape.
+    pub decision_content_hashes: HashMap<String, String>,
 }
 
 pub struct SnapshotStore {
@@ -747,6 +756,19 @@ impl SnapshotStore {
         // keys whose bytes changed recompile. Runs after every raw add so
         // schema resolution sees the same full-catalog view zen's
         // `prepared()` would.
+        let decision_dependencies = loader_entries
+            .iter()
+            .map(|(key, jdm)| {
+                (
+                    key.clone(),
+                    crate::rules::dependencies::analyze_decision_jdm(jdm),
+                )
+            })
+            .collect();
+        let decision_content_hashes = loader_entries
+            .iter()
+            .map(|(key, jdm)| (key.clone(), crate::audit::content_hash(jdm)))
+            .collect();
         let decision_count = loader_entries.len() - expressions;
         let dyn_loader: DynamicLoader = mem.clone();
         for (key, jdm) in loader_entries {
@@ -763,6 +785,8 @@ impl SnapshotStore {
             rate_sheets,
             matrices,
             programs,
+            decision_dependencies,
+            decision_content_hashes,
         };
         tracing::Span::current()
             .record("decisions", decision_count)

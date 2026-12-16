@@ -1,4 +1,5 @@
 pub mod compile_cache;
+pub mod dependencies;
 pub mod loader;
 pub mod matrix;
 pub mod overrides;

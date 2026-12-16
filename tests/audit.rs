@@ -642,6 +642,22 @@ async fn verify_full_param_catches_pre_checkpoint_tamper() {
     let app = make_app(&pool);
     let admin = testkit::admin_token();
 
+    // This test must not depend on another parallel test happening to write
+    // audit rows first. Two self-contained mutations guarantee both an older
+    // row to tamper with and a later row that can become the checkpoint.
+    let key = "audit-fullprecheck.decision";
+    for _ in 0..2 {
+        let (status, body) = call(
+            &app,
+            "PUT",
+            &format!("/api/decisions/{key}"),
+            Some(&admin),
+            Some(json!({ "kind": "shared", "jdm": test_jdm() })),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+    }
+
     let ok = mpex::audit::verify_chain(&pool).await.unwrap();
     assert!(ok.ok, "{ok:?}");
     let w: i64 = sqlx::query_scalar(
@@ -713,4 +729,11 @@ async fn verify_full_param_catches_pre_checkpoint_tamper() {
     assert_eq!(status, StatusCode::OK, "{body}");
     assert_eq!(body["ok"], json!(true), "{body}");
     assert_eq!(body["scope"], json!("full"), "{body}");
+
+    sqlx::query(
+        "DELETE FROM decisions WHERE key = 'audit-fullprecheck.decision' AND status = 'draft'",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
 }

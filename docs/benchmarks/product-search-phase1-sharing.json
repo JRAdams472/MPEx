@@ -1,0 +1,141 @@
+{
+  "concurrent": {
+    "batchWallMs": 335.24920000000003,
+    "medianRequestMs": 242.02190000000002,
+    "p95RequestMs": 331.6023,
+    "requests": 4
+  },
+  "responseSize": {
+    "eligibilityOnlyBytes": 142113,
+    "pinnedInlinePricingBytes": 195706,
+    "unpinnedSingleProductBytes": 816944
+  },
+  "scenarios": [
+    {
+      "candidatesEvaluated": 408,
+      "conditional": 0,
+      "eligible": 36,
+      "ineligible": 372,
+      "mainEvalInvocations": 63,
+      "name": "mixedAgencyConformingRefinanceWideOpen",
+      "pricing": {
+        "candidates": 36,
+        "elapsedMs": 12.6201,
+        "priced": 36,
+        "unpriced": 0
+      },
+      "responseBytes": 1111990,
+      "returnedRows": 408,
+      "sharingHits": 345,
+      "sharingMisses": 63,
+      "unsharedRows": 0,
+      "wallMs": 371.1135
+    },
+    {
+      "candidatesEvaluated": 64,
+      "conditional": 0,
+      "eligible": 8,
+      "ineligible": 56,
+      "mainEvalInvocations": 8,
+      "name": "fixedAndArmProgramVariants",
+      "pricing": {
+        "candidates": 8,
+        "elapsedMs": 4.3894,
+        "priced": 8,
+        "unpriced": 0
+      },
+      "responseBytes": 181272,
+      "returnedRows": 64,
+      "sharingHits": 56,
+      "sharingMisses": 8,
+      "unsharedRows": 0,
+      "wallMs": 61.335800000000006
+    },
+    {
+      "candidatesEvaluated": 60,
+      "conditional": 0,
+      "eligible": 9,
+      "ineligible": 51,
+      "mainEvalInvocations": 11,
+      "name": "governmentProgramAndPathVariants",
+      "pricing": {
+        "candidates": 9,
+        "elapsedMs": 4.311,
+        "priced": 9,
+        "unpriced": 0
+      },
+      "responseBytes": 198927,
+      "returnedRows": 60,
+      "sharingHits": 49,
+      "sharingMisses": 11,
+      "unsharedRows": 0,
+      "wallMs": 110.4139
+    },
+    {
+      "candidatesEvaluated": 3,
+      "conditional": 0,
+      "eligible": 3,
+      "ineligible": 0,
+      "mainEvalInvocations": 3,
+      "name": "representativeInvestorJumboEconomics",
+      "pricing": {
+        "candidates": 3,
+        "elapsedMs": 1.4338,
+        "priced": 3,
+        "unpriced": 0
+      },
+      "responseBytes": 23484,
+      "returnedRows": 3,
+      "sharingHits": 0,
+      "sharingMisses": 3,
+      "unsharedRows": 0,
+      "wallMs": 15.4735
+    }
+  ],
+  "schema": "mpex.product-search-benchmark.v1",
+  "sequential": {
+    "iterations": 5,
+    "medianMs": 62.78549999999999,
+    "minMs": 61.0755,
+    "p95Ms": 63.52289999999999
+  },
+  "snapshotCache": {
+    "coldBytes": 195705,
+    "coldMs": 249.1211,
+    "warmMedianMs": 62.0892,
+    "warmP95Ms": 62.848699999999994
+  },
+  "variantExpansion": {
+    "v1Bytes": 45579,
+    "v1Candidates": 10,
+    "v1MainEvalInvocations": 10,
+    "v1Ms": 33.7322,
+    "v1SharingHits": 0,
+    "v1SharingMisses": 10,
+    "v1UnsharedRows": 0,
+    "v2Bytes": 195706,
+    "v2Candidates": 66,
+    "v2MainEvalInvocations": 10,
+    "v2Ms": 62.92209999999999,
+    "v2SharingHits": 56,
+    "v2SharingMisses": 10,
+    "v2UnsharedRows": 0
+  },
+  "workload": {
+    "mode": "strict",
+    "notes": "v2 product/path/variant-expanded search with inline exact-context pricing",
+    "perfProducts": [
+      "FNMA30",
+      "FNMA5ARM",
+      "FHLMC30",
+      "FHLMC5ARM",
+      "HVJ30",
+      "HVJ7ARM"
+    ],
+    "pricing": {
+      "lockTermDays": 30,
+      "rate": 6.5
+    },
+    "revision": "draft"
+  }
+}

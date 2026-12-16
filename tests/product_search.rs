@@ -260,6 +260,42 @@ async fn wide_open_refinance_search_spans_agencies_and_execution_paths() {
 }
 
 #[tokio::test]
+async fn v2_variant_expansion_reports_pre_overlay_sharing_instrumentation() {
+    let Ok(url) = std::env::var("DATABASE_URL") else {
+        return;
+    };
+    let pool = PgPool::connect(&url).await.unwrap();
+    let app = app_with_seed(&pool).await;
+    let report = post(
+        &app,
+        "/api/evaluate/product-search",
+        search_request_v2(common_refinance()),
+    )
+    .await;
+
+    let candidates = report["summary"]["candidatesEvaluated"].as_u64().unwrap();
+    let invocations = report["summary"]["mainEvalInvocations"].as_u64().unwrap();
+    let hits = report["summary"]["sharingHits"].as_u64().unwrap();
+    let misses = report["summary"]["sharingMisses"].as_u64().unwrap();
+    let unshared = report["summary"]["unsharedRows"].as_u64().unwrap();
+
+    assert!(
+        candidates >= 100,
+        "wide-open v2 should expand the seeded catalog broadly; got {candidates}"
+    );
+    assert!(
+        invocations < candidates / 2,
+        "dependency-aware sharing should collapse a majority of variant rows: {invocations}/{candidates}"
+    );
+    assert_eq!(hits, candidates - invocations);
+    assert_eq!(misses, invocations);
+    assert_eq!(
+        unshared, 0,
+        "seeded input/expression/table/output artifacts should remain analyzable"
+    );
+}
+
+#[tokio::test]
 async fn inline_pricing_prices_exact_program_variant_contexts() {
     let Ok(url) = std::env::var("DATABASE_URL") else {
         return;
@@ -1299,6 +1335,211 @@ async fn test_lane_products_are_hidden_unless_selected_or_explicit() {
 }
 
 #[tokio::test]
+async fn identical_artifacts_share_across_keys_and_investors_but_traces_do_not() {
+    let Ok(url) = std::env::var("DATABASE_URL") else {
+        return;
+    };
+    let pool = PgPool::connect(&url).await.unwrap();
+    let app = app_with_seed(&pool).await;
+
+    // Two catalog keys carry byte-identical base and thin product artifacts.
+    // Structural identity — not the key name — is what permits reuse.
+    for suffix in ["a", "b"] {
+        sqlx::query(&format!(
+            "INSERT INTO decisions (key,kind,product_code,status,jdm)
+             SELECT 'sharetest.base.{suffix}', kind, NULL, 'draft', jdm
+             FROM decisions
+             WHERE key='eligibility.base.conventionalFixed' AND status='draft'
+             ON CONFLICT (key) WHERE status='draft'
+             DO UPDATE SET jdm=EXCLUDED.jdm,updated_at=now()"
+        ))
+        .execute(&pool)
+        .await
+        .unwrap();
+    }
+    for (suffix, product) in [("a", "SHAREA"), ("b", "SHAREB")] {
+        sqlx::query(&format!(
+            "INSERT INTO products (code,name,loan_type,amortization,term_months,description,
+                                   eligibility_base,agency,exact_term_months,execution_paths,
+                                   product_family,investor,catalog_lane)
+             VALUES ('{product}','Sharing fixture {suffix}','conventional','fixed',360,
+                     'dependency sharing regression fixture','sharetest.base.{suffix}',
+                     'non-agency',360,'[\"manual\"]','conforming',
+                     '{investor}','test')
+             ON CONFLICT (code) DO UPDATE SET
+               eligibility_base=EXCLUDED.eligibility_base,agency=EXCLUDED.agency,
+               exact_term_months=EXCLUDED.exact_term_months,
+               execution_paths=EXCLUDED.execution_paths,investor=EXCLUDED.investor,
+               catalog_lane='test',active=true,updated_at=now()",
+            investor = if suffix == "a" {
+                "harborview-financial"
+            } else {
+                "tenant-demo"
+            }
+        ))
+        .execute(&pool)
+        .await
+        .unwrap();
+        sqlx::query(&format!(
+            "INSERT INTO decisions (key,kind,product_code,status,jdm)
+             SELECT 'eligibility.{product}', kind, '{product}', 'draft', jdm
+             FROM decisions
+             WHERE key='eligibility.base.conventionalFixed' AND status='draft'
+             ON CONFLICT (key) WHERE status='draft'
+             DO UPDATE SET jdm=EXCLUDED.jdm,product_code=EXCLUDED.product_code,updated_at=now()"
+        ))
+        .execute(&pool)
+        .await
+        .unwrap();
+    }
+
+    let mut request = search_request(common_refinance());
+    request["constraints"] = json!({
+        "products": ["SHAREA", "SHAREB"],
+        "executionPaths": ["manual"]
+    });
+    let report = post(&app, "/api/evaluate/product-search", request.clone()).await;
+    assert_eq!(report["summary"]["candidatesEvaluated"], 2);
+    assert_eq!(report["summary"]["mainEvalInvocations"], 1);
+    assert_eq!(report["summary"]["sharingHits"], 1);
+    assert_eq!(report["summary"]["sharingMisses"], 1);
+    assert_eq!(report["summary"]["unsharedRows"], 0);
+    for key in ["SHAREA:manual", "SHAREB:manual"] {
+        assert!(
+            outcome(&report, key).is_some(),
+            "{key} missing from sharing fixture results"
+        );
+    }
+    assert_eq!(
+        outcome(&report, "SHAREA:manual").unwrap()["dimensions"]["investor"],
+        "harborview-financial"
+    );
+    assert_eq!(
+        outcome(&report, "SHAREB:manual").unwrap()["dimensions"]["investor"],
+        "tenant-demo"
+    );
+
+    // Trace mode is row evidence. It must execute every row rather than reuse
+    // a representative outcome and fabricate per-row trace/performance data.
+    let mut trace_request = request;
+    trace_request["trace"] = json!(true);
+    let trace_report = post(&app, "/api/evaluate/product-search", trace_request).await;
+    assert_eq!(trace_report["summary"]["candidatesEvaluated"], 2);
+    assert_eq!(trace_report["summary"]["mainEvalInvocations"], 2);
+    assert_eq!(trace_report["summary"]["sharingHits"], 0);
+    assert_eq!(trace_report["summary"]["sharingMisses"], 0);
+    assert_eq!(trace_report["summary"]["unsharedRows"], 2);
+    assert!(outcome(&trace_report, "SHAREA:manual").unwrap()["trace"].is_object());
+    assert!(outcome(&trace_report, "SHAREB:manual").unwrap()["trace"].is_object());
+
+    // Trace mode is also the no-sharing control because it necessarily executes
+    // every row. Apart from the trace payload itself, shared rows must be
+    // byte-identical to that control: sharing may remove work, never change the
+    // verdict, reasons, dimensions, assumptions, overlays, or exact context.
+    for key in ["SHAREA:manual", "SHAREB:manual"] {
+        let shared = outcome(&report, key).unwrap().clone();
+        let mut control = outcome(&trace_report, key).unwrap().clone();
+        control.as_object_mut().unwrap().remove("trace");
+        assert_eq!(shared, control, "shared outcome diverged for {key}");
+    }
+}
+
+#[tokio::test]
+async fn investor_sensitive_artifacts_do_not_share_across_investors() {
+    let Ok(url) = std::env::var("DATABASE_URL") else {
+        return;
+    };
+    let pool = PgPool::connect(&url).await.unwrap();
+    let app = app_with_seed(&pool).await;
+
+    let jdm = json!({
+        "nodes": [
+            {"id":"in","type":"inputNode","name":"Request"},
+            {"id":"facts","type":"expressionNode","name":"Investor fact","content":{
+                "passThrough": true,
+                "expressions":[{"id":"x1","key":"investorMismatch","value":"product.investor == 'tenant-demo'"}]
+            }},
+            {"id":"tbl","type":"decisionTableNode","name":"Eligibility rules","content":{
+                "hitPolicy":"first",
+                "inputs":[{"id":"i1","name":"Investor mismatch","field":"investorMismatch"}],
+                "outputs":[{"id":"o1","name":"reason","field":"reasons[]"}],
+                "rules":[{"_id":"r1","i1":"true","o1":"{id: 'investor.mismatch', message: 'tenant demo investor rejected by fixture', source: 'base'}"}]
+            }},
+            {"id":"fin","type":"expressionNode","name":"Verdict","content":{"expressions":[
+                {"id":"e1","key":"eligible","value":"len(reasons ?? []) == 0"},
+                {"id":"e2","key":"reasons","value":"reasons ?? []"}
+            ]}},
+            {"id":"out","type":"outputNode","name":"Response"}
+        ],
+        "edges": [
+            {"id":"e1","sourceId":"in","targetId":"facts"},
+            {"id":"e1b","sourceId":"facts","targetId":"tbl"},
+            {"id":"e2","sourceId":"tbl","targetId":"fin"},
+            {"id":"e3","sourceId":"fin","targetId":"out"}
+        ]
+    });
+    for suffix in ["a", "b"] {
+        sqlx::query(
+            "INSERT INTO decisions (key,kind,product_code,status,jdm)
+             VALUES ($1,'eligibility',NULL,'draft',$2)
+             ON CONFLICT (key) WHERE status='draft'
+             DO UPDATE SET jdm=EXCLUDED.jdm,updated_at=now()",
+        )
+        .bind(format!("sharetest.sensitive.{suffix}"))
+        .bind(&jdm)
+        .execute(&pool)
+        .await
+        .unwrap();
+    }
+    for (suffix, product, investor) in [
+        ("a", "SHARESENSA", "harborview-financial"),
+        ("b", "SHARESENSB", "tenant-demo"),
+    ] {
+        sqlx::query(
+            "INSERT INTO products (code,name,loan_type,amortization,term_months,description,
+                                   eligibility_base,agency,exact_term_months,execution_paths,
+                                   product_family,investor,catalog_lane)
+             VALUES ($1,$2,'conventional','fixed',360,
+                     'investor-sensitive sharing regression fixture',$3,
+                     'non-agency',360,'[\"manual\"]','conforming',$4,'test')
+             ON CONFLICT (code) DO UPDATE SET
+               eligibility_base=EXCLUDED.eligibility_base,investor=EXCLUDED.investor,
+               catalog_lane='test',active=true,updated_at=now()",
+        )
+        .bind(product)
+        .bind(format!("Investor-sensitive fixture {suffix}"))
+        .bind(format!("sharetest.sensitive.{suffix}"))
+        .bind(investor)
+        .execute(&pool)
+        .await
+        .unwrap();
+    }
+
+    let mut request = search_request(common_refinance());
+    request["constraints"] = json!({
+        "products": ["SHARESENSA", "SHARESENSB"],
+        "executionPaths": ["manual"]
+    });
+    let report = post(&app, "/api/evaluate/product-search", request).await;
+    assert_eq!(report["summary"]["candidatesEvaluated"], 2);
+    assert_eq!(report["summary"]["mainEvalInvocations"], 2);
+    assert_eq!(report["summary"]["sharingHits"], 0);
+    assert_eq!(report["summary"]["sharingMisses"], 2);
+    assert_eq!(report["summary"]["unsharedRows"], 0);
+    assert_eq!(
+        outcome(&report, "SHARESENSA:manual").unwrap()["status"],
+        "eligible"
+    );
+    let sensitive = outcome(&report, "SHARESENSB:manual").unwrap();
+    assert_eq!(sensitive["status"], "ineligible");
+    assert!(sensitive["reasons"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|reason| reason["id"] == "investor.mismatch"));
+}
+
+#[tokio::test]
 async fn va_wide_open_search_surfaces_explicit_conditional_inputs() {
     let Ok(url) = std::env::var("DATABASE_URL") else {
         return;
@@ -2211,6 +2452,10 @@ async fn wide_open_variant_expanded_benchmark_artifact() {
             "wallMs": ms,
             "responseBytes": bytes,
             "candidatesEvaluated": body["summary"]["candidatesEvaluated"],
+            "mainEvalInvocations": body["summary"]["mainEvalInvocations"],
+            "sharingHits": body["summary"]["sharingHits"],
+            "sharingMisses": body["summary"]["sharingMisses"],
+            "unsharedRows": body["summary"]["unsharedRows"],
             "returnedRows": body["summary"]["returned"],
             "eligible": body["summary"]["eligible"],
             "conditional": body["summary"]["conditional"],
@@ -2250,9 +2495,17 @@ async fn wide_open_variant_expanded_benchmark_artifact() {
             "v1Ms": v1_ms,
             "v1Bytes": v1_bytes,
             "v1Candidates": v1_report["summary"]["candidatesEvaluated"],
+            "v1MainEvalInvocations": v1_report["summary"]["mainEvalInvocations"],
+            "v1SharingHits": v1_report["summary"]["sharingHits"],
+            "v1SharingMisses": v1_report["summary"]["sharingMisses"],
+            "v1UnsharedRows": v1_report["summary"]["unsharedRows"],
             "v2Ms": v2_ms,
             "v2Bytes": v2_bytes,
-            "v2Candidates": v2_report["summary"]["candidatesEvaluated"]
+            "v2Candidates": v2_report["summary"]["candidatesEvaluated"],
+            "v2MainEvalInvocations": v2_report["summary"]["mainEvalInvocations"],
+            "v2SharingHits": v2_report["summary"]["sharingHits"],
+            "v2SharingMisses": v2_report["summary"]["sharingMisses"],
+            "v2UnsharedRows": v2_report["summary"]["unsharedRows"]
         },
         "responseSize": {
             "eligibilityOnlyBytes": eligibility_only_bytes,
