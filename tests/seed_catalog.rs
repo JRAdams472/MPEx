@@ -373,10 +373,26 @@ async fn seeded_representative_investor_catalog_is_explicitly_governed() {
         assert_eq!(agency, "non-agency", "{code}");
         assert_eq!(
             eligibility_base.as_deref(),
-            Some("eligibility.base.harborview"),
-            "{code} must use explicit Harborview assumptions rather than the generic jumbo base"
+            Some("eligibility.base.nonagency.jumbo"),
+            "{code} must use the shared non-agency jumbo base; Harborview differences belong in investor overlays"
         );
     }
+
+    let (shared_base,): (serde_json::Value,) = sqlx::query_as(
+        "SELECT jdm FROM decisions WHERE key = 'eligibility.base.nonagency.jumbo' AND status = 'draft'",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    let shared_base_text = shared_base.to_string();
+    assert!(
+        !shared_base_text.contains("Harborview"),
+        "shared base must not embed one investor's identity or variance"
+    );
+    assert!(
+        shared_base_text.contains("nonagency.loantype.mismatch"),
+        "shared base owns structural non-agency eligibility"
+    );
 
     for key in [
         "hvCoreAssumptions",
@@ -392,6 +408,10 @@ async fn seeded_representative_investor_catalog_is_explicitly_governed() {
                 .unwrap();
         let parsed = mpex::rules::program::ProgramSpec::parse(&spec, key)
             .unwrap_or_else(|err| panic!("{key} does not validate: {err}"));
+        assert_eq!(
+            parsed.kind, "investor",
+            "{key} must be a first-class investor execution overlay"
+        );
         assert_eq!(
             parsed
                 .applies_to

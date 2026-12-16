@@ -93,6 +93,33 @@ megaplan phases. Treat this artifact as proof that unnecessary rule work is no
 longer scaling with program-variant fan-out; do not treat it as a completed
 latency optimization.
 
+## Phase 2 shared-base investor-overlay measurement
+
+Phase 2 added a benchmark scenario for a second synthetic investor execution
+whose nonvolatile product dimensions match `HVJ30` but whose investor overlay
+is different. The structural evidence is preserved in
+[`benchmarks/product-search-phase2-investor-overlays.json`](benchmarks/product-search-phase2-investor-overlays.json).
+
+| Measurement | Result |
+|---|---:|
+| Expanded rows | 2 |
+| Main rule invocations | 1 |
+| Sharing hits | 1 |
+| Unshared rows | 0 |
+| Distinct investor outcomes | 1 eligible Harborview row / 1 ineligible second-investor row |
+| Harborview products | 4 |
+| Shared non-agency jumbo base decision keys | 1 |
+| Copied Harborview base decision keys | 0 |
+| Harborview investor overlay keys | 4 |
+
+The important result is exactness plus marginal rule cost: both rows reuse one
+static-safe shared-base outcome, then apply their own investor overlays against
+the exact row context. Adding the second execution requires a small versioned
+overlay artifact rather than a copied decision graph. The measured debug wall
+time in the artifact is informational only; local machine noise dominates at
+this two-row scale, and the dedicated runtime-batching/prevalidation phases own
+latency reduction.
+
 ## Operational interpretation
 
 - **Pin a rate for wide-open shopping.** An unpinned request evaluates every

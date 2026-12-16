@@ -240,10 +240,11 @@ export interface ProgramRuleDraft {
 export interface ProgramDraft {
   code: string;
   name: string;
-  kind: "program" | "feature";
+  kind: "program" | "feature" | "investor";
   loanTypes: string[];
   amortization: string[];
   agencies: string[];
+  investors: string[];
   attachmentMode: "manual" | "auto" | "both";
   autoWhen: string;
   variantAttachment: "optional" | "mandatory";
@@ -269,6 +270,7 @@ export function specToProgramDraft(spec: ProgramSpec): ProgramDraft {
     loanTypes: spec.appliesTo?.loanTypes ?? [],
     amortization: spec.appliesTo?.amortization ?? [],
     agencies: spec.appliesTo?.agencies ?? [],
+    investors: spec.appliesTo?.investors ?? [],
     attachmentMode: spec.attachment.mode,
     autoWhen: spec.attachment.autoWhen ?? "",
     variantAttachment: spec.variant?.attachment ?? "optional",
@@ -335,6 +337,17 @@ export function programDraftToSpec(draft: ProgramDraft): {
   const autoWhen = draft.autoWhen.trim();
   if (!code) errors.push("program code is required");
   if (!name) errors.push("program name is required");
+  if (draft.kind === "investor") {
+    if (draft.investors.length === 0) {
+      errors.push("investor overlays must declare at least one appliesTo investor code");
+    }
+    if (draft.attachmentMode !== "auto") {
+      errors.push("investor overlays must use attachment mode auto");
+    }
+    if (draft.variantAttachment !== "mandatory" || draft.variantBehavior !== "alwaysApplied") {
+      errors.push("investor overlays must be mandatory/alwaysApplied execution layers");
+    }
+  }
   if ((draft.attachmentMode === "auto" || draft.attachmentMode === "both") && !autoWhen) {
     errors.push(`autoWhen is required when attachment mode is ${draft.attachmentMode}`);
   }
@@ -350,6 +363,9 @@ export function programDraftToSpec(draft: ProgramDraft): {
     }
   }
   const conflictsWith = csvList(draft.conflictsWith);
+  if (draft.kind === "investor" && conflictsWith.length > 0) {
+    errors.push("investor execution overlays cannot declare optional-variant conflicts; model mutual exclusion in autoWhen or scope");
+  }
   if (conflictsWith.includes(code)) {
     errors.push("conflictsWith may not contain the program itself");
   }
@@ -378,11 +394,15 @@ export function programDraftToSpec(draft: ProgramDraft): {
   const matrices = csvList(draft.matrices);
 
   const appliesTo =
-    draft.loanTypes.length > 0 || draft.amortization.length > 0 || draft.agencies.length > 0
+    draft.loanTypes.length > 0 ||
+    draft.amortization.length > 0 ||
+    draft.agencies.length > 0 ||
+    draft.investors.length > 0
       ? {
           ...(draft.loanTypes.length > 0 ? { loanTypes: draft.loanTypes } : {}),
           ...(draft.amortization.length > 0 ? { amortization: draft.amortization } : {}),
           ...(draft.agencies.length > 0 ? { agencies: draft.agencies } : {}),
+          ...(draft.investors.length > 0 ? { investors: draft.investors } : {}),
         }
       : undefined;
   const eligibility =

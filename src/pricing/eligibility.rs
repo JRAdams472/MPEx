@@ -53,10 +53,15 @@ pub struct EligibilityOutcome {
     pub product: ProductRef,
     pub eligible: bool,
     pub reasons: Vec<Value>,
-    /// Program overlays attached for this product, with provenance
-    /// (manual = requested, auto = autoWhen matched) — MPE-345.
+    /// Shopper program overlays attached for this product, with attachment
+    /// provenance (manual = requested, auto/variant/mandatory per composition).
     #[serde(skip_serializing_if = "Vec::is_empty", default)]
     pub programs: Vec<Value>,
+    /// Investor execution overlays resolved from the product's investor
+    /// metadata. These are separate from shopper programs and never appear in
+    /// scenario.programs or variant program sets.
+    #[serde(skip_serializing_if = "Vec::is_empty", default)]
+    pub investor_overlays: Vec<Value>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub result: Option<Value>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -531,13 +536,20 @@ pub async fn evaluate_eligibility(
                         .entry(program.key.clone())
                         .or_insert_with(|| program.clone());
                 }
-                let attached = crate::pricing::overlays::for_product(
+                let mut attached = crate::pricing::overlays::for_product(
                     &loan_attachments,
                     &product_ctx,
                     amortization,
                     agency,
                     investor.as_deref(),
                 );
+                attached.extend(crate::pricing::overlays::resolve_investor_overlays(
+                    &product_ctx,
+                    snapshot_programs,
+                    amortization,
+                    agency,
+                    investor.as_deref(),
+                ));
                 let share_key =
                     decision_share_key(snapshot, base.as_deref(), &product.code, &product_ctx);
                 ProductDecisionEval {
@@ -579,6 +591,7 @@ pub async fn evaluate_eligibility(
                         "source": "system",
                     })],
                     programs: vec![],
+                    investor_overlays: vec![],
                     result: None,
                     performance: None,
                     trace: None,
@@ -622,21 +635,22 @@ pub async fn evaluate_eligibility(
                 } else {
                     reasons.is_empty()
                 };
-                let programs: Vec<Value> = attached
+                let (program_layer, investor_layer) =
+                    crate::pricing::overlays::partition_layers(&attached);
+                let programs: Vec<Value> = program_layer
                     .iter()
-                    .map(|p| {
-                        serde_json::json!({
-                            "code": p.key,
-                            "name": p.spec.name,
-                            "source": p.source,
-                        })
-                    })
+                    .map(crate::pricing::overlays::attachment_json)
+                    .collect();
+                let investor_overlays: Vec<Value> = investor_layer
+                    .iter()
+                    .map(crate::pricing::overlays::attachment_json)
                     .collect();
                 let row = EligibilityOutcome {
                     product,
                     eligible: is_eligible,
                     reasons,
                     programs,
+                    investor_overlays,
                     result,
                     performance: value
                         .get("performance")
@@ -656,6 +670,7 @@ pub async fn evaluate_eligibility(
                     eligible: false,
                     reasons: vec![json_reason(&err_value)],
                     programs: vec![],
+                    investor_overlays: vec![],
                     result: None,
                     performance: None,
                     trace: None,

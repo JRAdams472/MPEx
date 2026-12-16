@@ -54,6 +54,7 @@ function emptyDraft(code: string): ProgramDraft {
     loanTypes: [],
     amortization: [],
     agencies: [],
+    investors: [],
     attachmentMode: "manual",
     autoWhen: "",
     variantAttachment: "optional",
@@ -211,11 +212,25 @@ export default function ProgramDetailPage() {
             label="Kind"
             size="small"
             value={form.kind}
-            onChange={(e) => update({ kind: e.target.value as ProgramDraft["kind"] })}
+            onChange={(e) => {
+              const kind = e.target.value as ProgramDraft["kind"];
+              update({
+                kind,
+                ...(kind === "investor"
+                  ? {
+                      attachmentMode: "auto",
+                      variantAttachment: "mandatory",
+                      variantBehavior: "alwaysApplied",
+                      conflictsWith: "",
+                    }
+                  : {}),
+              });
+            }}
             sx={{ width: 140 }}
           >
             <MenuItem value="program">program</MenuItem>
             <MenuItem value="feature">feature</MenuItem>
+            <MenuItem value="investor">investor</MenuItem>
           </TextField>
         </Box>
         <Box sx={{ display: "flex", gap: 4, flexWrap: "wrap" }}>
@@ -273,9 +288,24 @@ export default function ProgramDetailPage() {
               ))}
             </FormGroup>
           </Box>
+          <TextField
+            label="Investor codes"
+            size="small"
+            value={form.investors.join(", ")}
+            onChange={(e) =>
+              update({
+                investors: e.target.value
+                  .split(",")
+                  .map((value) => value.trim())
+                  .filter(Boolean),
+              })
+            }
+            helperText="Comma-separated open execution-owner vocabulary"
+            sx={{ minWidth: 260 }}
+          />
         </Box>
         <Typography variant="caption" color="text.secondary">
-          No selections means the program is unrestricted.
+          No selections means a program/feature is unrestricted. Investor overlays require at least one investor code and are never manual shopping variants.
         </Typography>
       </Paper>
 
@@ -294,7 +324,12 @@ export default function ProgramDetailPage() {
                 attachmentMode: e.target.value as ProgramDraft["attachmentMode"],
               })
             }
-            helperText="manual = requested, auto = expression only, both = either"
+            disabled={form.kind === "investor"}
+            helperText={
+              form.kind === "investor"
+                ? "investor overlays always resolve automatically"
+                : "manual = requested, auto = expression only, both = either"
+            }
             sx={{ width: 260 }}
           >
             {ATTACHMENT_MODES.map((m) => (
@@ -329,7 +364,12 @@ export default function ProgramDetailPage() {
             onChange={(e) =>
               update({ variantAttachment: e.target.value as ProgramDraft["variantAttachment"] })
             }
-            helperText="mandatory features must use auto mode"
+            disabled={form.kind === "investor"}
+            helperText={
+              form.kind === "investor"
+                ? "investor overlays are mandatory execution layers"
+                : "mandatory features must use auto mode"
+            }
             sx={{ width: 220 }}
           >
             <MenuItem value="optional">optional</MenuItem>
@@ -343,7 +383,12 @@ export default function ProgramDetailPage() {
             onChange={(e) =>
               update({ variantBehavior: e.target.value as ProgramDraft["variantBehavior"] })
             }
-            helperText="producesVariants creates explicit baseline-plus-program rows"
+            disabled={form.kind === "investor"}
+            helperText={
+              form.kind === "investor"
+                ? "investor overlays never create shopping variants"
+                : "producesVariants creates explicit baseline-plus-program rows"
+            }
             sx={{ width: 260 }}
           >
             <MenuItem value="alwaysApplied">alwaysApplied</MenuItem>
@@ -354,8 +399,13 @@ export default function ProgramDetailPage() {
             size="small"
             value={form.conflictsWith}
             onChange={(e) => update({ conflictsWith: e.target.value })}
+            disabled={form.kind === "investor"}
             placeholder="homeStyleRenovation, temporaryBuydown"
-            helperText="Comma-separated program keys that cannot combine"
+            helperText={
+              form.kind === "investor"
+                ? "Investor conflicts must be explicit in autoWhen or scope"
+                : "Comma-separated program keys that cannot combine"
+            }
             sx={{ flex: "1 1 420px" }}
           />
         </Box>
@@ -371,7 +421,7 @@ export default function ProgramDetailPage() {
           value={form.suppressReasons}
           onChange={(e) => update({ suppressReasons: e.target.value })}
           placeholder="ltv.max, fico.min"
-          helperText="Comma-separated base/product reason ids waived while attached"
+          helperText="Comma-separated incoming reason ids waived while attached, subject to layer order"
           fullWidth
           sx={{ mb: 2 }}
         />
@@ -384,7 +434,7 @@ export default function ProgramDetailPage() {
         <Box sx={{ mt: 3 }}>
           <RuleTable
             title="Additional rules"
-            caption="Overlay-specific fail conditions emitted with program provenance."
+            caption="Overlay-specific fail conditions emitted with layer-aware overlay provenance."
             rows={form.additionalRules}
             setRows={(rows) => setRules("additionalRules", rows)}
           />

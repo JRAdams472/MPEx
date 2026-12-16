@@ -155,19 +155,24 @@ evaluates the catalog at `asOf: "draft"`.
    tenancy-scoped artifact ownership, validation, publication/promotion
    semantics, snapshot cache dimensions, and authorization.
 2. **Manual attachment is not tenant governance.** Any caller can request any
-   manual overlay it knows about. That is acceptable for a demonstration and
-   regression catalog, not for enforcing investor-specific entitlements.
-3. **No inter-program conditions.** `tenantAlphaHomeReadyTightening` is meant
-   to be layered with `homeReady`, but a program expression cannot inspect the
-   other attached programs. The caller must request/layer both overlays. If
-   conditional overlay composition is desired, it needs deliberate platform
-   semantics rather than a hidden Rust special case.
+   manual program overlay it knows about. That is acceptable for a demonstration and
+   regression catalog, not for enforcing tenant-specific entitlements. This is
+   distinct from `kind: "investor"` execution overlays, which are not manually
+   requestable and resolve from product execution metadata.
+3. **Inter-program conditions are limited to composition facts.** Overlay
+   eligibility expressions can inspect the exact shopper `variant.programSet`
+   (for example, whether `homeReady` is present), but they cannot inspect
+   another overlay's private spec, emitted-only reasons before same-layer rules
+   run, or investor execution overlays as shopping choices. Richer conditional
+   overlay composition still needs deliberate platform semantics rather than a
+   hidden Rust special case.
 4. **Finite agency scope.** `appliesTo.agencies` is agency vocabulary, not a
    tenant extension point. Tenant artifacts are scoped above existing agencies
    (here, FNMA); they cannot define a new base agency.
-5. **Pricing provenance is matrix-level.** The waterfall records the overlay
-   matrix and attached programs, but there is no separate tenant dimension in
-   the response schema.
+5. **Pricing provenance is matrix-level.** The waterfall records overlay
+   matrix activation and suppression provenance, including the program/investor
+   layer, but there is still no separate tenant authorization or tenancy dimension
+   in the response schema.
 6. **No tenant-specific rate sheets or products.** This phase demonstrates
    pricing through an overlay matrix. True tenant-specific product trees,
    rate-sheet namespaces, or investor delivery commitments are outside the

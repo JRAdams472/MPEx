@@ -210,6 +210,20 @@ function OutcomeDetail({ row, trace }: { row: ProductSearchOutcome; trace: boole
                 ))
               )}
             </Box>
+            {(row.investorOverlays ?? []).length > 0 && (
+              <Box>
+                {(row.investorOverlays ?? []).map((overlay) => (
+                  <Chip
+                    key={overlay.code}
+                    size="small"
+                    color="secondary"
+                    variant="outlined"
+                    label={`investor overlay ${overlay.code}`}
+                    sx={{ mr: 0.5, mb: 0.5 }}
+                  />
+                ))}
+              </Box>
+            )}
             {row.variant && (
               <Typography variant="caption" color="text.secondary">
                 optional {row.variant.optionalPrograms.join(", ") || "none"} · mandatory{" "}
@@ -292,6 +306,9 @@ function OutcomeDetail({ row, trace }: { row: ProductSearchOutcome; trace: boole
               <Typography variant="caption" color="text.secondary">
                 Sheet {row.pricing.rateSheet ?? "—"} · programs{" "}
                 {(row.pricing.programs ?? []).map((program) => program.code).join(", ") || "none"}
+                {" "}· investor overlays{" "}
+                {(row.pricing.investorOverlays ?? []).map((overlay) => overlay.code).join(", ") ||
+                  "none"}
               </Typography>
               {components.length > 0 ? (
                 <Table size="small">

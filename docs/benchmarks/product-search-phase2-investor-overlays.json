@@ -1,0 +1,53 @@
+{
+  "schema": "mpex.investor-overlay-scaling-benchmark.v1",
+  "generatedAt": "2026-12-16",
+  "environment": "local Windows debug integration-test harness; wall times are informational, structural counts are the regression evidence",
+  "workload": {
+    "test": "wide_open_variant_expanded_benchmark_artifact",
+    "revision": "draft",
+    "mode": "strict",
+    "pricing": {
+      "rate": 6.5,
+      "lockTermDays": 30
+    },
+    "scenario": "HVJ30 and a synthetic second investor product with identical nonvolatile execution dimensions but different investor overlays"
+  },
+  "catalogShape": {
+    "harborviewProducts": 4,
+    "sharedNonAgencyJumboBaseDecisionKeys": 1,
+    "copiedHarborviewBaseDecisionKeys": 0,
+    "harborviewInvestorOverlayKeys": 4,
+    "overlayKeys": [
+      "hvCoreAssumptions",
+      "hvSecondHome",
+      "hvInvestmentProperty",
+      "hvInterestOnlyFeature"
+    ]
+  },
+  "sharedBaseSecondInvestorExecution": {
+    "candidatesEvaluated": 2,
+    "conditional": 0,
+    "eligible": 1,
+    "ineligible": 1,
+    "mainEvalInvocations": 1,
+    "name": "sharedBaseSecondInvestorExecution",
+    "pricing": {
+      "candidates": 1,
+      "elapsedMs": 1.805,
+      "priced": 1,
+      "unpriced": 0
+    },
+    "responseBytes": 9443,
+    "returnedRows": 2,
+    "sharingHits": 1,
+    "sharingMisses": 1,
+    "unsharedRows": 0,
+    "wallMs": 19.235599999999998
+  },
+  "interpretation": {
+    "mainEvalInvocations": "one shared-base rule invocation served both executions",
+    "sharingHits": "the second row reused the static-safe pre-overlay outcome",
+    "overlayCorrectness": "one row remained eligible under Harborview overlays while the second investor row was ineligible from its own investor overlay",
+    "scalingClaim": "a second investor execution required one small versioned overlay artifact, not a copied base decision or another main-rule invocation for the identical input shape"
+  }
+}

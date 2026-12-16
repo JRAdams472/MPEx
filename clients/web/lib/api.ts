@@ -465,11 +465,12 @@ export interface MatrixSpec {
 export interface ProgramSpec {
   code: string;
   name: string;
-  kind?: "program" | "feature";
+  kind?: "program" | "feature" | "investor";
   appliesTo?: {
     loanTypes?: string[];
     amortization?: string[];
     agencies?: string[];
+    investors?: string[];
   };
   attachment: {
     mode: "manual" | "auto" | "both";
@@ -518,7 +519,7 @@ export interface SimulateResult {
 }
 
 /** Structured ineligibility reason (MPE-341). `source` is
- *  `base | product | program:<code>` (`system` for pipeline errors). */
+ *  `base | product | program:<code> | investor:<code>` (`system` for pipeline errors). */
 export interface Reason {
   id: string;
   message: string;
@@ -547,6 +548,8 @@ export interface ProgramAttachment {
   name: string;
   /** manual/auto = legacy attachment; variant/mandatory = v2 expansion layer. */
   source: string;
+  /** program = shopper/feature composition; investor = execution overlay composition. */
+  layer?: "program" | "investor";
 }
 
 export interface ProgramAttachmentPreview extends ProgramAttachment {
@@ -557,8 +560,10 @@ export interface EligibilityOutcome {
   product: { code: string; name: string };
   eligible: boolean;
   reasons: Reason[];
-  /** Program overlays attached for this product (MPE-345). */
+  /** Shopper program overlays attached for this product (MPE-345). */
   programs?: ProgramAttachment[];
+  /** Investor execution overlays resolved from product investor metadata (MPE-448). */
+  investorOverlays?: ProgramAttachment[];
   result?: unknown;
   performance?: string;
   trace?: unknown;
@@ -599,8 +604,10 @@ export interface AdjustmentLine {
   exclusionGroup?: string;
   suppressedBy?: string;
   component?: MatrixComponent;
-  /** program:<code> for overlay-scoped matrices. */
+  /** Legacy program:<code> or investor:<code> provenance for overlay-scoped matrices. */
   program?: string;
+  /** Structured activating-overlay provenance for overlay-scoped matrices. */
+  activatedBy?: { layer: "program" | "investor" | string; code: string; provenance: string };
   transformations?: MatrixTransformation[];
   performance?: string;
   trace?: unknown;
@@ -626,6 +633,7 @@ export interface CostComponentLine {
   amount: number;
   amountUsd?: number;
   program?: string;
+  activatedBy?: { layer: "program" | "investor" | string; code: string; provenance: string };
 }
 
 export interface PricingLine {
@@ -642,8 +650,10 @@ export interface PricingLine {
 export interface PricedProduct {
   product: { code: string; name: string };
   rateSheet: string;
-  /** Program overlays attached for this product's pricing (MPE-345). */
+  /** Shopper program overlays attached for this product's pricing (MPE-345). */
   programs?: ProgramAttachment[];
+  /** Investor execution overlays resolved for this exact pricing execution (MPE-448). */
+  investorOverlays?: ProgramAttachment[];
   lines: PricingLine[];
 }
 
@@ -820,6 +830,8 @@ export interface ProductSearchOutcome {
   derivedFacts?: Array<{ path: string; value: unknown; source: string }>;
   factOverrides?: Array<{ scope: string; key: string; source: string }>;
   programs?: ProgramAttachment[];
+  /** Investor execution overlays applied after shopper-program composition. */
+  investorOverlays?: ProgramAttachment[];
   /** Present on v2 rows, including the empty baseline program set. */
   variant?: ProductSearchVariant;
   executionContext: ProductExecutionContext;

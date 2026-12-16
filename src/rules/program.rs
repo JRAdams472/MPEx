@@ -1,19 +1,21 @@
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-/// Program/feature overlay spec — the stored authoring format (MPE-345).
-/// Programs are structured configuration, not arbitrary logic: composition
+/// Program/feature/investor overlay spec — the stored authoring format (MPE-345).
+/// Overlays are structured configuration, not arbitrary logic: composition
 /// (attachment, suppression, relaxation) happens in the Rust eval pipeline,
 /// so the semantics are platform-level and uniform rather than baked into
 /// per-product graphs.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ProgramSpec {
-    /// Program code — must match the artifact key exactly so the waterfall
-    /// provenance (`program:<code>`) and `scenario.programs` requests line up.
+    /// Overlay code — must match the artifact key exactly so waterfall provenance
+    /// (`program:<code>`/`investor:<code>`) and shopper-program requests line up.
     pub code: String,
     pub name: String,
-    /// program | feature — same mechanics, descriptive only.
+    /// program | feature | investor. Program/feature overlays are shopper or
+    /// lender-configured composition layers; investor overlays are execution-layer
+    /// deltas resolved automatically from the product's investor metadata.
     #[serde(default = "default_kind")]
     pub kind: String,
     /// Which loans/products the overlay may attach to. Absent = unrestricted.
@@ -22,7 +24,7 @@ pub struct ProgramSpec {
     pub attachment: Attachment,
     /// Variant composition semantics used by product-search v2. Defaults
     /// preserve the pre-variant single-lane overlay behavior for existing
-    /// tenant/investor artifacts.
+    /// tenant program/feature artifacts.
     #[serde(default)]
     pub variant: VariantSpec,
     /// Explicit program-combination compatibility metadata. Conflicts are
@@ -111,7 +113,7 @@ pub struct VariantSpec {
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Compatibility {
-    /// Program keys that may not appear in the same expanded variant.
+    /// Shopper-program keys that may not appear in the same expanded variant.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub conflicts_with: Vec<String>,
 }
@@ -125,13 +127,14 @@ impl Compatibility {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct EligibilityDelta {
-    /// Base/product reason ids this program waives while attached.
+    /// Incoming base/product/program reason ids this overlay waives while attached,
+    /// subject to the layer ordering documented in pricing::overlays.
     #[serde(default)]
     pub suppress_reasons: Vec<String>,
     /// Constraint relaxations: after suppression removes the base reason,
     /// `when` re-checks at the relaxed threshold — a true result emits the
-    /// relaxed reason with source `program:<code>`, so provenance records a
-    /// relaxation rather than a silent skip.
+    /// relaxed reason with layer-aware overlay provenance, so the response records
+    /// a relaxation rather than a silent skip.
     #[serde(default)]
     pub relax: Vec<RelaxRule>,
     /// Overlay-specific fail conditions — true `when` emits the reason.
@@ -161,18 +164,18 @@ pub struct AdditionalRule {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct PricingDelta {
-    /// Exclusion groups waived while the program is attached — matrices in
+    /// Exclusion groups waived while the overlay is attached — matrices in
     /// these groups contribute 0 and are marked suppressed in the waterfall.
     #[serde(default)]
     pub suppress_groups: Vec<String>,
-    /// Matrix keys active only while this program is attached (e.g. the
+    /// Matrix keys active only while this overlay is attached (e.g. the
     /// HomeReady LLPA cap). They never apply unattached.
     #[serde(default)]
     pub matrices: Vec<String>,
 }
 
 const MODES: [&str; 3] = ["manual", "auto", "both"];
-const KINDS: [&str; 2] = ["program", "feature"];
+const KINDS: [&str; 3] = ["program", "feature", "investor"];
 
 impl ProgramSpec {
     /// Parses and validates a spec against its artifact key: camelCase shape
@@ -223,6 +226,39 @@ impl ProgramSpec {
                         self.attachment.mode
                     ));
                 }
+            }
+        }
+        if self.kind == "investor" {
+            if self.attachment.mode != "auto" {
+                return Err(
+                    "investor overlays must use attachment.mode 'auto'; they resolve from product execution metadata, not manual scenario.programs"
+                        .into(),
+                );
+            }
+            if self.variant.attachment != VariantAttachment::Mandatory
+                || self.variant.behavior != VariantBehavior::AlwaysApplied
+            {
+                return Err(
+                    "investor overlays must use variant.attachment 'mandatory' and variant.behavior 'alwaysApplied'"
+                        .into(),
+                );
+            }
+            let investor_scoped = self
+                .applies_to
+                .as_ref()
+                .and_then(|applies| applies.investors.as_ref())
+                .is_some_and(|investors| !investors.is_empty());
+            if !investor_scoped {
+                return Err(
+                    "investor overlays must declare a non-empty appliesTo.investors execution scope"
+                        .into(),
+                );
+            }
+            if !self.compatibility.conflicts_with.is_empty() {
+                return Err(
+                    "investor overlays are automatic execution layers and cannot declare optional-variant conflicts; model mutual exclusion in autoWhen or artifact scope"
+                        .into(),
+                );
             }
         }
         if self.variant.attachment == VariantAttachment::Mandatory {
@@ -446,6 +482,60 @@ mod tests {
         assert_eq!(spec.code, "homeReady");
         assert_eq!(spec.attachment.mode, "both");
         assert_eq!(spec.pricing.unwrap().suppress_groups, vec!["ficoLtv"]);
+    }
+
+    fn valid_investor_spec() -> Value {
+        json!({
+            "code": "hvCore",
+            "name": "Harborview Core Execution",
+            "kind": "investor",
+            "appliesTo": {"investors": ["harborview-financial"], "agencies": ["non-agency"]},
+            "attachment": {"mode": "auto", "autoWhen": "true"},
+            "variant": {"attachment": "mandatory", "behavior": "alwaysApplied"},
+            "eligibility": {
+                "additionalRules": [
+                    {"when": "borrower.creditScore < 700", "reasonId": "investor.fico.min", "message": "investor minimum"}
+                ]
+            }
+        })
+    }
+
+    #[test]
+    fn investor_overlay_spec_parses() {
+        let spec = ProgramSpec::parse(&valid_investor_spec(), "hvCore").expect("valid");
+        assert_eq!(spec.kind, "investor");
+    }
+
+    #[test]
+    fn investor_overlay_requires_investor_scope() {
+        let mut spec = valid_investor_spec();
+        spec["appliesTo"]
+            .as_object_mut()
+            .unwrap()
+            .remove("investors");
+        let err = ProgramSpec::parse(&spec, "hvCore").unwrap_err();
+        assert!(err.contains("appliesTo.investors"), "{err}");
+    }
+
+    #[test]
+    fn investor_overlay_cannot_be_manual_or_variant_producing() {
+        let mut spec = valid_investor_spec();
+        spec["attachment"] = json!({"mode": "both", "autoWhen": "true"});
+        let err = ProgramSpec::parse(&spec, "hvCore").unwrap_err();
+        assert!(err.contains("must use attachment.mode 'auto'"), "{err}");
+
+        let mut spec = valid_investor_spec();
+        spec["variant"] = json!({"attachment": "optional", "behavior": "producesVariants"});
+        let err = ProgramSpec::parse(&spec, "hvCore").unwrap_err();
+        assert!(err.contains("variant.attachment 'mandatory'"), "{err}");
+
+        let mut spec = valid_investor_spec();
+        spec["compatibility"] = json!({"conflictsWith": ["otherInvestorOverlay"]});
+        let err = ProgramSpec::parse(&spec, "hvCore").unwrap_err();
+        assert!(
+            err.contains("cannot declare optional-variant conflicts"),
+            "{err}"
+        );
     }
 
     #[test]

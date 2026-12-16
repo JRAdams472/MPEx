@@ -325,6 +325,10 @@ pub struct SearchOutcome {
     pub fact_overrides: Vec<FactOverrideApplication>,
     #[serde(skip_serializing_if = "Vec::is_empty", default)]
     pub programs: Vec<Value>,
+    /// Investor execution overlays resolved for this exact product execution.
+    /// They compose after shopper programs but are not shopping variants.
+    #[serde(skip_serializing_if = "Vec::is_empty", default)]
+    pub investor_overlays: Vec<Value>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub variant: Option<VariantInfo>,
     pub execution_context: Value,
@@ -517,7 +521,7 @@ pub async fn evaluate_product_search(
                 &base_context,
                 snapshot.programs.as_slice(),
             );
-            let attached = crate::pricing::overlays::for_product(
+            let mut attached = crate::pricing::overlays::for_product(
                 &loan_attachments,
                 &base_context,
                 &base_candidate.product.amortization,
@@ -533,6 +537,13 @@ pub async fn evaluate_product_search(
                 &req.fact_overrides,
                 fact_override_applications,
             );
+            attached.extend(crate::pricing::overlays::resolve_investor_overlays(
+                &context,
+                snapshot.programs.as_slice(),
+                &base_candidate.product.amortization,
+                &base_candidate.product.agency,
+                base_candidate.product.investor.as_deref(),
+            ));
             let product = ProductRef {
                 code: base_candidate.product.code.clone(),
                 name: base_candidate.product.name.clone(),
@@ -610,7 +621,7 @@ pub async fn evaluate_product_search(
                 "mandatoryPrograms": mandatory_programs,
                 "alwaysAppliedPrograms": always_applied_programs,
             });
-            let attached = plan.attached_programs();
+            let mut attached = plan.attached_programs();
             let (context, derived_facts, fact_overrides) = finalize_candidate_context(
                 context,
                 &candidate.product,
@@ -618,6 +629,13 @@ pub async fn evaluate_product_search(
                 &req.fact_overrides,
                 fact_override_applications.clone(),
             );
+            attached.extend(crate::pricing::overlays::resolve_investor_overlays(
+                &context,
+                snapshot.programs.as_slice(),
+                &candidate.product.amortization,
+                &candidate.product.agency,
+                candidate.product.investor.as_deref(),
+            ));
             let product = ProductRef {
                 code: candidate.product.code.clone(),
                 name: candidate.product.name.clone(),
@@ -1442,15 +1460,14 @@ fn search_outcome(
 ) -> SearchOutcome {
     let product = &candidate.product;
     let exact_term = product.exact_term();
-    let programs: Vec<Value> = attached
+    let (program_layer, investor_layer) = crate::pricing::overlays::partition_layers(attached);
+    let programs: Vec<Value> = program_layer
         .iter()
-        .map(|p| {
-            json!({
-                "code": p.key,
-                "name": p.spec.name,
-                "source": p.source,
-            })
-        })
+        .map(crate::pricing::overlays::attachment_json)
+        .collect();
+    let investor_overlays: Vec<Value> = investor_layer
+        .iter()
+        .map(crate::pricing::overlays::attachment_json)
         .collect();
     let mut loan_context = json!({
         "type": product.loan_type,
@@ -1521,6 +1538,7 @@ fn search_outcome(
         derived_facts,
         fact_overrides,
         programs,
+        investor_overlays,
         variant: candidate.variant,
         execution_context,
         pricing: None,

@@ -44,14 +44,17 @@ mortgage product eligibility and pricing. Rules are metadata-driven and executed
   (`PUT /api/admin/products/{code}/margin`); at the baseline lock term the par
   anchor prices at `100 − margin` before LLPAs. A daily scheduler can run the same import
   (`RATE_INDEX_DAILY_AT`).
-- **Program/feature overlays** (HomeReady, High Balance…) are spec artifacts that attach
-  manually (`scenario.programs[]`) or automatically (`autoWhen` expressions, e.g. amount over
-  the conforming limit resolved from the `limits.conforming` matrix). Attached programs waive
-  eligibility reasons with relaxation re-checks, add program-specific rules, suppress LLPA
-  exclusion groups, and activate overlay-scoped matrices — all with waterfall/verdict
-  provenance (`suppressedBy: program:<code>`, per-reason `source`). The `/programs` admin
-  surface authors every section as structured form controls, and the sandbox renders a
-  loan-level attachment preview explaining manual requests and matched `autoWhen` rules.
+- **Program/feature and investor overlays** are spec artifacts. Shopper programs
+  (HomeReady, High Balance…) attach manually (`scenario.programs[]`) or automatically
+  (`autoWhen` expressions, e.g. amount over the conforming limit resolved from the
+  `limits.conforming` matrix). Investor execution overlays (`kind: "investor"`) resolve
+  automatically from product investor metadata, compose after shopper programs, and never
+  become shopping variants. Overlays waive eligibility reasons with relaxation re-checks,
+  add overlay-specific rules, suppress LLPA exclusion groups, and activate overlay-scoped
+  matrices — all with waterfall/verdict provenance (`program:<code>`/`investor:<code>`,
+  structured `activatedBy`, and separate row-level `programs`/`investorOverlays`). The
+  `/programs` admin surface authors every section as structured form controls, and the
+  sandbox renders attachment and execution-layer provenance.
   Products carry an agency dimension (`fnma`, `fhlmc`, `gnma-fha`, `gnma-va`,
   `gnma-usda`, `non-agency`) so same-loan overlays filter to their agency curves;
   the seed catalog includes representative FNMA/FHLMC fixed+ARM curves, government

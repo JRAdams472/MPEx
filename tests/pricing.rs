@@ -1312,11 +1312,17 @@ async fn investor_shared_rate_sheet_and_investor_gated_matrix_price_harborview()
         .expect("HVJ30IO priced row");
     for product in [fixed, interest_only] {
         assert_eq!(product["rateSheet"], "HV-JUMBO-CORE");
-        assert!(product["programs"]
+        assert!(product["investorOverlays"]
             .as_array()
             .unwrap()
             .iter()
-            .any(|program| { program["code"] == "hvCoreAssumptions" }));
+            .any(
+                |overlay| overlay["code"] == "hvCoreAssumptions" && overlay["layer"] == "investor"
+            ));
+        assert!(
+            product.get("programs").is_none(),
+            "investor overlays must not appear as shopper programs: {product}"
+        );
     }
     let fixed_line = &fixed["lines"].as_array().unwrap()[0];
     assert!(
@@ -1342,7 +1348,7 @@ async fn investor_shared_rate_sheet_and_investor_gated_matrix_price_harborview()
         .find(|adjustment| adjustment["matrix"] == "llpa.fico-ltv")
         .expect("legacy ficoLtv waterfall row");
     assert_eq!(legacy["status"], "suppressed");
-    assert_eq!(legacy["suppressedBy"], "program:hvCoreAssumptions");
+    assert_eq!(legacy["suppressedBy"], "investor:hvCoreAssumptions");
     let io_line = &interest_only["lines"].as_array().unwrap()[0];
     assert!(
         io_line["adjustments"]
@@ -1352,13 +1358,17 @@ async fn investor_shared_rate_sheet_and_investor_gated_matrix_price_harborview()
             .any(|adjustment| {
                 adjustment["matrix"] == "llpa.hv.interestOnly"
                     && adjustment["value"] == -0.375
-                    && adjustment["program"] == "program:hvInterestOnlyFeature"
+                    && adjustment["program"] == "investor:hvInterestOnlyFeature"
+                    && adjustment["activatedBy"]["layer"] == "investor"
+                    && adjustment["activatedBy"]["code"] == "hvInterestOnlyFeature"
             }),
         "missing product-scoped interest-only feature grid: {io_line}"
     );
-    assert!(interest_only["programs"]
+    assert!(interest_only["investorOverlays"]
         .as_array()
         .unwrap()
         .iter()
-        .any(|program| { program["code"] == "hvInterestOnlyFeature" }));
+        .any(
+            |overlay| overlay["code"] == "hvInterestOnlyFeature" && overlay["layer"] == "investor"
+        ));
 }
