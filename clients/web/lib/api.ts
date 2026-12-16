@@ -841,6 +841,14 @@ export interface ProductSearchReport {
     productsScanned: number;
     productsExcluded: number;
     candidatesEvaluated: number;
+    /** Composed eligibility evaluations actually executed after pre-overlay sharing. */
+    mainEvalInvocations: number;
+    /** Expanded rows served by an already-evaluated shareable input. */
+    sharingHits: number;
+    /** First evaluations of distinct shareable inputs. */
+    sharingMisses: number;
+    /** Rows not eligible for reuse (trace mode or unproven dependencies). */
+    unsharedRows: number;
     eligible: number;
     conditional: number;
     ineligible: number;

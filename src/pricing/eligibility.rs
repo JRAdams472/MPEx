@@ -1,9 +1,11 @@
 use serde::Serialize;
 use serde_json::Value;
+use sha2::{Digest, Sha256};
 use sqlx::PgPool;
 use zen_engine::{DecisionEngine, EvaluationSerializedOptions, EvaluationTraceKind};
 
 use crate::error::AppError;
+use crate::rules::dependencies::{DecisionDependencyProfile, VOLATILE_PRODUCT_FIELDS};
 use crate::rules::loader::Revision;
 
 /// How evaluate endpoints select the decision revision.
@@ -116,6 +118,10 @@ pub(crate) struct ProductDecisionEval {
     pub context: Value,
     pub attached: Vec<crate::pricing::overlays::AttachedProgram>,
     pub span_key: String,
+    /// Structural pre-overlay input identity, or None when the composed
+    /// artifacts are not safe for reuse. Computed before evaluation so the
+    /// worker spine does not need artifact metadata or database access.
+    pub share_key: Option<[u8; 32]>,
 }
 
 pub(crate) struct ProductDecisionOutput {
@@ -125,14 +131,185 @@ pub(crate) struct ProductDecisionOutput {
     pub context: Value,
 }
 
+/// Execution reuse counters for one product-decision batch. `misses` are the
+/// first evaluations of distinct shareable inputs; `hits` are additional rows
+/// served by those outcomes. Rows are `unshared` when traces are requested or
+/// static dependency analysis cannot prove reuse safe.
+#[derive(Debug, Clone, Copy, Default)]
+pub(crate) struct ProductDecisionEvalStats {
+    pub main_eval_invocations: usize,
+    pub sharing_hits: usize,
+    pub sharing_misses: usize,
+    pub unshared_rows: usize,
+}
+
+pub(crate) struct ProductDecisionEvalBatch {
+    pub results: Vec<Result<ProductDecisionOutput, String>>,
+    pub stats: ProductDecisionEvalStats,
+}
+
+/// Builds the canonical pre-overlay input identity for one candidate. The
+/// projection starts with the complete evaluation context and removes only
+/// catalog-identity fields that every composed decision is statically proven
+/// not to read. Everything else — loan facts, underwriting, derived facts,
+/// fact overrides, product dimensions, and reference data — remains hashed.
+pub(crate) fn decision_share_key(
+    snapshot: &crate::rules::snapshot::Snapshot,
+    base_key: Option<&str>,
+    product_code: &str,
+    context: &Value,
+) -> Option<[u8; 32]> {
+    let product_key = format!("eligibility.{product_code}");
+    let mut combined = DecisionDependencyProfile::neutral();
+    for key in base_key
+        .into_iter()
+        .chain(std::iter::once(product_key.as_str()))
+    {
+        if let Some(profile) = snapshot.decision_dependencies.get(key) {
+            if !profile.shareable {
+                return None;
+            }
+            combined.merge(profile);
+        }
+    }
+    if !combined.shareable {
+        return None;
+    }
+
+    let base_present =
+        base_key.is_some_and(|key| snapshot.decision_content_hashes.contains_key(key));
+    let base_identity = match base_key {
+        None => "none".to_string(),
+        Some(key) => snapshot
+            .decision_content_hashes
+            .get(key)
+            .map(|hash| format!("content:{hash}"))
+            // A missing configured base is a configuration error whose message
+            // can name that exact key, so it is not interchangeable.
+            .unwrap_or_else(|| format!("missing:{key}")),
+    };
+    let product_identity = match snapshot.decision_content_hashes.get(&product_key) {
+        Some(hash) => format!("content:{hash}"),
+        None if base_present => "missing:tolerated-with-present-base".to_string(),
+        // Product-only missing decisions surface the missing key in their
+        // error; keep the key in the identity rather than sharing the wrong
+        // error evidence across products.
+        None => format!("missing:{product_key}"),
+    };
+
+    let projection = sharing_projection(context, &combined);
+    let mut hasher = Sha256::new();
+    hash_len_prefixed_str(&mut hasher, &snapshot.fingerprint);
+    hash_len_prefixed_str(&mut hasher, &base_identity);
+    hash_len_prefixed_str(&mut hasher, &product_identity);
+    hash_json_value(&mut hasher, &projection);
+    Some(hasher.finalize().into())
+}
+
+fn sharing_projection(context: &Value, profile: &DecisionDependencyProfile) -> Value {
+    let mut projection = context.clone();
+    if let Some(root) = projection.as_object_mut() {
+        if !profile.variant_sensitive {
+            root.remove("variant");
+        }
+        if let Some(product) = root.get_mut("product").and_then(Value::as_object_mut) {
+            for field in VOLATILE_PRODUCT_FIELDS {
+                if !profile.sensitive_product_fields.contains(*field) {
+                    product.remove(*field);
+                }
+            }
+        }
+    }
+    projection
+}
+
+fn hash_len_prefixed_str(hasher: &mut Sha256, value: &str) {
+    hasher.update((value.len() as u64).to_be_bytes());
+    hasher.update(value.as_bytes());
+}
+
+/// Deterministic structural JSON hash. Object keys are sorted explicitly so
+/// the key does not depend on insertion order or serde_json's map backing;
+/// no full-context serialized representation is retained.
+fn hash_json_value(hasher: &mut Sha256, value: &Value) {
+    match value {
+        Value::Null => hasher.update([0]),
+        Value::Bool(value) => {
+            hasher.update([1]);
+            hasher.update([u8::from(*value)]);
+        }
+        Value::Number(value) => {
+            hasher.update([2]);
+            hash_len_prefixed_str(hasher, &value.to_string());
+        }
+        Value::String(value) => {
+            hasher.update([3]);
+            hash_len_prefixed_str(hasher, value);
+        }
+        Value::Array(values) => {
+            hasher.update([4]);
+            hasher.update((values.len() as u64).to_be_bytes());
+            for value in values {
+                hash_json_value(hasher, value);
+            }
+        }
+        Value::Object(values) => {
+            hasher.update([5]);
+            hasher.update((values.len() as u64).to_be_bytes());
+            let mut keys: Vec<_> = values.keys().collect();
+            keys.sort();
+            for key in keys {
+                hash_len_prefixed_str(hasher, key);
+                hash_json_value(hasher, &values[key]);
+            }
+        }
+    }
+}
+
 /// Evaluates composed base + product decisions on independent blocking
 /// threads. zen Variable is Rc-based (!Send), so each thread gets its own
 /// current-thread runtime; no database or other I/O occurs inside this spine.
+///
+/// Rows with the same conservative pre-overlay identity evaluate once and
+/// reuse only the composed decision outcome. Program overlays are still
+/// applied afterward against each row's exact context. Trace mode disables
+/// reuse because traces can contain row-specific input evidence; sharing them
+/// would fabricate evidence rather than explain the row.
 pub(crate) async fn evaluate_product_decisions(
     engine: DecisionEngine,
     inputs: Vec<ProductDecisionEval>,
     trace: bool,
-) -> Vec<Result<ProductDecisionOutput, tokio::task::JoinError>> {
+) -> ProductDecisionEvalBatch {
+    let input_count = inputs.len();
+    let mut stats = ProductDecisionEvalStats::default();
+    let allow_sharing = !trace;
+    let mut key_to_unique: std::collections::HashMap<[u8; 32], usize> =
+        std::collections::HashMap::new();
+    let mut assignment = vec![None::<usize>; input_count];
+    let mut unique_indices = Vec::new();
+
+    for (index, input) in inputs.iter().enumerate() {
+        let share_key = if allow_sharing { input.share_key } else { None };
+        if let Some(key) = share_key {
+            if let Some(unique) = key_to_unique.get(&key) {
+                stats.sharing_hits += 1;
+                assignment[index] = Some(*unique);
+            } else {
+                stats.sharing_misses += 1;
+                let unique = unique_indices.len();
+                key_to_unique.insert(key, unique);
+                unique_indices.push(index);
+                assignment[index] = Some(unique);
+            }
+        } else {
+            stats.unshared_rows += 1;
+            let unique = unique_indices.len();
+            unique_indices.push(index);
+            assignment[index] = Some(unique);
+        }
+    }
+    stats.main_eval_invocations = unique_indices.len();
+
     let opts = EvaluationSerializedOptions {
         trace: if trace {
             EvaluationTraceKind::Default
@@ -142,9 +319,13 @@ pub(crate) async fn evaluate_product_decisions(
         ..Default::default()
     };
     let parent = tracing::Span::current();
-    let handles: Vec<_> = inputs
-        .into_iter()
-        .map(|input| {
+    let mut slots: Vec<Option<ProductDecisionEval>> = inputs.into_iter().map(Some).collect();
+    let handles: Vec<_> = unique_indices
+        .iter()
+        .map(|input_index| {
+            let input = slots[*input_index]
+                .take()
+                .expect("representative eval input");
             let engine = engine.clone();
             let parent = parent.clone();
             tokio::task::spawn_blocking(move || {
@@ -188,7 +369,47 @@ pub(crate) async fn evaluate_product_decisions(
             })
         })
         .collect();
-    futures::future::join_all(handles).await
+    let mut unique_results: Vec<Option<Result<ProductDecisionOutput, String>>> =
+        futures::future::join_all(handles)
+            .await
+            .into_iter()
+            .map(|result| Some(result.map_err(|err| err.to_string())))
+            .collect();
+
+    let mut final_results: Vec<Option<Result<ProductDecisionOutput, String>>> =
+        (0..input_count).map(|_| None).collect();
+    for index in 0..input_count {
+        let unique = assignment[index].expect("eval assignment");
+        if unique_indices[unique] == index {
+            continue;
+        }
+        let input = slots[index].take().expect("shared eval input");
+        let result = match unique_results[unique].as_ref().expect("unique eval result") {
+            Ok(representative) => Ok(ProductDecisionOutput {
+                outcome: shared_outcome_for_product(&representative.outcome, &input.product),
+                product: input.product,
+                attached: input.attached,
+                context: input.context,
+            }),
+            Err(err) => Err(err.clone()),
+        };
+        final_results[index] = Some(result);
+    }
+    for (unique, input_index) in unique_indices.iter().enumerate() {
+        final_results[*input_index] = Some(
+            unique_results[unique]
+                .take()
+                .expect("representative eval result"),
+        );
+    }
+
+    ProductDecisionEvalBatch {
+        results: final_results
+            .into_iter()
+            .map(|result| result.expect("eval result populated"))
+            .collect(),
+        stats,
+    }
 }
 
 /// Structured reason contract (MPE-341): each reason is
@@ -317,18 +538,23 @@ pub async fn evaluate_eligibility(
                     agency,
                     investor.as_deref(),
                 );
+                let share_key =
+                    decision_share_key(snapshot, base.as_deref(), &product.code, &product_ctx);
                 ProductDecisionEval {
                     span_key: product.code.clone(),
                     base_key: base.clone(),
                     context: product_ctx,
                     attached,
                     product,
+                    share_key,
                 }
             },
         )
         .collect();
 
-    let evals = evaluate_product_decisions(engine, eval_inputs, trace).await;
+    let evals = evaluate_product_decisions(engine, eval_inputs, trace)
+        .await
+        .results;
 
     let mut eligible = Vec::new();
     let mut ineligible = Vec::new();
@@ -477,6 +703,30 @@ pub async fn evaluate_eligibility(
 }
 
 pub(crate) type DecisionOutcome = Result<Value, Value>;
+
+/// Reused outcomes carry the representative run's timing and composed
+/// product label. Strip the timing rather than fabricate a measurement, and
+/// relabel the platform-generated product field so row evidence names the
+/// row actually being returned. Decision-authored output is unchanged: it is
+/// reusable only when static analysis proved it cannot depend on omitted row
+/// identity fields.
+fn shared_outcome_for_product(outcome: &DecisionOutcome, product: &ProductRef) -> DecisionOutcome {
+    match outcome {
+        Ok(value) => {
+            let mut value = value.clone();
+            if let Some(object) = value.as_object_mut() {
+                object.remove("performance");
+                if let Some(result) = object.get_mut("result").and_then(Value::as_object_mut) {
+                    if result.contains_key("product") {
+                        result.insert("product".into(), Value::String(product.code.clone()));
+                    }
+                }
+            }
+            Ok(value)
+        }
+        Err(err) => Err(err.clone()),
+    }
+}
 
 /// zen-loader misses surface inside the error value's message — the only
 /// signal available without reaching into the loader. Matched leniently.
@@ -648,5 +898,24 @@ mod tests {
         assert_eq!(r["id"], "error.decision");
         assert_eq!(r["source"], "system");
         assert_eq!(r["message"], "decision error: boom");
+    }
+
+    #[test]
+    fn shared_outcome_relabels_product_and_drops_representative_timing() {
+        let outcome: DecisionOutcome = Ok(json!({
+            "result": {"eligible": true, "reasons": [], "product": "SHAREA"},
+            "performance": "1ms"
+        }));
+        let shared = shared_outcome_for_product(
+            &outcome,
+            &ProductRef {
+                code: "SHAREB".into(),
+                name: "Sharing fixture B".into(),
+            },
+        )
+        .unwrap();
+        assert_eq!(shared["result"]["product"], "SHAREB");
+        assert!(shared.get("performance").is_none());
+        assert_eq!(shared["result"]["eligible"], true);
     }
 }

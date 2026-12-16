@@ -187,6 +187,10 @@ product/path keys.
     "productsScanned": 28,
     "productsExcluded": 20,
     "candidatesEvaluated": 16,
+    "mainEvalInvocations": 8,
+    "sharingHits": 8,
+    "sharingMisses": 8,
+    "unsharedRows": 0,
     "eligible": 5,
     "conditional": 2,
     "ineligible": 9,
@@ -291,6 +295,35 @@ contains derived economic facts when present, `referenceData` carries caller
 resolver provenance, and v2 rows also carry the exact variant identity
 evaluated. Row-level `assumptions`, `derivedFacts`, and `factOverrides` separate
 shopping hypotheses, computed inputs, and explicit scoped overrides.
+
+### Dependency-aware main-rule sharing
+
+`candidatesEvaluated` remains the number of expanded product/path/variant rows
+represented by the response. `mainEvalInvocations` is the number of composed
+base+product eligibility evaluations actually executed after conservative
+pre-overlay sharing. `sharingMisses` are first evaluations of distinct
+shareable inputs, `sharingHits` are additional rows served by those outcomes,
+and `unsharedRows` are rows evaluated without reuse. Therefore:
+
+```text
+candidatesEvaluated = sharingHits + sharingMisses + unsharedRows
+mainEvalInvocations = sharingMisses + unsharedRows
+```
+
+Sharing is structural, not key-name-based. The input identity includes the
+snapshot fingerprint, content hashes of the exact post-override base/product
+artifacts, and a canonical hash of the evaluation context. Static dependency
+analysis may omit the v2 `variant` object and catalog-identity product fields
+only when every composed artifact is proven not to read them. Program and
+investor overlays are not shared or approximated: they still attach and apply
+afterward against each row's exact context. Product-specific fact overrides
+and derived facts remain in the context hash.
+
+`trace: true` disables reuse because a trace is row-specific evidence; every
+traced row is executed and counted in `unsharedRows`. Unknown/dynamic graph
+shapes or terminal pass-through output shapes that could leak candidate
+identity also fall back to normal per-row evaluation rather than risking an
+incorrect shared verdict.
 
 Inline `pricing` reuses the exact merged context and exact v2 attachment set;
 it does not re-infer overlays from `scenario.programs`. A priced row therefore
