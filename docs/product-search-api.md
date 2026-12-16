@@ -199,6 +199,10 @@ product/path keys.
     "sharingHits": 8,
     "sharingMisses": 8,
     "unsharedRows": 0,
+    "catalogPrevalidatedRows": 2,
+    "engineCandidates": 14,
+    "decisionEvalInvocations": 15,
+    "fastFailProductSkips": 1,
     "eligible": 5,
     "conditional": 2,
     "ineligible": 9,
@@ -315,17 +319,66 @@ before relax/additional rules in sorted key order. Investor overlays may waive
 base/product/program reasons for a governed variance; same-layer overlays cannot
 suppress reasons emitted by another overlay in that same layer.
 
+### Catalog prevalidation and safe early exit
+
+`catalogPrevalidatedRows` counts expanded rows that were conclusively rejected
+by machine-readable catalog metadata before any base/product decision invocation.
+`engineCandidates` counts the rows that still entered the normal decision spine.
+Therefore:
+
+```text
+candidatesEvaluated = catalogPrevalidatedRows + engineCandidates
+```
+
+Prevalidation is deliberately conservative. Version-1 rules are simple owned
+comparisons over canonical context paths:
+
+- `in` fails when a present fact is outside the closed `values` set.
+- `notIn` fails only when a present fact equals an explicitly impossible value.
+- `min`/`max` fail when a present numeric fact crosses the bound.
+- Numeric membership is representation-insensitive: integer and floating-point
+  JSON spellings of the same number (for example `1` and `1.0`) are the same
+  fact, without collapsing distinct large integers through float rounding.
+- Missing, null, or type-incompatible facts never fail; they continue to the
+  normal strict/conditional missing-input path.
+- Optional `when` guards may only narrow applicability. Guard errors or
+  non-boolean results are treated as not applicable.
+- `mirrorsReasonId` identifies the normal decision reason mirrored by the
+  cheap rule. If an exact attached shopper/investor overlay suppresses or
+  relaxes that reason, prevalidation stands down for that row because the
+  overlay may intentionally rescue the normal outcome.
+
+A detailed catalog rejection is a normal structured hard reason whose source is
+`catalogPrevalidation`. The nested `catalogPrevalidation` object carries owner,
+path, operator, actual value, bound/values, optional guard/mirrored reason, and
+the artifact/catalog provenance object. Owners use `product:<code>`,
+`program:<code>`, or `investor:<code>` so the row explains which catalog layer
+rejected it. Invalid prevalidation metadata is a catalog configuration error,
+not silently ignored content.
+
+`decisionEvalInvocations` counts individual base/product artifact evaluations
+inside composed main-rule invocations. In strict mode with
+`includeIneligible: false`, detailed ineligibility evidence is unused, so a row
+whose base outcome already contains a hard failure may skip its product artifact
+and increment `fastFailProductSkips`. That optimization is disabled for a whole
+shared pre-overlay group whenever any row in the group has an overlay with
+suppression or relaxation capability. It is never used in conditional mode or
+when ineligible detail is requested. When trace is enabled, outcome sharing
+remains disabled as before; fast-fail is still permitted only because filtered
+ineligible rows are not returned at all.
+
 ### Dependency-aware main-rule sharing
 
 `candidatesEvaluated` remains the number of expanded product/path/variant rows
-represented by the response. `mainEvalInvocations` is the number of composed
-base+product eligibility evaluations actually executed after conservative
-pre-overlay sharing. `sharingMisses` are first evaluations of distinct
-shareable inputs, `sharingHits` are additional rows served by those outcomes,
-and `unsharedRows` are rows evaluated without reuse. Therefore:
+represented by the response, including catalog-prevalidated rows.
+`mainEvalInvocations` is the number of composed base+product eligibility
+evaluations actually executed after conservative pre-overlay sharing.
+`sharingMisses` are first evaluations of distinct shareable inputs,
+`sharingHits` are additional rows served by those outcomes, and `unsharedRows`
+are rows evaluated without reuse. Therefore:
 
 ```text
-candidatesEvaluated = sharingHits + sharingMisses + unsharedRows
+engineCandidates = sharingHits + sharingMisses + unsharedRows
 mainEvalInvocations = sharingMisses + unsharedRows
 ```
 
@@ -393,7 +446,12 @@ ids and conservative canonical-input mappings. This is deliberately basic
 plumbing, not a complete unknown-fact dependency solver.
 
 `includeIneligible: false` suppresses hard-ineligible rows. Eligible and
-conditional rows remain because both are viable shopping outcomes.
+conditional rows remain because both are viable shopping outcomes. Catalog-
+prevalidated rows are omitted before response materialization as well, while
+`summary.ineligible` and `summary.catalogPrevalidatedRows` still describe the
+evaluated candidate population. In strict mode this response shape also enables
+the conservative fast-fail accounting described above; it does not change the
+set of rows that would be eligible under the unoptimized path.
 
 ## Catalog metadata
 
@@ -409,6 +467,14 @@ the remaining product-dimension carriers:
   details null until source-driven agency catalog phases provide authoritative
   values.
 - `interest_only` — `none`, `optional`, or `required`.
+
+Migration `0026_catalog_prevalidation` adds nullable product `prevalidation`
+JSONB metadata. Versioned program artifacts may carry the same schema in
+`spec.prevalidation` for overlay-owned restrictions. The seeded live catalog
+uses this mechanism only for categorical restrictions mirrored by normal
+rules, with source provenance and conservative missing-fact behavior.
+Prevalidation is catalog evidence, not a heuristic shortcut or a replacement
+for decision artifacts.
 
 `term_months` remains the legacy term-bucket anchor exposed to existing rules
 as `product.termMonths`; `exact_term_months` is the actual candidate term. The

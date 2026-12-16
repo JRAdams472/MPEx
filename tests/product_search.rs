@@ -53,7 +53,7 @@ async fn post_raw(app: &Router, uri: &str, body: Value) -> (StatusCode, Value) {
 
 async fn post(app: &Router, uri: &str, body: Value) -> Value {
     let (status, body) = post_raw(app, uri, body).await;
-    assert_eq!(status, StatusCode::OK);
+    assert_eq!(status, StatusCode::OK, "response body: {body}");
     body
 }
 
@@ -2209,6 +2209,400 @@ async fn harborview_v2_variant_composition_is_deterministic() {
         }));
 }
 
+async fn insert_prevalidation_parity_fixtures(pool: &PgPool) {
+    for (code, prevalidation) in [
+        (
+            "PVVA30",
+            Some(json!({
+                "version": 1,
+                "source": {
+                    "type": "test-fixture",
+                    "document": "MPE-444 parity fixture mirroring the seeded VA occupancy test"
+                },
+                "rules": [
+                    {
+                        "id": "catalog.va.occupancy.nonprimary",
+                        "path": "property.occupancy",
+                        "op": "in",
+                        "values": ["primary"],
+                        "when": "loan.purpose != null and loan.purpose != 'streamlineRefi'",
+                        "message": "VA test fixture requires primary residence occupancy"
+                    }
+                ]
+            })),
+        ),
+        ("PVVA30C", None),
+    ] {
+        sqlx::query(
+            r#"INSERT INTO products (code,name,loan_type,amortization,term_months,description,
+                                   eligibility_base,agency,exact_term_months,execution_paths,
+                                   product_family,catalog_lane,prevalidation)
+             VALUES ($1,'MPE-444 prevalidation parity fixture','va','fixed',360,
+                     'test-only VA product fixture',
+                     'eligibility.base.va','gnma-va',360,'["manual"]',
+                     'government','test',$2)
+             ON CONFLICT (code) DO UPDATE SET
+               eligibility_base=EXCLUDED.eligibility_base,
+               execution_paths=EXCLUDED.execution_paths,
+               catalog_lane='test',
+               prevalidation=EXCLUDED.prevalidation,
+               active=true,
+               updated_at=now()"#,
+        )
+        .bind(code)
+        .bind(prevalidation)
+        .execute(pool)
+        .await
+        .unwrap();
+    }
+}
+
+#[tokio::test]
+async fn catalog_prevalidation_skips_impossible_va_coe_rows() {
+    let Ok(url) = std::env::var("DATABASE_URL") else {
+        return;
+    };
+    let pool = PgPool::connect(&url).await.unwrap();
+    let app = app_with_seed(&pool).await;
+
+    let mut facts = common_refinance();
+    facts["borrower"]["va"] = json!({"coeStatus": "notConfirmed"});
+    let mut request = search_request_v2(facts.clone());
+    request["constraints"] = json!({"products": ["VA30"], "executionPaths": ["manual"]});
+    let report = post(&app, "/api/evaluate/product-search", request).await;
+
+    let candidates = report["summary"]["candidatesEvaluated"].as_u64().unwrap();
+    assert!(candidates > 0);
+    assert_eq!(
+        report["summary"]["catalogPrevalidatedRows"].as_u64(),
+        Some(candidates),
+        "every VA expansion should be rejected before evaluation: {report}"
+    );
+    assert_eq!(report["summary"]["engineCandidates"], 0);
+    assert_eq!(report["summary"]["mainEvalInvocations"], 0);
+    assert!(report["results"].as_array().unwrap().iter().all(|row| {
+        row["status"] == "ineligible"
+            && row["reasons"].as_array().unwrap().iter().any(|reason| {
+                reason["source"] == "catalogPrevalidation"
+                    && reason["catalogPrevalidation"]["owner"] == "product:VA30"
+                    && reason["id"] == "catalog.va.coe.notconfirmed"
+            })
+    }));
+
+    facts["borrower"]["va"] = json!({});
+    let mut request = search_request_v2(facts);
+    request["constraints"] = json!({"products": ["VA30"], "executionPaths": ["manual"]});
+    let report = post(&app, "/api/evaluate/product-search", request).await;
+    assert_eq!(report["summary"]["catalogPrevalidatedRows"], 0);
+    assert_eq!(
+        report["summary"]["engineCandidates"],
+        report["summary"]["candidatesEvaluated"]
+    );
+    assert!(
+        report["summary"]["mainEvalInvocations"].as_u64().unwrap() > 0,
+        "absent COE evidence must still use the normal decision path: {report}"
+    );
+}
+
+#[tokio::test]
+async fn investor_overlay_prevalidation_skips_impossible_jumbo_rows() {
+    let Ok(url) = std::env::var("DATABASE_URL") else {
+        return;
+    };
+    let pool = PgPool::connect(&url).await.unwrap();
+    let app = app_with_seed(&pool).await;
+
+    let mut facts = common_refinance();
+    facts["loan"]["amount"] = json!(2_100_000.0);
+    facts["loan"]["baseAmount"] = json!(2_100_000.0);
+    facts["borrower"]["creditScore"] = json!(760);
+    let mut request = search_request_v2(facts);
+    request["constraints"] = json!({"products": ["HVJ30"], "executionPaths": ["manual"]});
+    let report = post(&app, "/api/evaluate/product-search", request).await;
+
+    assert_eq!(report["summary"]["engineCandidates"], 0);
+    assert_eq!(report["summary"]["mainEvalInvocations"], 0);
+    assert_eq!(
+        report["summary"]["catalogPrevalidatedRows"],
+        report["summary"]["candidatesEvaluated"]
+    );
+    assert!(report["results"].as_array().unwrap().iter().all(|row| {
+        row["status"] == "ineligible"
+            && row["reasons"].as_array().unwrap().iter().any(|reason| {
+                reason["source"] == "catalogPrevalidation"
+                    && reason["catalogPrevalidation"]["owner"] == "investor:hvCoreAssumptions"
+                    && reason["id"] == "catalog.harborview.amount.max"
+            })
+    }));
+}
+
+#[tokio::test]
+async fn overlay_rescinded_catalog_rules_do_not_prevalidate_exact_streamline_variants() {
+    let Ok(url) = std::env::var("DATABASE_URL") else {
+        return;
+    };
+    let pool = PgPool::connect(&url).await.unwrap();
+    let app = app_with_seed(&pool).await;
+
+    let mut facts = common_refinance();
+    facts["property"]["occupancy"] = json!("investment");
+    facts["loan"]["purpose"] = json!("rateTermRefi");
+    let mut request = search_request_v2(facts);
+    request["constraints"] = json!({
+        "products": ["FHA30"],
+        "executionPaths": ["streamline"]
+    });
+    let report = post(&app, "/api/evaluate/product-search", request).await;
+    let rows = report["results"].as_array().unwrap();
+    assert!(rows.len() > 1, "streamline variant rows missing: {report}");
+
+    let without_streamline = rows
+        .iter()
+        .find(|row| {
+            !row["variant"]["programSet"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|program| program == "fhaStreamline")
+        })
+        .expect("FHA row without fhaStreamline");
+    assert!(without_streamline["reasons"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|reason| {
+            reason["source"] == "catalogPrevalidation"
+                && reason["id"] == "catalog.fha.occupancy.primary"
+        }));
+
+    let streamline = rows
+        .iter()
+        .find(|row| {
+            row["variant"]["programSet"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|program| program == "fhaStreamline")
+        })
+        .expect("fhaStreamline variant row");
+    assert!(
+        !streamline["reasons"].as_array().unwrap().iter().any(|reason| {
+            reason["source"] == "catalogPrevalidation"
+                && reason["id"] == "catalog.fha.occupancy.primary"
+        }),
+        "the overlay that suppresses occupancy.primary must disable its mirrored catalog rejection: {streamline}"
+    );
+    assert!(
+        report["summary"]["engineCandidates"].as_u64().unwrap() > 0,
+        "the rescinded streamline variant must reach normal evaluation: {report}"
+    );
+}
+
+#[tokio::test]
+async fn prevalidated_rows_are_omitted_before_evaluation_when_ineligibility_detail_is_unneeded() {
+    let Ok(url) = std::env::var("DATABASE_URL") else {
+        return;
+    };
+    let pool = PgPool::connect(&url).await.unwrap();
+    let app = app_with_seed(&pool).await;
+
+    let mut facts = common_refinance();
+    facts["property"]["occupancy"] = json!("investment");
+    facts["loan"]["purpose"] = json!("cashOutRefi");
+    let mut included = search_request_v2(facts.clone());
+    included["constraints"] = json!({
+        "products": ["FHA30", "USDA30"],
+        "executionPaths": ["manual"]
+    });
+    let (_, detailed_bytes, detailed_status, detailed_report) = post_measure(&app, included).await;
+    assert_eq!(detailed_status, StatusCode::OK);
+
+    let mut omitted = search_request_v2(facts);
+    omitted["includeIneligible"] = json!(false);
+    omitted["constraints"] = json!({
+        "products": ["FHA30", "USDA30"],
+        "executionPaths": ["manual"]
+    });
+    let (_, lean_bytes, lean_status, lean_report) = post_measure(&app, omitted).await;
+    assert_eq!(lean_status, StatusCode::OK);
+
+    // The exact fhaStreamline variant can rescind the mirrored occupancy
+    // failure, so it must remain on the normal decision path even though its
+    // own program rules ultimately reject this cash-out/manual scenario. All
+    // other rows are conclusively catalog-rejected before evaluation.
+    assert_eq!(detailed_report["summary"]["engineCandidates"], 1);
+    assert_eq!(
+        lean_report["summary"]["engineCandidates"],
+        detailed_report["summary"]["engineCandidates"]
+    );
+    assert!(
+        detailed_report["summary"]["catalogPrevalidatedRows"]
+            .as_u64()
+            .unwrap()
+            > 0
+    );
+    assert_eq!(lean_report["summary"]["returned"], 0);
+    assert_eq!(lean_report["results"].as_array().unwrap().len(), 0);
+    assert!(
+        lean_report["summary"]["ineligible"].as_u64().unwrap() > 0,
+        "filtered catalog failures still count as ineligible candidates: {lean_report}"
+    );
+    assert_eq!(
+        lean_report["summary"]["catalogPrevalidatedRows"],
+        detailed_report["summary"]["catalogPrevalidatedRows"]
+    );
+    assert!(
+        lean_bytes < detailed_bytes,
+        "omitting detailed prevalidated rows should reduce response size ({} !< {})",
+        lean_bytes,
+        detailed_bytes
+    );
+}
+
+#[tokio::test]
+async fn strict_eligible_only_fast_fail_skips_product_evaluation_only_when_overlays_cannot_rescue()
+{
+    let Ok(url) = std::env::var("DATABASE_URL") else {
+        return;
+    };
+    let pool = PgPool::connect(&url).await.unwrap();
+    let app = app_with_seed(&pool).await;
+
+    let mut facts = common_refinance();
+    facts["borrower"]["creditScore"] = json!(500);
+    let mut request = search_request(facts);
+    request["includeIneligible"] = json!(false);
+    request["constraints"] = json!({
+        "products": ["FNMA30"],
+        "executionPaths": ["manual"]
+    });
+    let report = post(&app, "/api/evaluate/product-search", request).await;
+
+    assert_eq!(report["summary"]["catalogPrevalidatedRows"], 0);
+    assert_eq!(report["summary"]["engineCandidates"], 1);
+    assert_eq!(
+        report["summary"]["mainEvalInvocations"], 1,
+        "the base decision still runs once: {report}"
+    );
+    assert_eq!(
+        report["summary"]["fastFailProductSkips"], 1,
+        "the already-proven product row should skip its product artifact in strict eligible-only mode: {report}"
+    );
+    assert_eq!(
+        report["summary"]["decisionEvalInvocations"], 1,
+        "one base invocation plus one skipped product should perform only one artifact evaluation: {report}"
+    );
+    assert_eq!(report["summary"]["returned"], 0);
+}
+
+#[tokio::test]
+async fn strict_eligible_only_fast_fail_is_disabled_when_an_overlay_can_rescind_base_failure() {
+    let Ok(url) = std::env::var("DATABASE_URL") else {
+        return;
+    };
+    let pool = PgPool::connect(&url).await.unwrap();
+    let app = app_with_seed(&pool).await;
+
+    let mut facts = common_refinance();
+    facts["loan"]["purpose"] = json!("streamlineRefi");
+    facts["loan"]["ltv"] = json!(110.0);
+    let mut request = search_request_v2(facts);
+    request["includeIneligible"] = json!(false);
+    request["constraints"] = json!({
+        "products": ["FHA30"],
+        "executionPaths": ["manual"]
+    });
+    let report = post(&app, "/api/evaluate/product-search", request).await;
+
+    assert!(
+        report["summary"]["candidatesEvaluated"].as_u64().unwrap() > 0,
+        "FHA streamline variants should still expand: {report}"
+    );
+    assert_eq!(
+        report["summary"]["fastFailProductSkips"], 0,
+        "an overlay that suppresses ltv.max makes group-level fast-fail unsafe: {report}"
+    );
+    assert!(
+        report["summary"]["decisionEvalInvocations"]
+            .as_u64()
+            .unwrap()
+            > report["summary"]["mainEvalInvocations"].as_u64().unwrap(),
+        "base plus product artifacts must still execute when rescue is possible: {report}"
+    );
+}
+
+#[tokio::test]
+async fn prevalidation_is_conservative_and_matches_unoptimized_rows_in_strict_and_conditional_modes(
+) {
+    let Ok(url) = std::env::var("DATABASE_URL") else {
+        return;
+    };
+    let pool = PgPool::connect(&url).await.unwrap();
+    let app = app_with_seed(&pool).await;
+    insert_prevalidation_parity_fixtures(&pool).await;
+
+    let mut facts = common_refinance();
+    facts["loan"]["purpose"] = json!("purchase");
+    facts["property"]["occupancy"] = json!("secondHome");
+    let constraints = json!({
+        "products": ["PVVA30", "PVVA30C"],
+        "executionPaths": ["manual"]
+    });
+
+    for mode in ["strict", "conditional"] {
+        let mut request = search_request_v2(facts.clone());
+        request["mode"] = json!(mode);
+        request["constraints"] = constraints.clone();
+        let report = post(&app, "/api/evaluate/product-search", request).await;
+        let rows = report["results"].as_array().unwrap();
+        let prevalidated = rows
+            .iter()
+            .filter(|row| row["product"]["code"] == "PVVA30")
+            .collect::<Vec<_>>();
+        let control = rows
+            .iter()
+            .filter(|row| row["product"]["code"] == "PVVA30C")
+            .collect::<Vec<_>>();
+        assert_eq!(prevalidated.len(), control.len());
+        assert!(prevalidated.iter().all(|row| {
+            row["status"] == "ineligible"
+                && row["reasons"].as_array().unwrap().iter().any(|reason| {
+                    reason["source"] == "catalogPrevalidation"
+                        && reason["catalogPrevalidation"]["owner"] == "product:PVVA30"
+                        && reason["id"] == "catalog.va.occupancy.nonprimary"
+                })
+        }));
+        assert!(control.iter().all(|row| row["status"] == "ineligible"));
+        assert_eq!(
+            report["summary"]["catalogPrevalidatedRows"].as_u64(),
+            Some(prevalidated.len() as u64),
+            "only the fixture carrying explicit metadata may be prevalidated in {mode}: {report}"
+        );
+        assert_eq!(
+            report["summary"]["engineCandidates"].as_u64(),
+            Some(control.len() as u64)
+        );
+    }
+
+    facts["property"]
+        .as_object_mut()
+        .unwrap()
+        .remove("occupancy");
+    let mut request = search_request_v2(facts);
+    request["mode"] = json!("conditional");
+    request["constraints"] = constraints;
+    let report = post(&app, "/api/evaluate/product-search", request).await;
+    assert_eq!(report["summary"]["catalogPrevalidatedRows"], 0);
+    assert_eq!(
+        report["summary"]["engineCandidates"],
+        report["summary"]["candidatesEvaluated"]
+    );
+    assert!(
+        report["summary"]["mainEvalInvocations"].as_u64().unwrap() > 0,
+        "missing occupancy must not be converted into a catalog failure: {report}"
+    );
+}
+
 #[tokio::test]
 async fn product_scoped_derivation_makes_payment_and_dti_term_dependent() {
     let Ok(url) = std::env::var("DATABASE_URL") else {
@@ -2569,6 +2963,8 @@ async fn wide_open_variant_expanded_benchmark_artifact() {
 
     let mut scenarios = Vec::new();
     let wide_open = benchmark_request(search_request_v2(common_refinance()), None);
+    let mut wide_open_filtered = wide_open.clone();
+    wide_open_filtered["includeIneligible"] = json!(false);
     scenarios.push(("mixedAgencyConformingRefinanceWideOpen", wide_open));
 
     let fixed_arm = benchmark_request(
@@ -2602,6 +2998,24 @@ async fn wide_open_variant_expanded_benchmark_artifact() {
     government["underwriting"]["byPath"]["gus"] = json!({"ausRecommendation": "accept"});
     scenarios.push(("governmentProgramAndPathVariants", government));
 
+    // Phase 3 scaling proof: categorical catalog evidence rejects these rows
+    // before any main/product decision invocation. The scenario deliberately
+    // mixes product-owned VA evidence with investor-owned Harborview evidence.
+    let mut impossible_facts = common_refinance();
+    impossible_facts["loan"]["amount"] = json!(2_100_000);
+    impossible_facts["loan"]["baseAmount"] = json!(2_100_000);
+    impossible_facts["borrower"]["va"] = json!({"coeStatus": "notConfirmed"});
+    let impossible_prevalidated = benchmark_request(
+        search_request_v2(impossible_facts),
+        Some(&["VA30", "VA5ARM", "HVJ30"]),
+    );
+    let mut impossible_prevalidated_filtered = impossible_prevalidated.clone();
+    impossible_prevalidated_filtered["includeIneligible"] = json!(false);
+    scenarios.push((
+        "catalogPrevalidatedImpossibleExecutions",
+        impossible_prevalidated.clone(),
+    ));
+
     let mut jumbo_facts = common_refinance();
     jumbo_facts["loan"]["amount"] = json!(1_200_000);
     jumbo_facts["borrower"]["creditScore"] = json!(760);
@@ -2627,6 +3041,65 @@ async fn wide_open_variant_expanded_benchmark_artifact() {
     );
     scenarios.push(("sharedBaseSecondInvestorExecution", second_investor));
 
+    let (wide_filtered_ms, wide_filtered_bytes, wide_filtered_status, wide_filtered_report) =
+        post_measure(&app, wide_open_filtered).await;
+    assert_eq!(
+        wide_filtered_status,
+        StatusCode::OK,
+        "eligible-only wide-open benchmark failed: {wide_filtered_report}"
+    );
+
+    // Measure the explicit catalog-prevalidation detailed/lean pair as a
+    // median rather than relying on one noisy serialization sample. Both
+    // shapes skip the decision spine; the lean shape additionally omits the
+    // ineligible rows before materialization.
+    let mut impossible_detailed_ms = Vec::new();
+    let mut impossible_detailed_bytes = 0usize;
+    let mut impossible_detailed_report = json!(null);
+    for _ in 0..3 {
+        let (ms, bytes, status, body) = post_measure(&app, impossible_prevalidated.clone()).await;
+        assert_eq!(
+            status,
+            StatusCode::OK,
+            "detailed prevalidation benchmark failed: {body}"
+        );
+        impossible_detailed_ms.push(ms);
+        impossible_detailed_bytes = bytes;
+        impossible_detailed_report = body;
+    }
+    impossible_detailed_ms.sort_by(f64::total_cmp);
+    let mut impossible_filtered_ms = Vec::new();
+    let mut impossible_filtered_bytes = 0usize;
+    let mut impossible_filtered_report = json!(null);
+    for _ in 0..3 {
+        let (ms, bytes, status, body) =
+            post_measure(&app, impossible_prevalidated_filtered.clone()).await;
+        assert_eq!(
+            status,
+            StatusCode::OK,
+            "eligible-only prevalidation benchmark failed: {body}"
+        );
+        impossible_filtered_ms.push(ms);
+        impossible_filtered_bytes = bytes;
+        impossible_filtered_report = body;
+    }
+    impossible_filtered_ms.sort_by(f64::total_cmp);
+    assert_eq!(
+        impossible_detailed_report["summary"]["catalogPrevalidatedRows"],
+        impossible_detailed_report["summary"]["candidatesEvaluated"]
+    );
+    assert_eq!(
+        impossible_filtered_report["summary"]["catalogPrevalidatedRows"],
+        impossible_filtered_report["summary"]["candidatesEvaluated"]
+    );
+    assert_eq!(impossible_filtered_report["summary"]["returned"], 0);
+    assert!(
+        impossible_filtered_bytes < impossible_detailed_bytes,
+        "eligible-only prevalidation bytes should shrink ({} !< {})",
+        impossible_filtered_bytes,
+        impossible_detailed_bytes
+    );
+
     let mut scenario_measurements = Vec::new();
     for (name, request) in scenarios {
         let (ms, bytes, status, body) = post_measure(&app, request).await;
@@ -2640,6 +3113,10 @@ async fn wide_open_variant_expanded_benchmark_artifact() {
             "sharingHits": body["summary"]["sharingHits"],
             "sharingMisses": body["summary"]["sharingMisses"],
             "unsharedRows": body["summary"]["unsharedRows"],
+            "catalogPrevalidatedRows": body["summary"]["catalogPrevalidatedRows"],
+            "engineCandidates": body["summary"]["engineCandidates"],
+            "decisionEvalInvocations": body["summary"]["decisionEvalInvocations"],
+            "fastFailProductSkips": body["summary"]["fastFailProductSkips"],
             "returnedRows": body["summary"]["returned"],
             "eligible": body["summary"]["eligible"],
             "conditional": body["summary"]["conditional"],
@@ -2683,13 +3160,44 @@ async fn wide_open_variant_expanded_benchmark_artifact() {
             "v1SharingHits": v1_report["summary"]["sharingHits"],
             "v1SharingMisses": v1_report["summary"]["sharingMisses"],
             "v1UnsharedRows": v1_report["summary"]["unsharedRows"],
+            "v1CatalogPrevalidatedRows": v1_report["summary"]["catalogPrevalidatedRows"],
+            "v1EngineCandidates": v1_report["summary"]["engineCandidates"],
+            "v1DecisionEvalInvocations": v1_report["summary"]["decisionEvalInvocations"],
+            "v1FastFailProductSkips": v1_report["summary"]["fastFailProductSkips"],
             "v2Ms": v2_ms,
             "v2Bytes": v2_bytes,
             "v2Candidates": v2_report["summary"]["candidatesEvaluated"],
             "v2MainEvalInvocations": v2_report["summary"]["mainEvalInvocations"],
             "v2SharingHits": v2_report["summary"]["sharingHits"],
             "v2SharingMisses": v2_report["summary"]["sharingMisses"],
-            "v2UnsharedRows": v2_report["summary"]["unsharedRows"]
+            "v2UnsharedRows": v2_report["summary"]["unsharedRows"],
+            "v2CatalogPrevalidatedRows": v2_report["summary"]["catalogPrevalidatedRows"],
+            "v2EngineCandidates": v2_report["summary"]["engineCandidates"],
+            "v2DecisionEvalInvocations": v2_report["summary"]["decisionEvalInvocations"],
+            "v2FastFailProductSkips": v2_report["summary"]["fastFailProductSkips"]
+        },
+        "wideOpenEligibleOnly": {
+            "wallMs": wide_filtered_ms,
+            "responseBytes": wide_filtered_bytes,
+            "candidatesEvaluated": wide_filtered_report["summary"]["candidatesEvaluated"],
+            "catalogPrevalidatedRows": wide_filtered_report["summary"]["catalogPrevalidatedRows"],
+            "engineCandidates": wide_filtered_report["summary"]["engineCandidates"],
+            "mainEvalInvocations": wide_filtered_report["summary"]["mainEvalInvocations"],
+            "decisionEvalInvocations": wide_filtered_report["summary"]["decisionEvalInvocations"],
+            "fastFailProductSkips": wide_filtered_report["summary"]["fastFailProductSkips"],
+            "returnedRows": wide_filtered_report["summary"]["returned"]
+        },
+        "catalogPrevalidatedEligibleOnly": {
+            "detailedMedianMs": percentile(&impossible_detailed_ms, 0.5),
+            "filteredMedianMs": percentile(&impossible_filtered_ms, 0.5),
+            "wallDeltaMs": percentile(&impossible_detailed_ms, 0.5) - percentile(&impossible_filtered_ms, 0.5),
+            "detailedBytes": impossible_detailed_bytes,
+            "filteredBytes": impossible_filtered_bytes,
+            "responseBytesDelta": impossible_detailed_bytes - impossible_filtered_bytes,
+            "detailedReturnedRows": impossible_detailed_report["summary"]["returned"],
+            "filteredReturnedRows": impossible_filtered_report["summary"]["returned"],
+            "catalogPrevalidatedRows": impossible_filtered_report["summary"]["catalogPrevalidatedRows"],
+            "engineCandidates": impossible_filtered_report["summary"]["engineCandidates"]
         },
         "responseSize": {
             "eligibilityOnlyBytes": eligibility_only_bytes,

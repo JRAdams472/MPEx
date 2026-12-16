@@ -255,6 +255,9 @@ export interface ProgramDraft {
   additionalRules: ProgramRuleDraft[];
   suppressGroups: string;
   matrices: string;
+  /** Overlay-owned prevalidation is not edited in the narrow form yet, but it
+   *  must round-trip so saving cannot silently strip catalog metadata. */
+  prevalidation?: unknown;
   metadata?: unknown;
 }
 
@@ -291,6 +294,7 @@ export function specToProgramDraft(spec: ProgramSpec): ProgramDraft {
     })),
     suppressGroups: (spec.pricing?.suppressGroups ?? []).join(", "),
     matrices: (spec.pricing?.matrices ?? []).join(", "),
+    prevalidation: spec.prevalidation,
     metadata: spec.metadata,
   };
 }
@@ -441,6 +445,7 @@ export function programDraftToSpec(draft: ProgramDraft): {
       ...(compatibility ? { compatibility } : {}),
       ...(eligibility ? { eligibility } : {}),
       ...(pricing ? { pricing } : {}),
+      ...(draft.prevalidation !== undefined ? { prevalidation: draft.prevalidation } : {}),
       ...(draft.metadata !== undefined ? { metadata: draft.metadata } : {}),
     },
     errors: [],

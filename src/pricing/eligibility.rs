@@ -134,6 +134,12 @@ pub(crate) struct ProductDecisionOutput {
     pub outcome: DecisionOutcome,
     pub attached: Vec<crate::pricing::overlays::AttachedProgram>,
     pub context: Value,
+    /// Actual base/product decision evaluations performed for this representative
+    /// unique input. Shared rows reuse the outcome and do not increment counters.
+    pub decision_eval_count: usize,
+    /// True when a proven-ineligible base outcome made the product decision
+    /// unnecessary in eligible-only strict search.
+    pub product_evaluation_skipped: bool,
 }
 
 /// Execution reuse counters for one product-decision batch. `misses` are the
@@ -146,6 +152,12 @@ pub(crate) struct ProductDecisionEvalStats {
     pub sharing_hits: usize,
     pub sharing_misses: usize,
     pub unshared_rows: usize,
+    /// Individual base/product artifact evaluations inside the composed main
+    /// invocations. Fast-fail can make this lower than two per composed row.
+    pub decision_eval_invocations: usize,
+    /// Product artifact evaluations skipped because the base artifact already
+    /// proved strict ineligible status and no overlay could rescind that failure.
+    pub fast_fail_product_skips: usize,
 }
 
 pub(crate) struct ProductDecisionEvalBatch {
@@ -284,6 +296,7 @@ pub(crate) async fn evaluate_product_decisions(
     engine: DecisionEngine,
     inputs: Vec<ProductDecisionEval>,
     trace: bool,
+    fast_fail: bool,
 ) -> ProductDecisionEvalBatch {
     let input_count = inputs.len();
     let mut stats = ProductDecisionEvalStats::default();
@@ -315,6 +328,20 @@ pub(crate) async fn evaluate_product_decisions(
     }
     stats.main_eval_invocations = unique_indices.len();
 
+    // Fast-fail is safe only for an entire shared pre-overlay group. A reused
+    // outcome must remain complete enough for every row in that group, so one
+    // row with a suppressing/relaxing overlay disables the optimization for
+    // the representative evaluation as well.
+    let mut group_fast_fail = vec![fast_fail; unique_indices.len()];
+    if fast_fail {
+        for (index, input) in inputs.iter().enumerate() {
+            if input_has_rescinding_overlay(input) {
+                let unique = assignment[index].expect("eval assignment");
+                group_fast_fail[unique] = false;
+            }
+        }
+    }
+
     let opts = EvaluationSerializedOptions {
         trace: if trace {
             EvaluationTraceKind::Default
@@ -327,7 +354,9 @@ pub(crate) async fn evaluate_product_decisions(
     let mut slots: Vec<Option<ProductDecisionEval>> = inputs.into_iter().map(Some).collect();
     let handles: Vec<_> = unique_indices
         .iter()
-        .map(|input_index| {
+        .enumerate()
+        .map(|(unique, input_index)| {
+            let fast_fail_for_group = group_fast_fail[unique];
             let input = slots[*input_index]
                 .take()
                 .expect("representative eval input");
@@ -347,15 +376,26 @@ pub(crate) async fn evaluate_product_decisions(
                     .enable_all()
                     .build()
                     .expect("eval runtime");
+                let mut decision_eval_count = 0usize;
                 let base_outcome = input.base_key.as_ref().map(|bk| {
+                    decision_eval_count += 1;
                     rt.block_on(engine.evaluate_serialized(bk, input.context.clone().into(), opts))
                 });
-                let product_outcome = rt.block_on(engine.evaluate_serialized(
-                    &format!("eligibility.{}", input.product.code),
-                    input.context.clone().into(),
-                    opts,
-                ));
-                let outcome = compose_outcomes(&input.product, base_outcome, product_outcome);
+                let skip_product = fast_fail_for_group
+                    && base_outcome.as_ref().is_some_and(base_proves_ineligible);
+                let mut product_evaluation_skipped = false;
+                let outcome = if skip_product {
+                    product_evaluation_skipped = true;
+                    base_outcome.expect("base outcome used for fast-fail")
+                } else {
+                    decision_eval_count += 1;
+                    let product_outcome = rt.block_on(engine.evaluate_serialized(
+                        &format!("eligibility.{}", input.product.code),
+                        input.context.clone().into(),
+                        opts,
+                    ));
+                    compose_outcomes(&input.product, base_outcome, product_outcome)
+                };
                 let eligible = outcome
                     .as_ref()
                     .ok()
@@ -370,6 +410,8 @@ pub(crate) async fn evaluate_product_decisions(
                     outcome,
                     attached: input.attached,
                     context: input.context,
+                    decision_eval_count,
+                    product_evaluation_skipped,
                 }
             })
         })
@@ -380,6 +422,11 @@ pub(crate) async fn evaluate_product_decisions(
             .into_iter()
             .map(|result| Some(result.map_err(|err| err.to_string())))
             .collect();
+
+    for output in unique_results.iter().flatten().flatten() {
+        stats.decision_eval_invocations += output.decision_eval_count;
+        stats.fast_fail_product_skips += usize::from(output.product_evaluation_skipped);
+    }
 
     let mut final_results: Vec<Option<Result<ProductDecisionOutput, String>>> =
         (0..input_count).map(|_| None).collect();
@@ -395,6 +442,8 @@ pub(crate) async fn evaluate_product_decisions(
                 product: input.product,
                 attached: input.attached,
                 context: input.context,
+                decision_eval_count: representative.decision_eval_count,
+                product_evaluation_skipped: representative.product_evaluation_skipped,
             }),
             Err(err) => Err(err.clone()),
         };
@@ -564,7 +613,7 @@ pub async fn evaluate_eligibility(
         )
         .collect();
 
-    let evals = evaluate_product_decisions(engine, eval_inputs, trace)
+    let evals = evaluate_product_decisions(engine, eval_inputs, trace, false)
         .await
         .results;
 
@@ -715,6 +764,39 @@ pub async fn evaluate_eligibility(
         program_attachments,
         elapsed_ms,
     })
+}
+
+fn input_has_rescinding_overlay(input: &ProductDecisionEval) -> bool {
+    input.attached.iter().any(|overlay| {
+        overlay
+            .spec
+            .eligibility
+            .as_ref()
+            .is_some_and(|delta| !delta.suppress_reasons.is_empty() || !delta.relax.is_empty())
+    })
+}
+
+/// Conservative proof used by strict eligible-only search: a successful base
+/// outcome with an explicit negative verdict and at least one emitted failure
+/// reason cannot become eligible through a product decision when no attached
+/// overlay can rescind it. Errors, missing artifacts, malformed verdicts, and
+/// unusual successful-but-empty outputs do not use this optimization.
+fn base_proves_ineligible(outcome: &DecisionOutcome) -> bool {
+    let Ok(value) = outcome else {
+        return false;
+    };
+    let Some(result) = value.get("result") else {
+        return false;
+    };
+    let explicitly_ineligible = result
+        .get("eligible")
+        .and_then(Value::as_bool)
+        .is_some_and(|eligible| !eligible);
+    let has_reasons = result
+        .get("reasons")
+        .and_then(Value::as_array)
+        .is_some_and(|reasons| !reasons.is_empty());
+    explicitly_ineligible && has_reasons
 }
 
 pub(crate) type DecisionOutcome = Result<Value, Value>;

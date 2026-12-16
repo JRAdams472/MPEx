@@ -430,3 +430,88 @@ async fn seeded_representative_investor_catalog_is_explicitly_governed() {
         );
     }
 }
+
+#[tokio::test]
+async fn seeded_catalog_prevalidation_is_valid_source_traceable_and_mirrored() {
+    let Some(pool) = pool().await else {
+        return;
+    };
+
+    let products: Vec<(String, String, serde_json::Value)> = sqlx::query_as(
+        "SELECT code, eligibility_base, prevalidation FROM products
+         WHERE prevalidation IS NOT NULL ORDER BY code",
+    )
+    .fetch_all(&pool)
+    .await
+    .unwrap();
+    assert!(
+        products.len() >= 10,
+        "government catalog products should carry seeded prevalidation metadata"
+    );
+    for (code, base_key, raw) in products {
+        let owner = format!("product:{code}");
+        let spec = mpex::rules::prevalidation::PrevalidationSpec::parse(&raw, &owner)
+            .unwrap_or_else(|err| panic!("{owner} prevalidation does not validate: {err}"));
+        assert!(
+            raw["source"]["document"]
+                .as_str()
+                .is_some_and(|v| !v.is_empty()),
+            "{owner} missing source.document"
+        );
+        assert!(
+            raw["source"]["section"]
+                .as_str()
+                .is_some_and(|v| !v.is_empty()),
+            "{owner} missing source.section"
+        );
+        let (base_jdm,): (serde_json::Value,) =
+            sqlx::query_as("SELECT jdm FROM decisions WHERE key = $1 AND status = 'draft'")
+                .bind(&base_key)
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        let base_text = base_jdm.to_string();
+        for rule in &spec.rules {
+            let mirrored = rule.mirrors_reason_id.as_deref().unwrap_or_else(|| {
+                panic!(
+                    "{owner} rule {} must declare its mirrored decision reason",
+                    rule.id
+                )
+            });
+            assert!(
+                base_text.contains(mirrored),
+                "{owner} rule {mirrored} has no backing reason in {base_key}; prevalidation must not invent eligibility outcomes"
+            );
+        }
+    }
+
+    let (hv_spec,): (serde_json::Value,) = sqlx::query_as(
+        "SELECT spec FROM programs WHERE key = 'hvCoreAssumptions' AND status = 'draft'",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    let prevalidation = mpex::rules::prevalidation::PrevalidationSpec::parse(
+        &hv_spec["prevalidation"],
+        "investor:hvCoreAssumptions",
+    )
+    .unwrap_or_else(|err| panic!("Harborview prevalidation does not validate: {err}"));
+    let normal_reasons = hv_spec["eligibility"]["additionalRules"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|rule| rule["reasonId"].as_str())
+        .collect::<std::collections::BTreeSet<_>>();
+    for rule in &prevalidation.rules {
+        let mirrored = rule.mirrors_reason_id.as_deref().unwrap_or_else(|| {
+            panic!(
+                "Harborview rule {} must declare its mirrored decision reason",
+                rule.id
+            )
+        });
+        assert!(
+            normal_reasons.contains(mirrored),
+            "Harborview prevalidation rule {mirrored} lacks a normal overlay rule; cheap rejection must not change policy"
+        );
+    }
+}

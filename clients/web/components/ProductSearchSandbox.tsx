@@ -559,6 +559,16 @@ export default function ProductSearchSandbox({
         <Box sx={{ mt: 2 }}>
           <Stack direction="row" spacing={1} useFlexGap sx={{ flexWrap: "wrap", mb: 1.5 }}>
             <Chip label={`${report.summary.candidatesEvaluated} candidates`} />
+            {report.summary.catalogPrevalidatedRows > 0 && (
+              <Chip
+                color="warning"
+                variant="outlined"
+                label={`${report.summary.catalogPrevalidatedRows} catalog prevalidated`}
+              />
+            )}
+            {report.summary.engineCandidates !== report.summary.candidatesEvaluated && (
+              <Chip variant="outlined" label={`${report.summary.engineCandidates} engine candidates`} />
+            )}
             <Chip color="success" variant="outlined" label={`${report.summary.eligible} eligible`} />
             <Chip color="warning" variant="outlined" label={`${report.summary.conditional} conditional`} />
             <Chip color="error" variant="outlined" label={`${report.summary.ineligible} ineligible`} />
