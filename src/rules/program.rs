@@ -1,6 +1,8 @@
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use crate::rules::prevalidation::PrevalidationSpec;
+
 /// Program/feature/investor overlay spec — the stored authoring format (MPE-345).
 /// Overlays are structured configuration, not arbitrary logic: composition
 /// (attachment, suppression, relaxation) happens in the Rust eval pipeline,
@@ -35,6 +37,11 @@ pub struct ProgramSpec {
     pub eligibility: Option<EligibilityDelta>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pricing: Option<PricingDelta>,
+    /// Conservative structured catalog facts that can conclusively reject a
+    /// row before the expensive decision pass. Overlay-owned restrictions use
+    /// the same schema as product metadata; absence remains normal evaluation.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prevalidation: Option<PrevalidationSpec>,
     /// Descriptive, non-evaluated program metadata (process-only effects
     /// such as appraisal/documentation requirements). Never interpreted by
     /// the pipeline; carried so catalog authors can keep fidelity notes with
@@ -370,6 +377,9 @@ impl ProgramSpec {
                     )
                 })?;
             }
+        }
+        if let Some(prevalidation) = &self.prevalidation {
+            prevalidation.validate(&format!("program:{}", self.code))?;
         }
         if let Some(pricing) = &self.pricing {
             for group in &pricing.suppress_groups {

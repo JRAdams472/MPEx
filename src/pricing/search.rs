@@ -17,6 +17,9 @@ use crate::pricing::eligibility::{
     decision_share_key, evaluate_product_decisions, json_reason, normalize_reason, EvalRevision,
     ProductDecisionEval, ProductRef,
 };
+use crate::rules::prevalidation::{
+    evaluate_prevalidation_with_rescinded, PrevalidationFailure, PrevalidationSpec,
+};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
@@ -161,6 +164,7 @@ struct SearchProductRow {
     arm_cap_family: Option<String>,
     interest_only: String,
     catalog_lane: String,
+    prevalidation: Option<Value>,
     rate_sheet_key: Option<String>,
     investor_kind: Option<String>,
     investor_content_class: Option<String>,
@@ -226,6 +230,20 @@ struct Candidate {
     execution_path: Option<String>,
     key: String,
     variant: Option<VariantInfo>,
+}
+
+struct EvalMeta {
+    candidate: Candidate,
+    assumptions: Vec<SearchAssumption>,
+    derived_facts: Vec<crate::pricing::derived::DerivedFact>,
+    fact_overrides: Vec<FactOverrideApplication>,
+    /// Catalog-rejected rows keep their exact context/attachments for audit
+    /// evidence but never enter the expensive decision-evaluation spine.
+    prevalidated: Option<(
+        PrevalidationFailure,
+        Vec<crate::pricing::overlays::AttachedProgram>,
+        Value,
+    )>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -373,6 +391,18 @@ pub struct SearchSummary {
     /// Rows evaluated without reuse because tracing was requested or static
     /// dependency analysis could not prove outcome sharing safe.
     pub unshared_rows: usize,
+    /// Expanded rows conclusively rejected by owned catalog prevalidation
+    /// before any main/product decision invocation.
+    pub catalog_prevalidated_rows: usize,
+    /// Expanded rows that reached the decision-evaluation spine. This is the
+    /// row-count input to sharing; `main_eval_invocations` is the distinct-work count.
+    pub engine_candidates: usize,
+    /// Individual base/product artifact evaluations performed inside the
+    /// composed main invocations. Catalog prevalidated rows contribute zero.
+    pub decision_eval_invocations: usize,
+    /// Product decision evaluations skipped after a base decision already
+    /// proved the row ineligible in eligible-only strict mode.
+    pub fast_fail_product_skips: usize,
     pub eligible: usize,
     pub conditional: usize,
     pub ineligible: usize,
@@ -449,13 +479,25 @@ pub async fn evaluate_product_search(
         "SELECT p.code, p.name, p.eligibility_base, p.amortization, p.loan_type, p.term_months,
                 p.exact_term_months, p.arm_initial_fixed_months, p.agency, p.execution_paths,
                 p.product_family, p.investor, p.arm_index, p.arm_margin, p.arm_cap_family, p.interest_only,
-                p.catalog_lane, p.rate_sheet_key, i.kind AS investor_kind, i.content_class AS investor_content_class, i.owner AS investor_owner
+                p.catalog_lane, p.prevalidation, p.rate_sheet_key, i.kind AS investor_kind, i.content_class AS investor_content_class, i.owner AS investor_owner
          FROM products p
          LEFT JOIN investors i ON i.code = p.investor
          WHERE p.active ORDER BY p.code",
     )
     .fetch_all(pool)
     .await?;
+    let mut product_prevalidation = BTreeMap::new();
+    for product in &products {
+        let parsed = product
+            .prevalidation
+            .as_ref()
+            .map(|value| {
+                PrevalidationSpec::parse(value, &format!("product:{}", product.code))
+                    .map_err(|err| AppError::Internal(anyhow::anyhow!(err)))
+            })
+            .transpose()?;
+        product_prevalidation.insert(product.code.clone(), parsed);
+    }
 
     // Resolve the data-driven conforming limit once on the common facts. This
     // is the same snapshot-scoped pure-eval boundary used by legacy eligibility.
@@ -548,6 +590,24 @@ pub async fn evaluate_product_search(
                 code: base_candidate.product.code.clone(),
                 name: base_candidate.product.name.clone(),
             };
+            let prevalidated = evaluate_candidate_prevalidation(
+                &context,
+                product_prevalidation
+                    .get(&base_candidate.product.code)
+                    .and_then(Option::as_ref),
+                &base_candidate.product.code,
+                &attached,
+            );
+            if let Some(failure) = prevalidated {
+                eval_meta.push(EvalMeta {
+                    candidate: base_candidate,
+                    assumptions,
+                    derived_facts,
+                    fact_overrides,
+                    prevalidated: Some((failure, attached, context)),
+                });
+                continue;
+            }
             let share_key = decision_share_key(
                 snapshot,
                 base_candidate.product.eligibility_base.as_deref(),
@@ -562,7 +622,13 @@ pub async fn evaluate_product_search(
                 product,
                 share_key,
             });
-            eval_meta.push((base_candidate, assumptions, derived_facts, fact_overrides));
+            eval_meta.push(EvalMeta {
+                candidate: base_candidate,
+                assumptions,
+                derived_facts,
+                fact_overrides,
+                prevalidated: None,
+            });
             continue;
         }
 
@@ -640,6 +706,24 @@ pub async fn evaluate_product_search(
                 code: candidate.product.code.clone(),
                 name: candidate.product.name.clone(),
             };
+            let prevalidated = evaluate_candidate_prevalidation(
+                &context,
+                product_prevalidation
+                    .get(&candidate.product.code)
+                    .and_then(Option::as_ref),
+                &candidate.product.code,
+                &attached,
+            );
+            if let Some(failure) = prevalidated {
+                eval_meta.push(EvalMeta {
+                    candidate,
+                    assumptions: assumptions.clone(),
+                    derived_facts,
+                    fact_overrides,
+                    prevalidated: Some((failure, attached, context)),
+                });
+                continue;
+            }
             let share_key = decision_share_key(
                 snapshot,
                 candidate.product.eligibility_base.as_deref(),
@@ -654,25 +738,66 @@ pub async fn evaluate_product_search(
                 product,
                 share_key,
             });
-            eval_meta.push((
+            eval_meta.push(EvalMeta {
                 candidate,
-                assumptions.clone(),
+                assumptions: assumptions.clone(),
                 derived_facts,
                 fact_overrides,
-            ));
+                prevalidated: None,
+            });
         }
     }
 
-    tracing::Span::current().record("candidates", eval_inputs.len());
-    let eval_batch = evaluate_product_decisions(engine.clone(), eval_inputs, req.trace).await;
+    let candidates_evaluated = eval_meta.len();
+    let catalog_prevalidated_rows = eval_meta
+        .iter()
+        .filter(|meta| meta.prevalidated.is_some())
+        .count();
+    let engine_candidates = eval_inputs.len();
+    tracing::Span::current().record("candidates", engine_candidates);
+    let eval_batch = evaluate_product_decisions(
+        engine.clone(),
+        eval_inputs,
+        req.trace,
+        req.mode == SearchMode::Strict && !req.include_ineligible.unwrap_or(true),
+    )
+    .await;
     let evals = eval_batch.results;
     let eval_stats = eval_batch.stats;
 
+    let include_ineligible = req.include_ineligible.unwrap_or(true);
     let mut rows = Vec::new();
     let mut pricing_inputs = Vec::new();
-    for (join, (candidate, assumptions, derived_facts, fact_overrides)) in
-        evals.into_iter().zip(eval_meta.into_iter())
-    {
+    let mut evals = evals.into_iter();
+    for meta in eval_meta {
+        let EvalMeta {
+            candidate,
+            assumptions,
+            derived_facts,
+            fact_overrides,
+            prevalidated,
+        } = meta;
+        if let Some((failure, attached, context)) = prevalidated {
+            // Eligible-only callers never receive hard-ineligible rows, so do
+            // not pay even the cheap row-materialization cost for catalog
+            // rejections. Summary counters below still account for them.
+            if include_ineligible {
+                rows.push(search_outcome(
+                    candidate,
+                    assumptions,
+                    derived_facts,
+                    fact_overrides,
+                    SearchOutcomeStatus::Ineligible,
+                    vec![failure.reason],
+                    Vec::new(),
+                    &attached,
+                    &context,
+                    None,
+                ));
+            }
+            continue;
+        }
+        let join = evals.next().expect("eval result for engine candidate");
         let row = match join {
             Ok(output) => {
                 let pricing_product = output.product.clone();
@@ -716,6 +841,7 @@ pub async fn evaluate_product_search(
         };
         rows.push(row);
     }
+    debug_assert!(evals.next().is_none());
 
     let pricing_summary = if let Some(options) = req.pricing {
         let started = std::time::Instant::now();
@@ -784,9 +910,13 @@ pub async fn evaluate_product_search(
     let ineligible_count = rows
         .iter()
         .filter(|r| r.status == SearchOutcomeStatus::Ineligible)
-        .count();
-    let candidates_evaluated = rows.len();
-    if !req.include_ineligible.unwrap_or(true) {
+        .count()
+        + if include_ineligible {
+            0
+        } else {
+            catalog_prevalidated_rows
+        };
+    if !include_ineligible {
         rows.retain(|r| r.status != SearchOutcomeStatus::Ineligible);
     }
     let groups = build_groups(&rows, req.mode);
@@ -825,6 +955,10 @@ pub async fn evaluate_product_search(
             sharing_hits: eval_stats.sharing_hits,
             sharing_misses: eval_stats.sharing_misses,
             unshared_rows: eval_stats.unshared_rows,
+            catalog_prevalidated_rows,
+            engine_candidates,
+            decision_eval_invocations: eval_stats.decision_eval_invocations,
+            fast_fail_product_skips: eval_stats.fast_fail_product_skips,
             eligible: eligible_count,
             conditional: conditional_count,
             ineligible: ineligible_count,
@@ -996,6 +1130,54 @@ fn apply_program_fact_overrides(
             });
         }
     }
+}
+
+/// Evaluates product-owned prevalidation first, then attached overlay-owned
+/// prevalidation in deterministic attachment order. Investor overlay owners use
+/// their `investor:<code>` provenance so generated rows explain which catalog
+/// layer conclusively rejected the candidate.
+fn evaluate_candidate_prevalidation(
+    context: &Value,
+    product_spec: Option<&PrevalidationSpec>,
+    product_code: &str,
+    attached: &[crate::pricing::overlays::AttachedProgram],
+) -> Option<PrevalidationFailure> {
+    let mut rescinded_reason_ids = BTreeSet::new();
+    for overlay in attached {
+        if let Some(delta) = overlay.spec.eligibility.as_ref() {
+            rescinded_reason_ids.extend(delta.suppress_reasons.iter().cloned());
+            rescinded_reason_ids.extend(delta.relax.iter().map(|rule| rule.reason_id.clone()));
+        }
+    }
+
+    if let Some(spec) = product_spec {
+        let owner = format!("product:{product_code}");
+        if let Some(failure) = evaluate_prevalidation_with_rescinded(
+            context,
+            [(owner.as_str(), spec)],
+            &rescinded_reason_ids,
+        ) {
+            return Some(failure);
+        }
+    }
+    for overlay in attached {
+        let Some(spec) = overlay.spec.prevalidation.as_ref() else {
+            continue;
+        };
+        let owner = if crate::pricing::overlays::is_investor_overlay(&overlay.spec) {
+            format!("investor:{}", overlay.key)
+        } else {
+            format!("program:{}", overlay.key)
+        };
+        if let Some(failure) = evaluate_prevalidation_with_rescinded(
+            context,
+            [(owner.as_str(), spec)],
+            &rescinded_reason_ids,
+        ) {
+            return Some(failure);
+        }
+    }
+    None
 }
 
 fn finalize_candidate_context(

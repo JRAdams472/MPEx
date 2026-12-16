@@ -115,6 +115,8 @@ export interface Product {
   interestOnly: "none" | "optional" | "required" | string;
   /** Source-catalog lane: live realistic products or explicit test fixtures. */
   catalogLane: "live" | "test" | string;
+  /** Conservative structured catalog prevalidation metadata, when configured. */
+  prevalidation?: unknown | null;
 }
 
 export interface IndexRate {
@@ -494,6 +496,8 @@ export interface ProgramSpec {
     suppressGroups?: string[];
     matrices?: string[];
   };
+  /** Conservative overlay-owned catalog prevalidation facts (MPE-444). */
+  prevalidation?: unknown;
   metadata?: unknown;
 }
 
@@ -518,8 +522,9 @@ export interface SimulateResult {
   performance?: string;
 }
 
-/** Structured ineligibility reason (MPE-341). `source` is
- *  `base | product | program:<code> | investor:<code>` (`system` for pipeline errors). */
+/** Structured ineligibility reason (MPE-341). `source` is normally
+ *  `base | product | program:<code> | investor:<code>`; catalog prevalidation
+ *  uses `catalogPrevalidation`, and pipeline errors use `system`. */
 export interface Reason {
   id: string;
   message: string;
@@ -861,6 +866,14 @@ export interface ProductSearchReport {
     sharingMisses: number;
     /** Rows not eligible for reuse (trace mode or unproven dependencies). */
     unsharedRows: number;
+    /** Rows conclusively rejected by catalog metadata before decision evaluation. */
+    catalogPrevalidatedRows: number;
+    /** Expanded rows that reached the decision-evaluation spine. */
+    engineCandidates: number;
+    /** Individual base/product artifact evaluations performed. */
+    decisionEvalInvocations: number;
+    /** Product artifact evaluations skipped by strict eligible-only fast-fail. */
+    fastFailProductSkips: number;
     eligible: number;
     conditional: number;
     ineligible: number;

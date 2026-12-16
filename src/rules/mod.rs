@@ -3,6 +3,7 @@ pub mod dependencies;
 pub mod loader;
 pub mod matrix;
 pub mod overrides;
+pub mod prevalidation;
 pub mod program;
 pub mod publish;
 pub mod rate_sheet;

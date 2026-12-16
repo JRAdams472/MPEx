@@ -31,6 +31,7 @@ struct ProductRow {
     arm_cap_family: Option<String>,
     interest_only: String,
     catalog_lane: String,
+    prevalidation: Option<Value>,
     rate_sheet_key: Option<String>,
     investor_kind: Option<String>,
     investor_content_class: Option<String>,
@@ -43,7 +44,7 @@ pub async fn list(State(state): State<AppState>) -> Result<Json<Value>, AppError
                 p.mnd_label, p.base_product_code, p.rate_adjustment, p.eligibility_base, p.agency,
                 p.margin, p.exact_term_months, p.arm_initial_fixed_months, p.execution_paths,
                 p.product_family, p.investor, p.arm_index, p.arm_margin, p.arm_cap_family, p.interest_only,
-                p.catalog_lane, p.rate_sheet_key, i.kind AS investor_kind, i.content_class AS investor_content_class, i.owner AS investor_owner
+                p.catalog_lane, p.prevalidation, p.rate_sheet_key, i.kind AS investor_kind, i.content_class AS investor_content_class, i.owner AS investor_owner
          FROM products p LEFT JOIN investors i ON i.code = p.investor ORDER BY p.code",
     )
     .fetch_all(&state.pool)
@@ -76,6 +77,7 @@ pub async fn list(State(state): State<AppState>) -> Result<Json<Value>, AppError
                 "armCapFamily": row.arm_cap_family,
                 "interestOnly": row.interest_only,
                 "catalogLane": row.catalog_lane,
+                "prevalidation": row.prevalidation,
                 "rateSheetKey": row.rate_sheet_key,
                 "effectiveRateSheetKey": row.rate_sheet_key.clone().unwrap_or_else(|| row.code.clone()),
                 "investorKind": row.investor_kind,
