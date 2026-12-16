@@ -68,9 +68,13 @@ pub struct AdjustmentLine {
     /// price-points adjustment semantics.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub component: Option<MatrixComponent>,
-    /// Program that activated this overlay-scoped matrix, when applicable.
+    /// Legacy provenance string (`program:<code>` or `investor:<code>`) for
+    /// the overlay that activated this overlay-scoped matrix, when applicable.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub program: Option<String>,
+    /// Structured activating-overlay provenance for new consumers.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub activated_by: Option<Value>,
     /// Aggregated value before cap/rounding mechanics.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub raw_value: Option<f64>,
@@ -115,9 +119,13 @@ pub struct CostComponentLine {
     /// equivalents; annual/monthly units describe their stated period.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub amount_usd: Option<f64>,
-    /// Program that activated this overlay-scoped matrix, when applicable.
+    /// Legacy provenance string (`program:<code>` or `investor:<code>`) for
+    /// the overlay that activated this overlay-scoped matrix, when applicable.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub program: Option<String>,
+    /// Structured activating-overlay provenance for new consumers.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub activated_by: Option<Value>,
 }
 
 #[derive(Debug, Serialize)]
@@ -148,6 +156,9 @@ pub struct PricedProduct {
     /// back to these.
     #[serde(skip_serializing_if = "Vec::is_empty", default)]
     pub programs: Vec<Value>,
+    /// Investor execution overlays resolved for this exact product execution.
+    #[serde(skip_serializing_if = "Vec::is_empty", default)]
+    pub investor_overlays: Vec<Value>,
     pub lines: Vec<PricingLine>,
 }
 
@@ -373,12 +384,14 @@ struct Job {
     /// Applicable matrices in waterfall application order — priority
     /// ascending, key as the deterministic tiebreak.
     matrices: Vec<crate::rules::snapshot::MatrixMeta>,
-    /// Exclusion group -> first suppressing program (`program:<code>`),
-    /// resolved from this product's attached overlays (MPE-345).
+    /// Exclusion group -> first suppressing overlay (`program:<code>` or
+    /// `investor:<code>`), resolved from this product's attached overlays.
     suppressed_groups: Vec<(String, String)>,
-    /// Attached program provenance for the response.
+    /// Attached shopper-program provenance for the response.
     programs: Vec<Value>,
-    /// Overlay-scoped matrix key -> first attached program declaring it.
+    /// Attached investor-overlay provenance for the response.
+    investor_overlays: Vec<Value>,
+    /// Overlay-scoped matrix key -> first attached overlay declaring it.
     matrix_programs: Vec<(String, String)>,
     /// Loan + limits + product metadata context matrices evaluate against.
     context: Value,
@@ -418,13 +431,20 @@ fn build_job(
         .and_then(Value::as_str);
     let loan_attached =
         crate::pricing::overlays::resolve_attachments(product_ctx, snapshot.programs.as_slice());
-    let attached = crate::pricing::overlays::for_product(
+    let mut attached = crate::pricing::overlays::for_product(
         &loan_attached,
         product_ctx,
         amortization,
         agency,
         investor,
     );
+    attached.extend(crate::pricing::overlays::resolve_investor_overlays(
+        product_ctx,
+        snapshot.programs.as_slice(),
+        amortization,
+        agency,
+        investor,
+    ));
     build_job_for_attachment(
         product,
         product_ctx,
@@ -500,8 +520,9 @@ fn build_job_for_attachment(
         return reject(product, format!("no prices at lock term {term}"), unpriced);
     }
     let suppressed_groups = crate::pricing::overlays::suppressed_groups(&attached);
-    // Overlay-scoped matrices activate only when their declaring program is
-    // attached to this exact product variant; every other matrix is always-on.
+    // Overlay-scoped matrices activate only when their declaring program or
+    // investor overlay is attached to this exact product execution; every other
+    // matrix is always-on.
     let active_overlay_keys: Vec<&str> = attached
         .iter()
         .filter_map(|p| p.spec.pricing.as_ref())
@@ -512,7 +533,10 @@ fn build_job_for_attachment(
         if let Some(pricing) = &program.spec.pricing {
             for matrix in &pricing.matrices {
                 if !matrix_programs.iter().any(|(key, _)| key == matrix) {
-                    matrix_programs.push((matrix.clone(), format!("program:{}", program.key)));
+                    matrix_programs.push((
+                        matrix.clone(),
+                        crate::pricing::overlays::overlay_source(program),
+                    ));
                 }
             }
         }
@@ -537,15 +561,14 @@ fn build_job_for_attachment(
     // Waterfall application order: priority ascending, key tiebreak — total
     // and deterministic even when two matrices share a priority.
     matrices.sort_by(|a, b| a.priority.cmp(&b.priority).then_with(|| a.key.cmp(&b.key)));
-    let programs: Vec<Value> = attached
+    let (program_layer, investor_layer) = crate::pricing::overlays::partition_layers(&attached);
+    let programs: Vec<Value> = program_layer
         .iter()
-        .map(|p| {
-            json!({
-                "code": p.key,
-                "name": p.spec.name,
-                "source": p.source,
-            })
-        })
+        .map(crate::pricing::overlays::attachment_json)
+        .collect();
+    let investor_overlays: Vec<Value> = investor_layer
+        .iter()
+        .map(crate::pricing::overlays::attachment_json)
         .collect();
     Some(Job {
         product,
@@ -554,6 +577,7 @@ fn build_job_for_attachment(
         matrices,
         suppressed_groups,
         programs,
+        investor_overlays,
         matrix_programs,
         context: product_ctx.clone(),
         term,
@@ -691,6 +715,7 @@ fn price_product(
         product: job.product,
         rate_sheet: job.sheet_key,
         programs: job.programs,
+        investor_overlays: job.investor_overlays,
         lines,
     }
 }
@@ -770,6 +795,16 @@ fn apply_matrix_mechanics(
     (out, transformations)
 }
 
+fn activated_by_json(provenance: Option<&str>) -> Option<Value> {
+    let provenance = provenance?;
+    let (layer, code) = provenance.split_once(':')?;
+    Some(json!({
+        "layer": layer,
+        "code": code,
+        "provenance": provenance,
+    }))
+}
+
 fn cost_component_for_line(line: &AdjustmentLine, ctx: &Value) -> CostComponentLine {
     let component = line
         .component
@@ -812,6 +847,7 @@ fn cost_component_for_line(line: &AdjustmentLine, ctx: &Value) -> CostComponentL
         amount,
         amount_usd,
         program: line.program.clone(),
+        activated_by: line.activated_by.clone(),
     }
 }
 
@@ -871,6 +907,7 @@ fn eval_matrix(
         .iter()
         .find(|(key, _)| key == &meta.key)
         .map(|(_, program)| program.clone());
+    let activated_by = activated_by_json(program.as_deref());
     let mspan = tracing::info_span!(
         "eval.matrix",
         product = %product_code,
@@ -900,6 +937,7 @@ fn eval_matrix(
                 error: None,
                 component: component.clone(),
                 program: program.clone(),
+                activated_by: activated_by.clone(),
                 raw_value: None,
                 transformations: vec![],
             };
@@ -925,6 +963,7 @@ fn eval_matrix(
             error: None,
             component: component.clone(),
             program: program.clone(),
+            activated_by: activated_by.clone(),
             raw_value: None,
             transformations: vec![],
         };
@@ -973,6 +1012,7 @@ fn eval_matrix(
                 error: None,
                 component: component.clone(),
                 program: program.clone(),
+                activated_by: activated_by.clone(),
                 raw_value,
                 transformations,
             }
@@ -993,6 +1033,7 @@ fn eval_matrix(
                 error: Some(e.to_string()),
                 component,
                 program,
+                activated_by,
                 raw_value: None,
                 transformations: vec![],
             }

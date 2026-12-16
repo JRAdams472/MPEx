@@ -90,6 +90,12 @@ pub fn expand_product_variants(
     let mut always_applied_programs: Vec<AttachedProgram> = Vec::new();
 
     for meta in programs {
+        // Investor execution overlays are exact-execution deltas, not shopping
+        // programs. They resolve after variant construction and never multiply
+        // or name a variant program set.
+        if crate::pricing::overlays::is_investor_overlay(&meta.spec) {
+            continue;
+        }
         if !applies_to_product(
             &meta.spec,
             loan_ctx,

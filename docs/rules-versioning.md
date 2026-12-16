@@ -128,9 +128,9 @@ scoped to one lane.
 
 ## Programs (MPE-345)
 
-`programs` are program/feature overlay specs — structured configuration, not
-JDM graphs. Composition happens in the eval pipeline, so suppression,
-relaxation, and provenance are uniform platform semantics rather than
+`programs` are program/feature/investor overlay specs — structured configuration,
+not JDM graphs. Composition happens in the eval pipeline, so suppression,
+relaxation, layering, and provenance are uniform platform semantics rather than
 per-product graph logic.
 
 ```jsonc
@@ -138,11 +138,12 @@ per-product graph logic.
 {
   "code": "homeReady",              // must match the artifact key
   "name": "Fannie Mae HomeReady",
-  "kind": "program",                // program | feature
+  "kind": "program",                // program | feature | investor
   "appliesTo": {                    // optional attachment filter
     "loanTypes": ["conventional"],  //   matched against loan.type
     "amortization": ["fixed"],      //   matched against the product (it IS the curve)
-    "agencies": ["fnma"]            //   matched against products.agency (MPE-364)
+    "agencies": ["fnma"],           //   matched against products.agency (MPE-364)
+    "investors": ["harborview-financial"] // optional open execution-owner scope
   },
   "attachment": {
     "mode": "both",                 // manual | auto | both
@@ -150,7 +151,7 @@ per-product graph logic.
                                     // ZEN over loan + limits.conforming; required unless manual
   },
   "eligibility": {
-    "suppressReasons": ["ltv.max"], // base/product reason ids waived while attached
+    "suppressReasons": ["ltv.max"], // incoming reason ids waived while attached, subject to layer order
     "relax": [                      // relaxed re-checks: fire only when the relaxed
       {"reasonId": "ltv.max", "when": "loan.ltv > 97",   // threshold still fails;
        "message": "ltv exceeds 97% (HomeReady cap)"}     // provenance, not silent skips
@@ -162,7 +163,7 @@ per-product graph logic.
   },
   "pricing": {
     "suppressGroups": ["ficoLtv"],  // exclusion groups waived: matrices mark
-                                    // `suppressed` + `suppressedBy: program:<code>`
+                                    // `suppressed` + layer-aware suppressedBy provenance
     "matrices": ["llpa.homeReady.cap"]  // overlay-scoped matrices, active only attached
   },
   "metadata": {                     // optional descriptive, non-evaluated notes
@@ -171,22 +172,32 @@ per-product graph logic.
 }
 ```
 
-- **Attachment** resolves per request: manual (`scenario.programs[]`) when the
-  mode allows, auto (`autoWhen`) otherwise — then `appliesTo` filters per
-  product (including agency). Pure function of snapshot + loan; every outcome carries
-  `programs[{code, source}]` provenance, and the eligibility report carries
-  loan-level `programAttachments[{code, source, reason}]` for sandbox preview.
-  `/programs` + `/programs/{code}` author the spec as structured form sections
-  (identity/scope, attachment, eligibility deltas, pricing declarations).
+- **Attachment** for program/feature artifacts resolves per request: manual
+  (`scenario.programs[]`) when the mode allows, auto (`autoWhen`) otherwise — then
+  `appliesTo` filters per product (including agency/investor). Pure function of
+  snapshot + loan; outcomes carry `programs[{code, source, layer}]` provenance, and
+  the eligibility report carries loan-level `programAttachments[{code, source, reason}]`
+  for sandbox preview. `/programs` + `/programs/{code}` author the spec as structured
+  form sections (identity/scope, attachment, eligibility deltas, pricing declarations).
+- **Investor execution overlays** use `kind: "investor"`. They must be automatic,
+  mandatory/alwaysApplied, and explicitly scoped to at least one
+  `appliesTo.investors` code. Optional-variant conflict metadata is rejected;
+  mutually exclusive investor content must be explicit in `autoWhen` or scope.
+  They are never manual scenario requests and never variant-producing shopping
+  rows. They resolve from exact product execution metadata and appear separately
+  as `investorOverlays`.
 - **`limits.conforming`**: the pipeline evaluates the `limits.conforming`
   matrix once per request and injects it into the eval context, so overlay
   expressions (and any decision) can key on it — the High Balance auto-attach
   is `loan.amount > limits.conforming` with no platform constants.
-- **Eligibility deltas** apply after base+product composition: all
-  suppressions first (they never touch program-emitted reasons), then relax
-  re-checks and additional rules per program in key order. The verdict
+- **Eligibility deltas** apply after base+product composition in deterministic
+  layers. Shopper programs compose first: same-layer suppressions union, then
+  relax re-checks and additional rules run in key order. Investor overlays compose
+  second with the same intra-layer ordering, but their suppressions may waive
+  incoming base/product/program reasons for governed variances. An overlay cannot
+  suppress a reason emitted by another overlay in its own layer. The verdict
   re-derives from the surviving reasons — the same contract the decisions
-  themselves use.
+  themselves use. Reason provenance is `program:<code>` or `investor:<code>`.
 - Programs are override targets (`target_kind: 'program'` patches the spec)
   and ride publish/promote/asOf exactly like every other kind.
 

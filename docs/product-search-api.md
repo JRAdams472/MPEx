@@ -18,11 +18,14 @@ runs on pure worker threads.
 ## Contract versions
 
 - **Version 1** is the Phase 1 compatibility contract. It returns one outcome
-  per product/execution path. Program overlays attach through the legacy
+  per product/execution path. Shopper program overlays attach through the legacy
   manual/auto mechanism and mutate that outcome in place.
 - **Version 2** is the variant-first contract. Optional variant-producing
   programs become explicit program-set rows, mandatory features layer onto
   every affected row, and conflicting optional programs never combine.
+- In both versions, investor execution overlays are separate. They resolve
+  automatically from product investor metadata after shopper-program composition;
+  they never become manual requests or variant identities.
 
 New shopping integrations should use version 2. Version 1 remains available so
 Phase 1 consumers do not experience a semantic break.
@@ -106,9 +109,12 @@ Phase 1 consumers do not experience a semantic break.
   the catalog execution path supplies `underwriting.path`. `path` may not
   appear inside a `byPath` object.
 - `factOverrides.byProduct` and `factOverrides.byProgram` merge scenario facts
-  only into the matching product/program candidate. They cannot alter catalog
-  search dimensions (loan type, amortization, exact term, ARM fixed period, or
-  execution path). Applied overrides are echoed in row-level `factOverrides`.
+  only into the matching product/shopper-program candidate. They cannot alter
+  catalog search dimensions (loan type, amortization, exact term, ARM fixed
+  period, or execution path). `byProgram` keys refer to shopper program/feature
+  composition, not automatic investor execution overlays; use common facts or a
+  product-scoped override when comparing investor execution inputs. Applied
+  overrides are echoed in row-level `factOverrides`.
 - Product-scoped input preparation then fills missing generic economic facts
   without overwriting caller or override values. Derived values are visible in
   `executionContext.derived` and row-level `derivedFacts` with source/formula
@@ -160,7 +166,9 @@ Semantics:
   standard FNMA baseline.
 - `optional` + `alwaysApplied`: legacy behavior. Manual/auto attachment mutates
   every variant in place but does not create a new branch. This remains the
-  default for existing tenant/investor overlays.
+  default for existing tenant program/feature overlays. `kind: "investor"`
+  artifacts are excluded from variant expansion entirely because they are
+  execution overlays, not shopping choices.
 - `mandatory` + `alwaysApplied`: the program must use auto attachment. When
   its `autoWhen` is true in the candidate context, it layers onto every variant
   for that product/path. High-balance and super-conforming use this behavior.
@@ -218,8 +226,8 @@ product/path keys.
         {"path": "underwriting.ausRecommendation", "value": "approveEligible", "source": "underwriting.byPath.du"}
       ],
       "programs": [
-        {"code": "fnmaHighBalance", "name": "Fannie Mae High Balance", "source": "mandatory"},
-        {"code": "homeReady", "name": "Fannie Mae HomeReady", "source": "variant"}
+        {"code": "fnmaHighBalance", "name": "Fannie Mae High Balance", "source": "mandatory", "layer": "program"},
+        {"code": "homeReady", "name": "Fannie Mae HomeReady", "source": "variant", "layer": "program"}
       ],
       "variant": {
         "programSet": ["fnmaHighBalance", "homeReady"],
@@ -247,8 +255,8 @@ product/path keys.
         "product": {"code": "FNMA30", "name": "Fannie Mae 30-Year Fixed"},
         "rateSheet": "FNMA30",
         "programs": [
-          {"code": "fnmaHighBalance", "name": "Fannie Mae High Balance", "source": "mandatory"},
-          {"code": "homeReady", "name": "Fannie Mae HomeReady", "source": "variant"}
+          {"code": "fnmaHighBalance", "name": "Fannie Mae High Balance", "source": "mandatory", "layer": "program"},
+          {"code": "homeReady", "name": "Fannie Mae HomeReady", "source": "variant", "layer": "program"}
         ],
         "lines": [{
           "rate": 6.5,
@@ -296,6 +304,17 @@ resolver provenance, and v2 rows also carry the exact variant identity
 evaluated. Row-level `assumptions`, `derivedFacts`, and `factOverrides` separate
 shopping hypotheses, computed inputs, and explicit scoped overrides.
 
+Row-level `programs` contains only shopper program/feature overlays. Investor
+execution overlays are reported separately in `investorOverlays`; both entry
+shapes carry `layer`, and overlay-generated reasons use `program:<code>` or
+`investor:<code>` provenance. Investor overlays resolve automatically from
+`product.investor` plus their `appliesTo`/`autoWhen` gates after input
+preparation, compose after shopper programs, and never appear in
+`variant.programSet` or the outcome key. Within a layer, suppressions union
+before relax/additional rules in sorted key order. Investor overlays may waive
+base/product/program reasons for a governed variance; same-layer overlays cannot
+suppress reasons emitted by another overlay in that same layer.
+
 ### Dependency-aware main-rule sharing
 
 `candidatesEvaluated` remains the number of expanded product/path/variant rows
@@ -327,9 +346,11 @@ incorrect shared verdict.
 
 Inline `pricing` reuses the exact merged context and exact v2 attachment set;
 it does not re-infer overlays from `scenario.programs`. A priced row therefore
-preserves variant-program economics, mandatory feature layering, derived facts,
-reference-data inputs, matrix activation dimensions, suppression provenance,
-and normalized `costComponents`. If the row cannot be priced (for example the
+preserves variant-program economics, mandatory feature layering, investor-overlay
+execution economics, derived facts, reference-data inputs, matrix activation
+dimensions, suppression provenance, and normalized `costComponents`. Overlay-scoped
+matrix lines retain the legacy `program` provenance string and expose structured
+`activatedBy` layer/code evidence. If the row cannot be priced (for example the
 pinned rate is not offered), the row carries `pricing.status: "unpriced"` with
 a reason instead of failing the whole search. `pricingSummary` counts the
 priceable candidates and measures the inline pricing fan-out. Result `groups`
@@ -351,9 +372,10 @@ inline pricing:
 
 Examples: `FNMA30:du`, `FNMA30:du@homeReady`,
 `FNMA30:du@fnmaHighBalance+homeReady`. The empty-program baseline does not
-carry `@`; mandatory programs are part of the canonical program set when they
-apply. Results are ordered by product code, catalog execution-path order, and
-variant-expansion order.
+carry `@`; mandatory shopper programs are part of the canonical program set when
+they apply. Investor execution overlays are not program-set members and never
+affect the key. Results are ordered by product code, catalog execution-path
+order, and variant-expansion order.
 
 ### Status semantics
 

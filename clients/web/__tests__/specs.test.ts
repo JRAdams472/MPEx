@@ -240,6 +240,42 @@ describe("program spec round-trip (MPE-348)", () => {
     expect(errors.join("\n")).toContain("must also appear in suppressReasons");
   });
 
+  it("round-trips investor execution scope and validates investor overlay shape", async () => {
+    const { programDraftToSpec, specToProgramDraft } = await import("@/lib/specs");
+    const spec = {
+      code: "hvCoreAssumptions",
+      name: "Harborview Core Jumbo Assumptions",
+      kind: "investor" as const,
+      appliesTo: {
+        loanTypes: ["jumbo"],
+        agencies: ["non-agency"],
+        investors: ["harborview-financial"],
+      },
+      attachment: { mode: "auto" as const, autoWhen: "true" },
+      variant: { attachment: "mandatory" as const, behavior: "alwaysApplied" as const },
+      eligibility: {
+        additionalRules: [
+          {
+            when: "borrower.creditScore < 700",
+            reasonId: "investor.fico.min",
+            message: "investor minimum",
+          },
+        ],
+      },
+    };
+    const draft = specToProgramDraft(spec);
+    expect(draft.investors).toEqual(["harborview-financial"]);
+    const { spec: out, errors } = programDraftToSpec(draft);
+    expect(errors).toEqual([]);
+    expect(out).toEqual(spec);
+
+    const invalid = { ...draft, investors: [], attachmentMode: "manual" as const };
+    const result = programDraftToSpec(invalid);
+    expect(result.spec).toBeUndefined();
+    expect(result.errors.join("\n")).toContain("at least one appliesTo investor code");
+    expect(result.errors.join("\n")).toContain("must use attachment mode auto");
+  });
+
   it("validates mandatory and self-conflicting variant metadata", async () => {
     const { programDraftToSpec, specToProgramDraft, starterProgramSpec } = await import("@/lib/specs");
     const draft = specToProgramDraft(starterProgramSpec("bad"));

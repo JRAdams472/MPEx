@@ -69,6 +69,8 @@ const PRODUCT: &str = "P45TEST";
 const BASE_KEY: &str = "eligibility.base.p45test";
 const READY: &str = "p45ready";
 const HIGHBAL: &str = "p45highbal";
+const INVESTOR: &str = "p45investor";
+const INVESTOR_CORE: &str = "p45investorCore";
 
 /// Serializes this file's DB-mutating tests against each other — publish
 /// sweeps are global, so parallel mutation would interleave.
@@ -196,6 +198,28 @@ fn highbal_spec() -> Value {
     })
 }
 
+fn investor_core_spec() -> Value {
+    json!({
+        "code": INVESTOR_CORE,
+        "name": "P45 Test Investor Core",
+        "kind": "investor",
+        "appliesTo": {
+            "loanTypes": ["conventional"],
+            "amortization": ["fixed"],
+            "investors": [INVESTOR]
+        },
+        "attachment": {"mode": "auto", "autoWhen": "true"},
+        "variant": {"attachment": "mandatory", "behavior": "alwaysApplied"},
+        "eligibility": {
+            "suppressReasons": ["ltv.max"],
+            "relax": [
+                {"reasonId": "ltv.max", "when": "loan.ltv > 98",
+                 "message": "ltv exceeds 98% (investor variance cap)"}
+            ]
+        }
+    })
+}
+
 fn matrix_spec(rows: Value, cols: Value, cells: Value, op: &str, extra: Value) -> Value {
     let mut spec = json!({
         "rows": rows,
@@ -250,6 +274,7 @@ async fn clean(pool: &PgPool) {
         ("rate_sheets", PRODUCT),
         ("programs", READY),
         ("programs", HIGHBAL),
+        ("programs", INVESTOR_CORE),
     ] {
         sqlx::query(&format!("DELETE FROM {table} WHERE key = $1"))
             .bind(key)
@@ -282,18 +307,34 @@ async fn clean(pool: &PgPool) {
         .execute(pool)
         .await
         .unwrap();
+    sqlx::query("DELETE FROM investors WHERE code = $1")
+        .bind(INVESTOR)
+        .execute(pool)
+        .await
+        .unwrap();
 }
 
 /// Full artifact setup: product + base/thin decisions + programs + matrices
 /// + rate sheet, published so published-resolution paths exercise too.
 async fn seed_artifacts(app: &Router, pool: &PgPool) {
     sqlx::query(
-        "INSERT INTO products (code, name, loan_type, amortization, term_months, eligibility_base, catalog_lane)
-         VALUES ($1, 'P45 Test', 'conventional', 'fixed', 360, $2, 'test')
-         ON CONFLICT (code) DO UPDATE SET eligibility_base = EXCLUDED.eligibility_base",
+        "INSERT INTO investors (code,name,kind,owner,content_class,active,notes,metadata)
+         VALUES ($1, 'P45 Test Investor', 'investor', 'platform', 'synthetic', true, 'program composition fixture', '{}'::jsonb)
+         ON CONFLICT (code) DO UPDATE SET active = true",
+    )
+    .bind(INVESTOR)
+    .execute(pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO products (code, name, loan_type, amortization, term_months, eligibility_base, investor, catalog_lane)
+         VALUES ($1, 'P45 Test', 'conventional', 'fixed', 360, $2, $3, 'test')
+         ON CONFLICT (code) DO UPDATE SET eligibility_base = EXCLUDED.eligibility_base,
+             investor = EXCLUDED.investor",
     )
     .bind(PRODUCT)
     .bind(BASE_KEY)
+    .bind(INVESTOR)
     .execute(pool)
     .await
     .unwrap();
@@ -537,6 +578,82 @@ async fn scenario_a_homeready_eligible_where_base_fails() {
 }
 
 #[tokio::test]
+async fn investor_overlay_composes_after_program_relaxation_with_exact_provenance() {
+    let Ok(url) = std::env::var("DATABASE_URL") else {
+        eprintln!("DATABASE_URL unset — skipping investor overlay composition test");
+        return;
+    };
+    let pool = PgPool::connect(&url).await.unwrap();
+    sqlx::migrate!("./migrations").run(&pool).await.unwrap();
+    testkit::ensure_grants(&pool).await;
+    let _guard = WRITE_LOCK.lock().await;
+    clean(&pool).await;
+    let app = setup_app(&pool).await;
+    seed_artifacts(&app, &pool).await;
+    let (status, body) = call(
+        &app,
+        "PUT",
+        &format!("/api/programs/{INVESTOR_CORE}"),
+        Some(json!({"spec": investor_core_spec()})),
+    )
+    .await;
+    assert_eq!(
+        status,
+        StatusCode::OK,
+        "PUT investor overlay failed: {body}"
+    );
+
+    // At exactly 98% LTV the shopper program re-fires its relaxed 97% cap.
+    // The investor layer runs afterward, waives that program-emitted reason as
+    // a governed variance, and does not re-fire because its own cap is >98%.
+    let mut at_variance_cap = loan96();
+    at_variance_cap["loan"]["ltv"] = json!(98.0);
+    let report = eligibility(&app, &at_variance_cap).await;
+    let outcome = outcome_for(&report);
+    assert_eq!(
+        outcome["eligible"], true,
+        "investor variance should waive the program relaxation exactly at its cap: {outcome}"
+    );
+    assert_eq!(outcome["reasons"], json!([]));
+    assert!(outcome["programs"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|program| { program["code"] == READY && program["layer"] == "program" }));
+    assert!(outcome["investorOverlays"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|overlay| overlay["code"] == INVESTOR_CORE && overlay["layer"] == "investor"));
+
+    // Above the investor cap the same deterministic layering is visible in the
+    // final evidence: the surviving relaxation reason belongs to the investor,
+    // not to the base decision or shopper program.
+    let mut above_variance_cap = loan96();
+    above_variance_cap["loan"]["ltv"] = json!(98.5);
+    let report = eligibility(&app, &above_variance_cap).await;
+    let outcome = outcome_for(&report);
+    assert_eq!(outcome["eligible"], false, "investor cap row: {outcome}");
+    let reasons = outcome["reasons"].as_array().unwrap();
+    assert_eq!(
+        reasons.len(),
+        1,
+        "one surviving layered reason: {reasons:?}"
+    );
+    assert_eq!(reasons[0]["id"], "ltv.max");
+    assert_eq!(
+        reasons[0]["source"],
+        format!("investor:{INVESTOR_CORE}"),
+        "investor-layer relaxation provenance: {reasons:?}"
+    );
+    assert_eq!(
+        reasons[0]["message"], "ltv exceeds 98% (investor variance cap)",
+        "investor-layer relaxation message: {reasons:?}"
+    );
+    clean(&pool).await;
+}
+
+#[tokio::test]
 async fn scenario_a_pricing_suppression_and_cap() {
     let Ok(url) = std::env::var("DATABASE_URL") else {
         eprintln!("DATABASE_URL unset — skipping programs acceptance test");
@@ -762,6 +879,52 @@ async fn programs_ride_the_artifact_pipeline() {
     )
     .await;
     assert_eq!(status, StatusCode::BAD_REQUEST, "code mismatch rejected");
+
+    // Investor-overlay validation is write-time and layered: an execution
+    // overlay without an investor scope is rejected, while a fully scoped
+    // automatic mandatory overlay round-trips through the normal artifact API.
+    let invalid_investor = json!({
+        "code": "writeTestInvestor",
+        "name": "Write test investor",
+        "kind": "investor",
+        "attachment": {"mode": "auto", "autoWhen": "true"},
+        "variant": {"attachment": "mandatory", "behavior": "alwaysApplied"}
+    });
+    let (status, _) = call(
+        &app,
+        "PUT",
+        "/api/programs/writeTestInvestor",
+        Some(json!({"spec": invalid_investor})),
+    )
+    .await;
+    assert_eq!(
+        status,
+        StatusCode::BAD_REQUEST,
+        "investor overlay without appliesTo.investors rejected"
+    );
+    let valid_investor = json!({
+        "code": "writeTestInvestor",
+        "name": "Write test investor",
+        "kind": "investor",
+        "appliesTo": {"investors": ["write-test-investor"]},
+        "attachment": {"mode": "auto", "autoWhen": "false"},
+        "variant": {"attachment": "mandatory", "behavior": "alwaysApplied"}
+    });
+    let (status, body) = call(
+        &app,
+        "PUT",
+        "/api/programs/writeTestInvestor",
+        Some(json!({"spec": valid_investor})),
+    )
+    .await;
+    assert_eq!(
+        status,
+        StatusCode::OK,
+        "valid investor overlay writes: {body}"
+    );
+    assert_eq!(body["spec"]["kind"], "investor");
+    let (status, _) = call(&app, "DELETE", "/api/programs/writeTestInvestor", None).await;
+    assert_eq!(status, StatusCode::OK, "write-test investor draft cleanup");
 
     // asOf resolution: before the seed publish the programs vanish.
     let report = eligibility(&app, &loan96()).await;

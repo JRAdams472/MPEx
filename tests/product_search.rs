@@ -1949,11 +1949,15 @@ async fn investor_constraint_selects_representative_harborview_catalog() {
     );
     assert_eq!(row["dimensions"]["agency"], "non-agency");
     assert_eq!(row["dimensions"]["rateSheetKey"], "HV-JUMBO-CORE");
-    assert!(row["programs"]
+    assert!(row["investorOverlays"]
         .as_array()
         .unwrap()
         .iter()
-        .any(|program| program["code"] == "hvCoreAssumptions"));
+        .any(|overlay| overlay["code"] == "hvCoreAssumptions" && overlay["layer"] == "investor"));
+    assert!(
+        row.get("programs").is_none(),
+        "investor overlays must not appear as shopper programs: {row}"
+    );
 
     let arm = outcome(&report, "HVJ7ARM:manual").unwrap();
     assert_eq!(arm["status"], "eligible", "representative ARM jumbo: {arm}");
@@ -1965,16 +1969,18 @@ async fn investor_constraint_selects_representative_harborview_catalog() {
         interest_only["status"], "eligible",
         "representative interest-only jumbo: {interest_only}"
     );
-    assert!(interest_only["programs"]
+    assert!(interest_only["investorOverlays"]
         .as_array()
         .unwrap()
         .iter()
-        .any(|program| program["code"] == "hvInterestOnlyFeature"));
-    assert!(!row["programs"]
+        .any(
+            |overlay| overlay["code"] == "hvInterestOnlyFeature" && overlay["layer"] == "investor"
+        ));
+    assert!(!row["investorOverlays"]
         .as_array()
         .unwrap()
         .iter()
-        .any(|program| program["code"] == "hvInterestOnlyFeature"));
+        .any(|overlay| overlay["code"] == "hvInterestOnlyFeature"));
 }
 
 #[tokio::test]
@@ -1997,7 +2003,132 @@ async fn harborview_overlay_assumptions_fail_closed_without_universal_jumbo_clai
         .unwrap()
         .iter()
         .any(|reason| reason["id"] == "investor.fico.min"
-            && reason["source"] == "program:hvCoreAssumptions"));
+            && reason["source"] == "investor:hvCoreAssumptions"));
+}
+
+fn second_investor_overlay_spec() -> Value {
+    json!({
+        "code": "tinvCore",
+        "name": "Test Investor Core Overlay",
+        "kind": "investor",
+        "appliesTo": {"loanTypes": ["jumbo"], "agencies": ["non-agency"], "investors": ["test-investor-overlay"]},
+        "attachment": {"mode": "auto", "autoWhen": "true"},
+        "variant": {"attachment": "mandatory", "behavior": "alwaysApplied"},
+        "eligibility": {
+            "additionalRules": [{
+                "when": "borrower.creditScore != null and borrower.creditScore < 720",
+                "reasonId": "investor.fico.min",
+                "message": "test investor requires credit score of at least 720"
+            }]
+        }
+    })
+}
+
+async fn insert_second_investor_fixture(pool: &PgPool) {
+    sqlx::query(
+        "INSERT INTO investors (code,name,kind,owner,content_class,active,notes,metadata)
+         VALUES ('test-investor-overlay','Test Investor Overlay','investor','platform','synthetic',true,'test fixture','{}'::jsonb)
+         ON CONFLICT (code) DO UPDATE SET active=true",
+    )
+    .execute(pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO products (code,name,loan_type,amortization,term_months,description,
+                               eligibility_base,agency,execution_paths,product_family,investor,catalog_lane,rate_sheet_key)
+         VALUES ('TINV30','Test Investor Jumbo 30','jumbo','fixed',360,'investor overlay fixture',
+                 'eligibility.base.nonagency.jumbo','non-agency','[\"manual\"]'::jsonb,'jumbo','test-investor-overlay','test','HV-JUMBO-CORE')
+         ON CONFLICT (code) DO UPDATE SET eligibility_base=EXCLUDED.eligibility_base,
+             execution_paths=EXCLUDED.execution_paths,product_family=EXCLUDED.product_family,
+             investor=EXCLUDED.investor,catalog_lane='test',rate_sheet_key=EXCLUDED.rate_sheet_key,active=true",
+    )
+    .execute(pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO programs (key,status,spec) VALUES ('tinvCore','draft',$1)
+         ON CONFLICT (key) WHERE status='draft' DO UPDATE SET spec=EXCLUDED.spec",
+    )
+    .bind(second_investor_overlay_spec())
+    .execute(pool)
+    .await
+    .unwrap();
+}
+
+async fn cleanup_second_investor_fixture(pool: &PgPool) {
+    sqlx::query("DELETE FROM programs WHERE key='tinvCore' AND status='draft'")
+        .execute(pool)
+        .await
+        .unwrap();
+    sqlx::query("DELETE FROM products WHERE code='TINV30'")
+        .execute(pool)
+        .await
+        .unwrap();
+    sqlx::query("DELETE FROM investors WHERE code='test-investor-overlay'")
+        .execute(pool)
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+async fn second_investor_execution_reuses_shared_base_without_copying_it() {
+    let Ok(url) = std::env::var("DATABASE_URL") else {
+        return;
+    };
+    let pool = PgPool::connect(&url).await.unwrap();
+    let app = app_with_seed(&pool).await;
+
+    insert_second_investor_fixture(&pool).await;
+
+    let mut facts = common_refinance();
+    facts["loan"]["type"] = json!("jumbo");
+    facts["loan"]["amount"] = json!(900000);
+    facts["loan"]["baseAmount"] = json!(900000);
+    facts["loan"]["termMonths"] = json!(360);
+    facts["borrower"]["creditScore"] = json!(710);
+    let mut request = search_request(facts);
+    request["constraints"] = json!({
+        "products": ["HVJ30", "TINV30"],
+        "executionPaths": ["manual"]
+    });
+    let report = post(&app, "/api/evaluate/product-search", request).await;
+
+    assert_eq!(report["summary"]["candidatesEvaluated"], json!(2));
+    assert_eq!(
+        report["summary"]["mainEvalInvocations"],
+        json!(1),
+        "the two executions share one static-safe base-rule invocation; investor overlays then apply per exact row: {report}"
+    );
+    assert_eq!(report["summary"]["sharingHits"], json!(1));
+    assert_eq!(report["summary"]["unsharedRows"], json!(0));
+
+    let harborview = outcome(&report, "HVJ30:manual").expect("HVJ30 row");
+    let test_investor = outcome(&report, "TINV30:manual").expect("TINV30 row");
+    assert_eq!(
+        harborview["status"], "eligible",
+        "Harborview row: {harborview}"
+    );
+    assert_eq!(
+        test_investor["status"], "ineligible",
+        "the second investor's overlay must still apply to its own row: {test_investor}"
+    );
+    assert!(test_investor["reasons"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|reason| {
+            reason["id"] == "investor.fico.min" && reason["source"] == "investor:tinvCore"
+        }));
+    assert_eq!(
+        test_investor["investorOverlays"].as_array().unwrap()[0]["code"],
+        "tinvCore"
+    );
+    assert_eq!(
+        harborview["investorOverlays"].as_array().unwrap()[0]["code"],
+        "hvCoreAssumptions"
+    );
+
+    cleanup_second_investor_fixture(&pool).await;
 }
 
 #[tokio::test]
@@ -2013,9 +2144,10 @@ async fn harborview_v2_variant_composition_is_deterministic() {
     facts["loan"]["termMonths"] = json!(360);
     let mut request = search_request_v2(facts);
     request["constraints"] = json!({"investors": ["harborview-financial"]});
+    request["pricing"] = json!({"rate": 6.5, "lockTermDays": 30});
     let report = post(&app, "/api/evaluate/product-search", request).await;
 
-    let fixed_key = "HVJ30:manual@hvCoreAssumptions";
+    let fixed_key = "HVJ30:manual";
     let fixed = outcome(&report, fixed_key).unwrap_or_else(|| {
         panic!(
             "{fixed_key} missing; keys {}",
@@ -2023,23 +2155,58 @@ async fn harborview_v2_variant_composition_is_deterministic() {
         )
     });
     assert_eq!(fixed["status"], "eligible", "fixed variant: {fixed}");
-    assert_eq!(fixed["variant"]["programSet"], json!(["hvCoreAssumptions"]));
+    assert_eq!(fixed["variant"]["programSet"], json!([]));
+    assert!(fixed["investorOverlays"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|overlay| overlay["code"] == "hvCoreAssumptions" && overlay["layer"] == "investor"));
 
-    let io_key = "HVJ30IO:manual@hvCoreAssumptions+hvInterestOnlyFeature";
+    let io_key = "HVJ30IO:manual";
     let interest_only = outcome(&report, io_key)
         .unwrap_or_else(|| panic!("{io_key} missing; keys {}", result_keys(&report).join(",")));
     assert_eq!(
         interest_only["status"], "eligible",
         "interest-only variant: {interest_only}"
     );
+    assert_eq!(interest_only["variant"]["programSet"], json!([]));
+    assert_eq!(interest_only["variant"]["mandatoryPrograms"], json!([]));
+    let overlay_codes: Vec<&str> = interest_only["investorOverlays"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|overlay| overlay["code"].as_str())
+        .collect();
+    assert!(overlay_codes.contains(&"hvCoreAssumptions"));
+    assert!(overlay_codes.contains(&"hvInterestOnlyFeature"));
+
+    let pricing = &interest_only["pricing"];
     assert_eq!(
-        interest_only["variant"]["programSet"],
-        json!(["hvCoreAssumptions", "hvInterestOnlyFeature"])
+        pricing["status"], "priced",
+        "inline pricing: {interest_only}"
     );
-    assert_eq!(
-        interest_only["variant"]["mandatoryPrograms"],
-        json!(["hvCoreAssumptions", "hvInterestOnlyFeature"])
-    );
+    assert!(pricing["investorOverlays"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(
+            |overlay| overlay["code"] == "hvInterestOnlyFeature" && overlay["layer"] == "investor"
+        ));
+    assert!(pricing["lines"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .flat_map(|line| line["adjustments"].as_array().unwrap().iter())
+        .any(|adjustment| {
+            adjustment["matrix"] == "llpa.hv.interestOnly"
+                && adjustment["program"] == "investor:hvInterestOnlyFeature"
+                && adjustment["activatedBy"]
+                    == json!({
+                        "layer": "investor",
+                        "code": "hvInterestOnlyFeature",
+                        "provenance": "investor:hvInterestOnlyFeature"
+                    })
+        }));
 }
 
 #[tokio::test]
@@ -2301,6 +2468,7 @@ async fn wide_open_variant_expanded_benchmark_artifact() {
     };
     let pool = PgPool::connect(&url).await.unwrap();
     let app = app_with_seed(&pool).await;
+    insert_second_investor_fixture(&pool).await;
 
     let perf_products = [
         "FNMA30",
@@ -2443,6 +2611,22 @@ async fn wide_open_variant_expanded_benchmark_artifact() {
     );
     scenarios.push(("representativeInvestorJumboEconomics", jumbo));
 
+    // Phase 2 scaling proof: TINV30 deliberately has the same nonvolatile
+    // execution dimensions as HVJ30 but a different investor and overlay. The
+    // shared-base main-rule input collapses to one invocation, while each row
+    // still applies its own investor overlay afterward.
+    let mut second_investor_facts = common_refinance();
+    second_investor_facts["loan"]["type"] = json!("jumbo");
+    second_investor_facts["loan"]["amount"] = json!(900000);
+    second_investor_facts["loan"]["baseAmount"] = json!(900000);
+    second_investor_facts["loan"]["termMonths"] = json!(360);
+    second_investor_facts["borrower"]["creditScore"] = json!(710);
+    let second_investor = benchmark_request(
+        search_request_v2(second_investor_facts),
+        Some(&["HVJ30", "TINV30"]),
+    );
+    scenarios.push(("sharedBaseSecondInvestorExecution", second_investor));
+
     let mut scenario_measurements = Vec::new();
     for (name, request) in scenarios {
         let (ms, bytes, status, body) = post_measure(&app, request).await;
@@ -2527,4 +2711,5 @@ async fn wide_open_variant_expanded_benchmark_artifact() {
         percentile(&sequential_ms, 0.95),
         concurrent_batch_ms
     );
+    cleanup_second_investor_fixture(&pool).await;
 }

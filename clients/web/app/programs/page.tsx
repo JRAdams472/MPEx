@@ -62,7 +62,7 @@ export default function ProgramsPage() {
     <>
       <PageHeader
         title="Programs"
-        description="Manage loan programs and feature overlays that can relax eligibility, waive pricing groups, or activate program-specific adjustments."
+        description="Manage loan programs, feature overlays, and investor execution overlays that can relax or tighten eligibility, waive pricing groups, or activate overlay-specific adjustments."
         actions={
           canEdit ? (
             <Button variant="contained" size="small" onClick={() => setOpen(true)}>
@@ -128,11 +128,12 @@ export default function ProgramsPage() {
       </TableContainer>
 
       <Dialog open={open} onClose={() => setOpen(false)} maxWidth="xs" fullWidth>
-        <DialogTitle>New program</DialogTitle>
+        <DialogTitle>New program or overlay</DialogTitle>
         <DialogContent sx={{ display: "flex", flexDirection: "column", gap: 2, pt: 1 }}>
           <Typography variant="body2" color="text.secondary">
-            The artifact key is also the program code used in scenario.programs
-            and waterfall provenance.
+            The artifact key is also the overlay code used in waterfall provenance. Shopper programs
+            may be requested in scenario.programs; investor overlays resolve automatically from product
+            execution metadata.
           </Typography>
           <TextField
             label="Program key"

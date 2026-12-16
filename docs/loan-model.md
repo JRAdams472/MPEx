@@ -95,7 +95,7 @@ loan payload.
   },
   "scenario": {
     "lockTermDays": 30,
-    "programs": ["homeReady"]         // explicit program/feature overlay requests (manual attachment)
+    "programs": ["homeReady"]         // explicit shopper program/feature requests; investor overlays resolve automatically
   },
   "underwriting": {
     "path": "du",                     // manual | du | lpa | streamline | gus | future string
