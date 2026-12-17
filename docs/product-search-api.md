@@ -230,6 +230,39 @@ revision. If the supplied request would not produce that key, the endpoint
 returns HTTP 404 rather than fabricating evidence. Diagnostic matrix
 `performance` duration strings remain measurements, not stable identity data.
 
+## Choosing an integration shape
+
+Use the least expensive shape that answers the consumer's question; every shape
+evaluates the same immutable rules against the same revision.
+
+| Consumer need | Recommended shape |
+|---|---|
+| Loan-officer pricing list, one note-rate column | `responseProfile: "shopping"` with pinned `pricing.rate` and `mode: "conditional"` |
+| One winning investor/execution per comparable shopping group | shopping **plus** `executionReduction: "bestExecution"` (requires pinned rate) |
+| Full evidence for one row a user clicked | keep the list call shopping; call `/api/evaluate/product-search/row` for that row only |
+| Diagnostic decision trace for one row | drill-down with `trace: true` — never `trace` on the list path |
+| Underwriting audit, regression analysis, inventory navigation | `responseProfile: "audit"` (default), optionally `includeIneligible: true` and `groups` |
+| Comparing every offered rate for one product | deliberately omit `pricing.rate` on a **constrained** single-product request; never unpinned wide open |
+| Final deterministic credit decision | `mode: "strict"`; shopping or audit profile depending on evidence needs |
+
+Rules of thumb:
+
+1. **Pin a rate** for any traffic that compares one pricing column. Unpinned
+   requests evaluate the whole rate ladder per priceable variant and multiply
+   both compute and bytes.
+2. **Constrain when the consumer knows the catalog slice.** `constraints` on
+   products, loan types, or execution paths reduce both evaluation work and
+   response size before any profile compaction.
+3. **Keep list traffic trace-free.** Traces multiply response size and disable
+   row-outcome sharing for the request; drill down per row instead.
+4. **Do not paginate client-side what the contract already bounds.** With
+   shopping + eligible-only defaults + best execution, the canonical wide-open
+   response is tens of KB; audit/include-ineligible remains available when the
+   full evaluated surface is genuinely required.
+5. Release-build latency expectations and scaling evidence live in
+   [`product-search-performance.md`](product-search-performance.md); capacity
+   planning should use the release artifact, not debug numbers.
+
 ## Version-2 variant expansion
 
 Program artifacts carry two pieces of platform metadata:

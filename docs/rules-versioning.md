@@ -466,3 +466,36 @@ collect outputs; under Zen's current first-hit-collect semantics those outputs
 collect every matching fail rule the engine evaluates. Do not add extra eval
 passes just to force more failures. Overlays may add, relax, or suppress
 reasons after the decision result is collected.
+
+## Investor-overlay composition and artifact duplication policy (MPE-448)
+
+Non-agency investor executions share one structural base decision per product
+shape (for example `eligibility.base.nonagency.jumbo`) rather than carrying a
+full copied decision per investor. Investor-specific behavior lives in
+versioned `kind: "investor"` overlay programs that attach automatically from
+the product's investor metadata and compose after shopper program overlays,
+with `investor:<code>` provenance on affected evidence.
+
+Deliberate artifact boundaries, confirmed in the Phase 6 closeout audit of the
+seeded catalog:
+
+- **No full duplicated investor eligibility decisions exist or remain.** The
+  non-agency catalog was built shared-base from the start; adding an investor
+  execution costs one small overlay artifact, never a copied decision tree.
+- **Per-agency base pairs** (`eligibility.base.fnma.fixed/.arm`,
+  `eligibility.base.fhlmc.fixed/.arm`, and the government agency bases) are
+  deliberately separate artifacts. Fannie Mae and Freddie Mac publish genuinely
+  different eligibility rulebooks; merging them into one artifact would couple
+  independent agency change management. Runtime cost is already controlled
+  without merging: dependency-aware invocation sharing collapses evaluations
+  whose static input projections match, even across distinct artifact keys,
+  while each artifact keeps independent versioning and provenance.
+- **LLPA/pricing matrices keyed per investor** (for example `llpa.hv.*`) are
+  execution-economics artifacts, not duplicated eligibility logic, and remain
+  per-investor by design because rate-sheet economics are investor-specific
+  commitments.
+
+When a future investor genuinely cannot be represented as base-plus-overlay —
+for example a structurally different underwriting sequence rather than
+tightened or loosened thresholds — prefer a new shared base keyed by that
+structural shape over copying an existing investor's full artifact set.
