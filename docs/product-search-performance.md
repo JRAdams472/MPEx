@@ -13,6 +13,8 @@ The Phase 1 dependency-sharing measurement is preserved at
 [`benchmarks/product-search-phase1-sharing.json`](benchmarks/product-search-phase1-sharing.json).
 The Phase 3 catalog-prevalidation measurement is preserved at
 [`benchmarks/product-search-phase3-prevalidation.json`](benchmarks/product-search-phase3-prevalidation.json).
+The Phase 4 batched-worker measurement is preserved at
+[`benchmarks/product-search-phase4-batched-workers.json`](benchmarks/product-search-phase4-batched-workers.json).
 
 ## Measurement shape
 
@@ -170,6 +172,62 @@ only after a present fact already violates a comparison. Wall times in this
 debug-build artifact are machine-state sensitive (repeat runs on the same host
 have varied by up to 2x under background load); the counters, not the wall
 times, are the durable scaling evidence.
+
+## Phase 4 batched-worker and lazy-materialization measurement
+
+Phase 4 replaced per-row runtime creation with bounded workers and dropped
+filtered rows before response-row construction. The structural evidence is
+preserved in
+[`benchmarks/product-search-phase4-batched-workers.json`](benchmarks/product-search-phase4-batched-workers.json).
+
+Scaling counters (machine-independent):
+
+| Scenario | Expanded rows | Distinct rule inputs | Eval workers | Runtimes created |
+|---|---:|---:|---:|---:|
+| Mixed-agency conforming-balance refinance, wide open | 408 | 63 | 32 | 32 |
+| Fixed/ARM program variants | 64 | 8 | 8 | 8 |
+| Government program/path variants | 60 | 11 | 11 | 11 |
+| Catalog-prevalidated impossible executions | 17 | 0 | 0 | 0 |
+| Representative investor jumbo economics | 3 | 3 | 3 | 3 |
+| Shared-base second-investor execution | 2 | 1 | 1 | 1 |
+
+Before Phase 4 every distinct rule input built its own current-thread runtime
+on its own blocking thread — 63 runtimes for the wide-open scenario, growing
+linearly with catalog fan-out. Afterwards the worker count is the smaller of
+the distinct-input count and host parallelism (32 logical cores on the
+measurement machine), each worker creates exactly one runtime, and runtimes
+are reused across the worker's deterministic contiguous chunk. Adding rows or
+catalog breadth cannot create more than `min(distinct inputs, host
+parallelism)` runtimes. Row failures are isolated per row inside a worker, so
+one panicking evaluation cannot discard unrelated rows sharing the worker.
+
+Phase 4 also removed three per-row copy costs: decision contexts convert to
+engine variables by reference instead of deep-cloning the serde tree first
+(two clones per row), sharing keys hash the projection directly instead of
+cloning the full context to remove fields first, and rows an eligible-only
+caller will never receive are dropped after the cheap verdict analysis rather
+than materialized and filtered out at the end. Pricing input clones now happen
+only for rows inline pricing will actually consume.
+
+Same-machine control comparison (pre-Phase-4 `main` versus Phase 4, measured
+in the same session because wall times on this host vary up to 2x under
+background load):
+
+| Measurement | Pre-Phase-4 control | Phase 4 |
+|---|---:|---:|
+| Wide-open scenario wall | 844.7 ms | 798.9 ms |
+| Wide-open strict eligible-only wall | 779.7 ms | 731.6 ms |
+| Constrained sequential median | 136.72 ms | 132.51 ms |
+| Four-request concurrent batch | 736.4 ms | 670.5 ms |
+
+The Phase 4 shape is modestly faster at equal machine state — most visibly in
+the eligible-only shape, where lazy materialization skips response-row
+construction for the 372 filtered rows — while creating a bounded number of
+runtimes instead of one per distinct rule input. Wall times in the committed
+artifact reflect a slow-machine measurement window (both implementations
+measured roughly 2x their fast-window values); the counters and the
+same-session control comparison, not absolute wall times, are the durable
+scaling evidence.
 
 ## Operational interpretation
 

@@ -158,6 +158,12 @@ pub(crate) struct ProductDecisionEvalStats {
     /// Product artifact evaluations skipped because the base artifact already
     /// proved strict ineligible status and no overlay could rescind that failure.
     pub fast_fail_product_skips: usize,
+    /// Blocking workers spawned for this batch. Bounded by host parallelism,
+    /// never by candidate count.
+    pub eval_workers: usize,
+    /// Current-thread async runtimes created for this batch. Exactly one per
+    /// worker; before batching this scaled linearly with candidate count.
+    pub eval_runtimes: usize,
 }
 
 pub(crate) struct ProductDecisionEvalBatch {
@@ -214,30 +220,70 @@ pub(crate) fn decision_share_key(
         None => format!("missing:{product_key}"),
     };
 
-    let projection = sharing_projection(context, &combined);
     let mut hasher = Sha256::new();
     hash_len_prefixed_str(&mut hasher, &snapshot.fingerprint);
     hash_len_prefixed_str(&mut hasher, &base_identity);
     hash_len_prefixed_str(&mut hasher, &product_identity);
-    hash_json_value(&mut hasher, &projection);
+    hash_sharing_projection(&mut hasher, context, &combined);
     Some(hasher.finalize().into())
 }
 
-fn sharing_projection(context: &Value, profile: &DecisionDependencyProfile) -> Value {
-    let mut projection = context.clone();
-    if let Some(root) = projection.as_object_mut() {
-        if !profile.variant_sensitive {
-            root.remove("variant");
+/// Hashes the sharing projection of `context` without materializing the
+/// projected clone first (MPE-445). Removal semantics are shallow and exact:
+/// `variant` only at the root, volatile product fields only directly inside a
+/// root-level object-valued `product`. Non-object values at either position
+/// hash unchanged, matching the original remove-if-present projection.
+fn hash_sharing_projection(
+    hasher: &mut Sha256,
+    context: &Value,
+    profile: &DecisionDependencyProfile,
+) {
+    let Some(root) = context.as_object() else {
+        hash_json_value(hasher, context);
+        return;
+    };
+    let drop_variant = !profile.variant_sensitive && root.contains_key("variant");
+    hasher.update([5]);
+    hasher.update(((root.len() - usize::from(drop_variant)) as u64).to_be_bytes());
+    let mut keys: Vec<_> = root.keys().collect();
+    keys.sort();
+    for key in keys {
+        if drop_variant && key == "variant" {
+            continue;
         }
-        if let Some(product) = root.get_mut("product").and_then(Value::as_object_mut) {
-            for field in VOLATILE_PRODUCT_FIELDS {
-                if !profile.sensitive_product_fields.contains(*field) {
-                    product.remove(*field);
-                }
-            }
+        hash_len_prefixed_str(hasher, key);
+        if key == "product" {
+            hash_product_projection(hasher, &root[key], profile);
+        } else {
+            hash_json_value(hasher, &root[key]);
         }
     }
-    projection
+}
+
+fn hash_product_projection(
+    hasher: &mut Sha256,
+    value: &Value,
+    profile: &DecisionDependencyProfile,
+) {
+    let Some(product) = value.as_object() else {
+        hash_json_value(hasher, value);
+        return;
+    };
+    let drops = |key: &str| {
+        VOLATILE_PRODUCT_FIELDS.contains(&key) && !profile.sensitive_product_fields.contains(key)
+    };
+    let dropped = product.keys().filter(|key| drops(key.as_str())).count();
+    hasher.update([5]);
+    hasher.update(((product.len() - dropped) as u64).to_be_bytes());
+    let mut keys: Vec<_> = product.keys().collect();
+    keys.sort();
+    for key in keys {
+        if drops(key.as_str()) {
+            continue;
+        }
+        hash_len_prefixed_str(hasher, key);
+        hash_json_value(hasher, &product[key]);
+    }
 }
 
 fn hash_len_prefixed_str(hasher: &mut Sha256, value: &str) {
@@ -283,9 +329,11 @@ fn hash_json_value(hasher: &mut Sha256, value: &Value) {
     }
 }
 
-/// Evaluates composed base + product decisions on independent blocking
-/// threads. zen Variable is Rc-based (!Send), so each thread gets its own
-/// current-thread runtime; no database or other I/O occurs inside this spine.
+/// Evaluates composed base + product decisions on bounded blocking workers.
+/// zen Variable is Rc-based (!Send), so each worker thread gets one
+/// current-thread runtime and evaluates its deterministic contiguous chunk of
+/// unique inputs in sequence; no database or other I/O occurs inside this
+/// spine. Worker count is bounded by host parallelism, never by row count.
 ///
 /// Rows with the same conservative pre-overlay identity evaluate once and
 /// reuse only the composed decision outcome. Program overlays are still
@@ -352,76 +400,106 @@ pub(crate) async fn evaluate_product_decisions(
     };
     let parent = tracing::Span::current();
     let mut slots: Vec<Option<ProductDecisionEval>> = inputs.into_iter().map(Some).collect();
-    let handles: Vec<_> = unique_indices
-        .iter()
-        .enumerate()
-        .map(|(unique, input_index)| {
-            let fast_fail_for_group = group_fast_fail[unique];
-            let input = slots[*input_index]
-                .take()
-                .expect("representative eval input");
+
+    // Bounded worker batching (MPE-445): unique inputs partition into
+    // contiguous deterministic chunks, one blocking worker per chunk, one
+    // current-thread runtime per worker. Before batching every unique input
+    // built its own runtime, so runtime count scaled linearly with expanded
+    // rows even when the machine could only run a few in parallel.
+    let unique_count = unique_indices.len();
+    let parallelism = std::thread::available_parallelism()
+        .map(|n| n.get())
+        .unwrap_or(4);
+    let worker_target = unique_count.min(parallelism);
+    let chunk_len = unique_count.div_ceil(worker_target.max(1)).max(1);
+
+    let mut chunks: Vec<Vec<(usize, ProductDecisionEval)>> = Vec::new();
+    let mut current_chunk: Vec<(usize, ProductDecisionEval)> = Vec::new();
+    for (unique, input_index) in unique_indices.iter().enumerate() {
+        let input = slots[*input_index]
+            .take()
+            .expect("representative eval input");
+        current_chunk.push((unique, input));
+        if current_chunk.len() == chunk_len {
+            chunks.push(std::mem::take(&mut current_chunk));
+        }
+    }
+    if !current_chunk.is_empty() {
+        chunks.push(current_chunk);
+    }
+    stats.eval_workers = chunks.len();
+    stats.eval_runtimes = chunks.len();
+
+    let handles: Vec<_> = chunks
+        .into_iter()
+        .map(|chunk| {
+            let chunk_uniques: Vec<usize> = chunk.iter().map(|(unique, _)| *unique).collect();
+            let group_fast_fail = group_fast_fail.clone();
             let engine = engine.clone();
             let parent = parent.clone();
-            tokio::task::spawn_blocking(move || {
-                let span = tracing::info_span!(
-                    parent: &parent,
-                    "eval.decision",
-                    product = %input.product.code,
-                    candidate = %input.span_key,
-                    ok = tracing::field::Empty,
-                    eligible = tracing::field::Empty
-                );
-                let _g = span.enter();
+            let handle = tokio::task::spawn_blocking(move || {
                 let rt = tokio::runtime::Builder::new_current_thread()
                     .enable_all()
                     .build()
                     .expect("eval runtime");
-                let mut decision_eval_count = 0usize;
-                let base_outcome = input.base_key.as_ref().map(|bk| {
-                    decision_eval_count += 1;
-                    rt.block_on(engine.evaluate_serialized(bk, input.context.clone().into(), opts))
-                });
-                let skip_product = fast_fail_for_group
-                    && base_outcome.as_ref().is_some_and(base_proves_ineligible);
-                let mut product_evaluation_skipped = false;
-                let outcome = if skip_product {
-                    product_evaluation_skipped = true;
-                    base_outcome.expect("base outcome used for fast-fail")
-                } else {
-                    decision_eval_count += 1;
-                    let product_outcome = rt.block_on(engine.evaluate_serialized(
-                        &format!("eligibility.{}", input.product.code),
-                        input.context.clone().into(),
-                        opts,
-                    ));
-                    compose_outcomes(&input.product, base_outcome, product_outcome)
-                };
-                let eligible = outcome
-                    .as_ref()
-                    .ok()
-                    .and_then(|v| v.get("result"))
-                    .and_then(|r| r.get("eligible"))
-                    .and_then(Value::as_bool)
-                    .unwrap_or(false);
-                span.record("ok", outcome.is_ok());
-                span.record("eligible", eligible);
-                ProductDecisionOutput {
-                    product: input.product,
-                    outcome,
-                    attached: input.attached,
-                    context: input.context,
-                    decision_eval_count,
-                    product_evaluation_skipped,
+                let mut outputs = Vec::with_capacity(chunk.len());
+                for (unique, input) in chunk {
+                    // Row-failure isolation: a panic inside one evaluation must
+                    // not discard the other rows sharing this worker. RefCell
+                    // borrow guards release during unwinding, so the runtime
+                    // remains usable for subsequent rows.
+                    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                        evaluate_single_decision(
+                            &engine,
+                            &rt,
+                            input,
+                            group_fast_fail[unique],
+                            opts,
+                            &parent,
+                        )
+                    }));
+                    let output = match result {
+                        Ok(output) => Ok(output),
+                        Err(payload) => Err(panic_payload_message(&payload)),
+                    };
+                    outputs.push((unique, output));
                 }
-            })
+                outputs
+            });
+            (chunk_uniques, handle)
         })
         .collect();
+
+    // spawn_blocking workers start immediately, so awaiting the handles in
+    // spawn order does not serialize the work itself.
     let mut unique_results: Vec<Option<Result<ProductDecisionOutput, String>>> =
-        futures::future::join_all(handles)
-            .await
-            .into_iter()
-            .map(|result| Some(result.map_err(|err| err.to_string())))
-            .collect();
+        (0..unique_count).map(|_| None).collect();
+    for (chunk_uniques, handle) in handles {
+        match handle.await {
+            Ok(outputs) => {
+                for (unique, output) in outputs {
+                    unique_results[unique] = Some(output);
+                }
+            }
+            Err(join_err) => {
+                // Infrastructure failure outside the per-row catch (for example
+                // runtime construction): fail only this worker's rows rather
+                // than the whole batch.
+                let message = format!("eval worker failed: {join_err}");
+                for unique in chunk_uniques {
+                    unique_results[unique] = Some(Err(message.clone()));
+                }
+            }
+        }
+    }
+    let mut unique_results: Vec<Option<Result<ProductDecisionOutput, String>>> = unique_results
+        .into_iter()
+        .map(|result| {
+            Some(result.unwrap_or_else(|| {
+                Err("eval worker finished without reporting this row".to_string())
+            }))
+        })
+        .collect();
 
     for output in unique_results.iter().flatten().flatten() {
         stats.decision_eval_invocations += output.decision_eval_count;
@@ -463,6 +541,81 @@ pub(crate) async fn evaluate_product_decisions(
             .map(|result| result.expect("eval result populated"))
             .collect(),
         stats,
+    }
+}
+
+/// Evaluates one composed base+product decision on the worker's shared
+/// current-thread runtime. Context conversion borrows the row context instead
+/// of deep-cloning the serde tree first; each artifact evaluation still
+/// receives its own independent `Variable` conversion, so one evaluation can
+/// never observe another's internal mutations.
+fn evaluate_single_decision(
+    engine: &DecisionEngine,
+    rt: &tokio::runtime::Runtime,
+    input: ProductDecisionEval,
+    fast_fail_for_group: bool,
+    opts: EvaluationSerializedOptions,
+    parent: &tracing::Span,
+) -> ProductDecisionOutput {
+    let span = tracing::info_span!(
+        parent: parent,
+        "eval.decision",
+        product = %input.product.code,
+        candidate = %input.span_key,
+        ok = tracing::field::Empty,
+        eligible = tracing::field::Empty
+    );
+    let _g = span.enter();
+    let mut decision_eval_count = 0usize;
+    let base_outcome = input.base_key.as_ref().map(|bk| {
+        decision_eval_count += 1;
+        rt.block_on(engine.evaluate_serialized(
+            bk,
+            zen_expression::Variable::from(&input.context),
+            opts,
+        ))
+    });
+    let skip_product =
+        fast_fail_for_group && base_outcome.as_ref().is_some_and(base_proves_ineligible);
+    let mut product_evaluation_skipped = false;
+    let outcome = if skip_product {
+        product_evaluation_skipped = true;
+        base_outcome.expect("base outcome used for fast-fail")
+    } else {
+        decision_eval_count += 1;
+        let product_outcome = rt.block_on(engine.evaluate_serialized(
+            &format!("eligibility.{}", input.product.code),
+            zen_expression::Variable::from(&input.context),
+            opts,
+        ));
+        compose_outcomes(&input.product, base_outcome, product_outcome)
+    };
+    let eligible = outcome
+        .as_ref()
+        .ok()
+        .and_then(|v| v.get("result"))
+        .and_then(|r| r.get("eligible"))
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    span.record("ok", outcome.is_ok());
+    span.record("eligible", eligible);
+    ProductDecisionOutput {
+        product: input.product,
+        outcome,
+        attached: input.attached,
+        context: input.context,
+        decision_eval_count,
+        product_evaluation_skipped,
+    }
+}
+
+fn panic_payload_message(payload: &dyn std::any::Any) -> String {
+    if let Some(message) = payload.downcast_ref::<&str>() {
+        format!("eval panicked: {message}")
+    } else if let Some(message) = payload.downcast_ref::<String>() {
+        format!("eval panicked: {message}")
+    } else {
+        "eval panicked with non-string payload".to_string()
     }
 }
 

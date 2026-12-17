@@ -1,6 +1,6 @@
 # Product-search scaling and lean shopping performance megaplan
 
-Status: active - Phase 1 implementation
+Status: active - Phases 1-3 merged; Phase 4 implementation; Phase 7 (product create/edit) added 2026-12-16
 Date: 2026-12-16
 Parent ticket: MPE-442
 
@@ -250,6 +250,58 @@ Performance claims must compare the same machine, database seed, snapshot revisi
 - CI remains fully green: Rust, web, E2E, audits, gitleaks, and SonarQube.
 - Documentation tells integrators exactly when to use lean shopping, full audit, constraints, pinned pricing, and trace drill-down.
 - Remaining performance opportunities are explicit tickets rather than undocumented assumptions.
+
+## Phase 7 — Product create and edit screens
+
+This phase is additive catalog-management scope attached to the same parent. It is not
+performance work and is intentionally sequenced after the scaling closeout so the
+performance validation in Phase 6 is not blocked by unrelated UI scope.
+
+### Scope
+
+- Products are currently seed-only catalog rows: `GET /api/products` is read-only and the
+  admin API exposes only margin and rate-config mutation. The `/products` web screens
+  mirror that limitation — catalog identity fields cannot be created or edited outside SQL.
+- Add governed admin API endpoints for product create and update:
+  - identity and shape: code, name, description, loan type, amortization, term months or
+    exact term, ARM initial fixed months, interest-only flags;
+  - execution binding: agency, investor linkage, execution paths, product family,
+    eligibility base decision key, rate sheet key;
+  - release disposition: catalog lane and active flag. Deactivation rather than deletion;
+    no hard deletes of rows that historic evaluation or audit evidence may reference.
+  - prevalidation metadata, validated through the schema-v1 parser before persistence.
+- Validate referential integrity before write: eligibility base artifact exists, investor
+  exists, rate sheet key resolves, execution path shape is representable, enum fields are
+  canonical, and prevalidation metadata parses. Invalid writes fail loudly with field-level
+  errors rather than partial persistence.
+- Record hash-chained audit events for create/update/deactivate with before/after field
+  evidence. Product edits mutate catalog state directly rather than the immutable artifact
+  lane, so the audit trail is the governance record; document that boundary explicitly.
+- Build the web create/edit experience:
+  - create screen with sectioned form (identity, product shape, execution binding, release
+    disposition, rate source, optional prevalidation JSON with inline validation);
+  - edit screen reusing the same form, with the existing margin/rate-config editing folded
+    into one coherent product-editing surface rather than parallel one-off panels;
+  - admin-role gating consistent with the existing role model; viewer read access unchanged;
+  - empty/error/validation states consistent with the existing dark design system.
+- Product search and evaluation behavior must reflect edits on the next snapshot resolution
+  without requiring reseed or restart; document cache-invalidation behavior.
+
+### Acceptance criteria
+
+- An admin can create a new product through the UI and evaluate it in product search
+  without touching SQL or reseeding.
+- An admin can edit catalog fields on an existing product; edits are validated, audited,
+  and visible to subsequent evaluation.
+- Invalid references (missing decision key, unknown investor, malformed prevalidation) are
+  rejected with field-level errors and write nothing.
+- Viewer and pricer roles cannot mutate; role enforcement is proven by API tests.
+- Deactivation hides the product from default search while preserving historic audit
+  evidence; no hard delete path exists.
+- API integration tests cover create/update/validation/audit/role-gating; web tests cover
+  form behavior; Playwright screenshots document the screens.
+- Docs updated: product-search API surface, security/role documentation, and README product
+  management claims. CI fully green with proof posted before merge approval.
 
 ## Suggested quantitative targets
 

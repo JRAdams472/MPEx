@@ -569,6 +569,14 @@ export default function ProductSearchSandbox({
             {report.summary.engineCandidates !== report.summary.candidatesEvaluated && (
               <Chip variant="outlined" label={`${report.summary.engineCandidates} engine candidates`} />
             )}
+            {report.summary.evalRuntimes > 0 &&
+              report.summary.evalRuntimes < report.summary.engineCandidates && (
+                <Chip
+                  color="info"
+                  variant="outlined"
+                  label={`${report.summary.evalRuntimes} eval runtimes`}
+                />
+              )}
             <Chip color="success" variant="outlined" label={`${report.summary.eligible} eligible`} />
             <Chip color="warning" variant="outlined" label={`${report.summary.conditional} conditional`} />
             <Chip color="error" variant="outlined" label={`${report.summary.ineligible} ineligible`} />

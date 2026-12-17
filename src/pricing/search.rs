@@ -403,6 +403,13 @@ pub struct SearchSummary {
     /// Product decision evaluations skipped after a base decision already
     /// proved the row ineligible in eligible-only strict mode.
     pub fast_fail_product_skips: usize,
+    /// Blocking workers spawned for the decision-evaluation spine. Bounded by
+    /// host parallelism, never by expanded row count.
+    pub eval_workers: usize,
+    /// Current-thread async runtimes created for the decision-evaluation
+    /// spine — exactly one per worker. Before batching this scaled linearly
+    /// with expanded row count.
+    pub eval_runtimes: usize,
     pub eligible: usize,
     pub conditional: usize,
     pub ineligible: usize,
@@ -768,6 +775,7 @@ pub async fn evaluate_product_search(
     let include_ineligible = req.include_ineligible.unwrap_or(true);
     let mut rows = Vec::new();
     let mut pricing_inputs = Vec::new();
+    let mut engine_ineligible_rows = 0usize;
     let mut evals = evals.into_iter();
     for meta in eval_meta {
         let EvalMeta {
@@ -798,48 +806,88 @@ pub async fn evaluate_product_search(
             continue;
         }
         let join = evals.next().expect("eval result for engine candidate");
-        let row = match join {
+        match join {
             Ok(output) => {
-                let pricing_product = output.product.clone();
-                let pricing_context = output.context.clone();
-                let pricing_attached = output.attached.clone();
-                let row = outcome_row(
-                    candidate,
-                    assumptions,
-                    derived_facts,
-                    fact_overrides,
-                    output.outcome,
-                    output.attached,
-                    output.context,
-                    req.mode,
-                );
-                if req.pricing.is_some_and(|options| {
-                    row.status == SearchOutcomeStatus::Eligible
-                        || (row.status == SearchOutcomeStatus::Conditional
-                            && options.include_conditional)
-                }) {
-                    pricing_inputs.push((
-                        rows.len(),
-                        pricing_product,
-                        pricing_context,
-                        pricing_attached,
+                let crate::pricing::eligibility::ProductDecisionOutput {
+                    product,
+                    outcome,
+                    attached,
+                    context,
+                    ..
+                } = output;
+                match outcome {
+                    Ok(value) => {
+                        // Lazy materialization (MPE-445): the cheap verdict
+                        // analysis decides filtering and pricing before any
+                        // response-row construction. Ineligible rows an
+                        // eligible-only caller will never receive are dropped
+                        // here rather than built and retained away at the end,
+                        // and pricing inputs are cloned only for rows pricing
+                        // will actually consume.
+                        let analysis =
+                            analyze_decision_outcome(&value, &attached, &context, req.mode);
+                        if analysis.status == SearchOutcomeStatus::Ineligible {
+                            engine_ineligible_rows += 1;
+                            if !include_ineligible {
+                                continue;
+                            }
+                        }
+                        if req.pricing.is_some_and(|options| {
+                            analysis.status == SearchOutcomeStatus::Eligible
+                                || (analysis.status == SearchOutcomeStatus::Conditional
+                                    && options.include_conditional)
+                        }) {
+                            pricing_inputs.push((
+                                rows.len(),
+                                product.clone(),
+                                context.clone(),
+                                attached.clone(),
+                            ));
+                        }
+                        rows.push(search_outcome(
+                            candidate,
+                            assumptions,
+                            derived_facts,
+                            fact_overrides,
+                            analysis.status,
+                            analysis.hard_reasons,
+                            analysis.required_inputs,
+                            &attached,
+                            &context,
+                            value.get("trace").cloned(),
+                        ));
+                    }
+                    Err(err) => {
+                        engine_ineligible_rows += 1;
+                        if include_ineligible {
+                            rows.push(error_row(
+                                candidate,
+                                assumptions,
+                                derived_facts,
+                                fact_overrides,
+                                json_reason(&err),
+                            ));
+                        }
+                    }
+                }
+            }
+            Err(e) => {
+                engine_ineligible_rows += 1;
+                if include_ineligible {
+                    rows.push(error_row(
+                        candidate,
+                        assumptions,
+                        derived_facts,
+                        fact_overrides,
+                        json!({
+                            "id": "error.evalTask",
+                            "message": format!("eval task failed: {e}"),
+                            "source": "system",
+                        }),
                     ));
                 }
-                row
             }
-            Err(e) => error_row(
-                candidate,
-                assumptions,
-                derived_facts,
-                fact_overrides,
-                json!({
-                    "id": "error.evalTask",
-                    "message": format!("eval task failed: {e}"),
-                    "source": "system",
-                }),
-            ),
-        };
-        rows.push(row);
+        }
     }
     debug_assert!(evals.next().is_none());
 
@@ -907,18 +955,17 @@ pub async fn evaluate_product_search(
         .iter()
         .filter(|r| r.status == SearchOutcomeStatus::Conditional)
         .count();
-    let ineligible_count = rows
-        .iter()
-        .filter(|r| r.status == SearchOutcomeStatus::Ineligible)
-        .count()
-        + if include_ineligible {
-            0
-        } else {
-            catalog_prevalidated_rows
-        };
-    if !include_ineligible {
-        rows.retain(|r| r.status != SearchOutcomeStatus::Ineligible);
-    }
+    // Engine ineligible rows are counted as they are analyzed — including
+    // filtered rows that were never materialized — so this total is identical
+    // whether or not the caller asked for ineligible rows. Catalog
+    // prevalidated rows are always hard-ineligible rejections.
+    let ineligible_count = engine_ineligible_rows + catalog_prevalidated_rows;
+    debug_assert!(
+        include_ineligible
+            || rows
+                .iter()
+                .all(|r| r.status != SearchOutcomeStatus::Ineligible)
+    );
     let groups = build_groups(&rows, req.mode);
     let mut applied_constraints = serde_json::to_value(&req.constraints).unwrap_or_default();
     let implicit_json = implicit.as_json();
@@ -959,6 +1006,8 @@ pub async fn evaluate_product_search(
             engine_candidates,
             decision_eval_invocations: eval_stats.decision_eval_invocations,
             fast_fail_product_skips: eval_stats.fast_fail_product_skips,
+            eval_workers: eval_stats.eval_workers,
+            eval_runtimes: eval_stats.eval_runtimes,
             eligible: eligible_count,
             conditional: conditional_count,
             ineligible: ineligible_count,
@@ -1521,88 +1570,73 @@ fn collect_assumptions(prefix: &str, value: &Value, source: &str, out: &mut Vec<
     }
 }
 
-#[allow(clippy::too_many_arguments)]
-fn outcome_row(
-    candidate: Candidate,
-    assumptions: Vec<SearchAssumption>,
-    derived_facts: Vec<crate::pricing::derived::DerivedFact>,
-    fact_overrides: Vec<FactOverrideApplication>,
-    outcome: crate::pricing::eligibility::DecisionOutcome,
-    attached: Vec<crate::pricing::overlays::AttachedProgram>,
-    context: Value,
+/// Cheap verdict analysis for one successful decision outcome. This is the
+/// only computation needed to decide whether a row survives eligible-only
+/// filtering; the bulky response-row construction in `search_outcome` is
+/// skipped entirely for rows that will not be returned (MPE-445).
+struct DecisionAnalysis {
+    status: SearchOutcomeStatus,
+    hard_reasons: Vec<Value>,
+    required_inputs: Vec<Value>,
+}
+
+fn analyze_decision_outcome(
+    value: &Value,
+    attached: &[crate::pricing::overlays::AttachedProgram],
+    context: &Value,
     mode: SearchMode,
-) -> SearchOutcome {
-    match outcome {
-        Ok(value) => {
-            let result = value.get("result").cloned();
-            let decision_eligible = result
-                .as_ref()
-                .and_then(|r| r.get("eligible"))
-                .and_then(Value::as_bool)
-                .unwrap_or(false);
-            let reasons: Vec<Value> = result
-                .as_ref()
-                .and_then(|r| r.get("reasons"))
-                .and_then(Value::as_array)
-                .map(|rs| rs.iter().map(normalize_reason).collect())
-                .unwrap_or_default();
-            let reasons = if attached.is_empty() {
-                reasons
+) -> DecisionAnalysis {
+    let result = value.get("result");
+    let decision_eligible = result
+        .and_then(|r| r.get("eligible"))
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let reasons: Vec<Value> = result
+        .and_then(|r| r.get("reasons"))
+        .and_then(Value::as_array)
+        .map(|rs| rs.iter().map(normalize_reason).collect())
+        .unwrap_or_default();
+    let reasons = if attached.is_empty() {
+        reasons
+    } else {
+        crate::pricing::overlays::apply_eligibility_deltas(reasons, attached, context)
+    };
+    let decision_eligible = if attached.is_empty() {
+        decision_eligible
+    } else {
+        reasons.is_empty()
+    };
+    let (hard_reasons, required_inputs) = partition_missing_inputs(reasons, context);
+    let mut hard_reasons = hard_reasons;
+    if !decision_eligible && hard_reasons.is_empty() && required_inputs.is_empty() {
+        hard_reasons.push(json!({
+            "id": "error.verdict",
+            "message": "decision returned ineligible without a fail reason",
+            "source": "system",
+        }));
+    }
+    let status = match mode {
+        SearchMode::Strict => {
+            if decision_eligible && hard_reasons.is_empty() && required_inputs.is_empty() {
+                SearchOutcomeStatus::Eligible
             } else {
-                crate::pricing::overlays::apply_eligibility_deltas(reasons, &attached, &context)
-            };
-            let decision_eligible = if attached.is_empty() {
-                decision_eligible
-            } else {
-                reasons.is_empty()
-            };
-            let (hard_reasons, required_inputs) = partition_missing_inputs(reasons, &context);
-            let mut hard_reasons = hard_reasons;
-            if !decision_eligible && hard_reasons.is_empty() && required_inputs.is_empty() {
-                hard_reasons.push(json!({
-                    "id": "error.verdict",
-                    "message": "decision returned ineligible without a fail reason",
-                    "source": "system",
-                }));
+                SearchOutcomeStatus::Ineligible
             }
-            let status = match mode {
-                SearchMode::Strict => {
-                    if decision_eligible && hard_reasons.is_empty() && required_inputs.is_empty() {
-                        SearchOutcomeStatus::Eligible
-                    } else {
-                        SearchOutcomeStatus::Ineligible
-                    }
-                }
-                SearchMode::Conditional => {
-                    if decision_eligible && hard_reasons.is_empty() && required_inputs.is_empty() {
-                        SearchOutcomeStatus::Eligible
-                    } else if hard_reasons.is_empty() {
-                        SearchOutcomeStatus::Conditional
-                    } else {
-                        SearchOutcomeStatus::Ineligible
-                    }
-                }
-            };
-            search_outcome(
-                candidate,
-                assumptions,
-                derived_facts,
-                fact_overrides,
-                status,
-                hard_reasons,
-                required_inputs,
-                &attached,
-                &context,
-                value.get("trace").cloned(),
-            )
         }
-        Err(err) => error_row(
-            candidate,
-            assumptions,
-            derived_facts,
-            fact_overrides,
-            json_reason(&err),
-        ),
+        SearchMode::Conditional => {
+            if decision_eligible && hard_reasons.is_empty() && required_inputs.is_empty() {
+                SearchOutcomeStatus::Eligible
+            } else if hard_reasons.is_empty() {
+                SearchOutcomeStatus::Conditional
+            } else {
+                SearchOutcomeStatus::Ineligible
+            }
+        }
+    };
+    DecisionAnalysis {
+        status,
+        hard_reasons,
+        required_inputs,
     }
 }
 
