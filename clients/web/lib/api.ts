@@ -605,7 +605,8 @@ export interface AdjustmentLine {
   value?: number;
   /** Aggregate before cap/rounding mechanics. */
   rawValue?: number;
-  adjustments: unknown[];
+  /** Raw matched cells in audit pricing; omitted from compact shopping rows. */
+  adjustments?: unknown[];
   exclusionGroup?: string;
   suppressedBy?: string;
   component?: MatrixComponent;
@@ -691,6 +692,8 @@ export interface EvalOptions {
 }
 
 export type ProductSearchMode = "strict" | "conditional";
+export type ProductSearchResponseProfile = "audit" | "shopping";
+export type ProductSearchExecutionReduction = "none" | "bestExecution";
 
 export interface ProductSearchConstraints {
   products?: string[];
@@ -732,6 +735,10 @@ export interface ProductSearchRequest {
   env?: Env;
   trace?: boolean;
   includeIneligible?: boolean;
+  /** omitted/audit preserves full row evidence; shopping returns compact rows. */
+  responseProfile?: ProductSearchResponseProfile;
+  /** shopping-only optional reduction; requires pinned inline pricing.rate. */
+  executionReduction?: ProductSearchExecutionReduction;
 }
 
 export interface ProductSearchDimensions {
@@ -824,6 +831,26 @@ export interface ProductSearchVariant {
   expansionTruncated: boolean;
 }
 
+export interface ProductSearchCompactEvidenceItem {
+  path: string;
+  source: string;
+}
+
+export interface ProductSearchCompactEvidence {
+  assumptions: ProductSearchCompactEvidenceItem[];
+  derivedFacts: ProductSearchCompactEvidenceItem[];
+  factOverrides: Array<{ scope: string; key: string; source: string }>;
+  /** base/product plus program:<code>/investor:<code> composition provenance. */
+  overlaySources: string[];
+}
+
+export interface ProductSearchDrilldownRef {
+  key: string;
+  product: string;
+  executionPath?: string;
+  programSet: string[];
+}
+
 export interface ProductSearchOutcome {
   key: string;
   product: { code: string; name: string };
@@ -834,6 +861,10 @@ export interface ProductSearchOutcome {
   assumptions?: SearchAssumption[];
   derivedFacts?: Array<{ path: string; value: unknown; source: string }>;
   factOverrides?: Array<{ scope: string; key: string; source: string }>;
+  /** Compact provenance present only on shopping rows. */
+  evidence?: ProductSearchCompactEvidence;
+  /** Stable exact-row audit drill-down selector present only on shopping rows. */
+  drilldown?: ProductSearchDrilldownRef;
   programs?: ProgramAttachment[];
   /** Investor execution overlays applied after shopper-program composition. */
   investorOverlays?: ProgramAttachment[];
@@ -853,6 +884,8 @@ export interface ProductSearchReport {
   version: 1 | 2;
   revision: string;
   mode: ProductSearchMode;
+  responseProfile: ProductSearchResponseProfile;
+  executionReduction: ProductSearchExecutionReduction;
   appliedConstraints: AppliedProductSearchConstraints;
   summary: {
     productsScanned: number;
@@ -881,6 +914,10 @@ export interface ProductSearchReport {
     eligible: number;
     conditional: number;
     ineligible: number;
+    /** Useful rows before optional best-execution response reduction. */
+    rowsBeforeExecutionReduction: number;
+    /** Rows omitted by deterministic best-execution reduction. */
+    executionReductionDrops: number;
     returned: number;
   };
   results: ProductSearchOutcome[];
@@ -889,7 +926,8 @@ export interface ProductSearchReport {
     maxVariantsPerProductPath: number;
     truncatedProductPaths: string[];
   };
-  groups: Record<
+  /** Audit responses include server-computed key indexes; shopping omits them. */
+  groups?: Record<
     | "byProduct"
     | "byAgency"
     | "byInvestor"
@@ -908,6 +946,21 @@ export interface ProductSearchReport {
     priced: number;
     unpriced: number;
     elapsedMs: number;
+  };
+}
+
+export interface ProductSearchRowDetail {
+  key: string;
+  responseProfile: "audit";
+  revision: string;
+  mode: ProductSearchMode;
+  trace: boolean;
+  row: ProductSearchOutcome;
+  /** Summary of the narrowed audit re-evaluation before exact row extraction. */
+  searchSummary: ProductSearchReport["summary"];
+  selection: {
+    product: string;
+    executionPath?: string | null;
   };
 }
 
@@ -1065,4 +1118,14 @@ export const endpoints = {
     }),
   evaluateProductSearch: (request: ProductSearchRequest) =>
     apiPost<ProductSearchReport>("/api/evaluate/product-search", request),
+  evaluateProductSearchRow: (
+    key: string,
+    search: ProductSearchRequest,
+    opts?: { trace?: boolean },
+  ) =>
+    apiPost<ProductSearchRowDetail>("/api/evaluate/product-search/row", {
+      key,
+      search,
+      trace: opts?.trace ?? false,
+    }),
 };

@@ -77,9 +77,11 @@ mortgage product eligibility and pricing. Rules are metadata-driven and executed
   LOS-orchestration contract: it separates common facts, constraints, catalog product
   dimensions, and per-path underwriting assumptions, expands product/program/path variants,
   and can price every eligible or conditional variant inline with the exact context that
-  eligibility evaluated (`docs/product-search-api.md`). Responses carry provenance,
-  cost-component economics, server-computed groups, and row dimensions for filtering by
-  agency, investor, loan type, product family, amortization, exact term, program,
+  eligibility evaluated (`docs/product-search-api.md`). Shopping responses carry compact
+  provenance, cost-component economics, exact row dimensions/drill-down keys, and
+  optional deterministic best-execution reduction; explicit audit responses retain
+  server-computed groups and full evidence for filtering by agency, investor, loan type,
+  product family, amortization, exact term, program,
   execution path, strictness, and eligibility state. Wide-open search scans the realistic
   `live` catalog lane; legacy/demo regression fixtures stay in the explicit additive `test`
   lane so they cannot masquerade as sellable inventory.
@@ -222,8 +224,10 @@ publications, adjustment matrices, rate sheets and pricing, the admin/rule-editi
 agency and representative-investor catalogs, derived input preparation, and final
 LOS-style product-search orchestration. The pricer sandbox (`/sandbox`) now includes both
 the selected-product eligibility/pricing workflow and a wide-open product-search panel:
-strictness selection, result filtering/grouping, variant inspection, assumptions and
-required-input evidence, inline pricing, cost-component detail, and decision traces.
+strictness selection, compact shopping rows by default, explicit full-audit and trace
+opt-ins, result filtering/grouping, on-demand exact-row audit drill-down, assumptions and
+required-input evidence, inline pricing, cost-component detail, and optional best-execution
+reduction.
 Representative benchmark methodology and artifacts live in
 `docs/product-search-performance.md`; determinism/concurrency coverage remains in
 `tests/hardening.rs` and product-search integration coverage in `tests/product_search.rs`.

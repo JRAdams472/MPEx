@@ -15,6 +15,8 @@ The Phase 3 catalog-prevalidation measurement is preserved at
 [`benchmarks/product-search-phase3-prevalidation.json`](benchmarks/product-search-phase3-prevalidation.json).
 The Phase 4 batched-worker measurement is preserved at
 [`benchmarks/product-search-phase4-batched-workers.json`](benchmarks/product-search-phase4-batched-workers.json).
+The Phase 5 lean-shopping measurement is preserved at
+[`benchmarks/product-search-phase5-shopping-profile.json`](benchmarks/product-search-phase5-shopping-profile.json).
 
 ## Measurement shape
 
@@ -229,6 +231,38 @@ measured roughly 2x their fast-window values); the counters and the
 same-session control comparison, not absolute wall times, are the durable
 scaling evidence.
 
+## Phase 5 lean-shopping response measurement
+
+Phase 5 kept audit as the full-evidence compatibility profile and added a
+compact shopping profile plus optional deterministic best-execution reduction.
+The structural evidence is preserved in
+[`benchmarks/product-search-phase5-shopping-profile.json`](benchmarks/product-search-phase5-shopping-profile.json).
+
+| Measurement | Result |
+|---|---:|
+| Wide-open strict eligible-only audit response | 256,152 B / 36 rows |
+| Wide-open strict eligible-only shopping response | **169,604 B / 36 rows** |
+| Shopping bytes saved vs eligible-only audit | 86,548 B (33.8%) |
+| Shopping profile target | at most ~300 KiB for canonical wide-open shopping |
+| Best-execution shopping response | **78,454 B / 16 rows** |
+| Best-execution reduction | 36 useful rows → 16 winners (20 mirror rows reduced) |
+| Evaluation population, unchanged | 408 candidates / 63 main rule invocations / 32 runtimes |
+
+The important result is response size without semantic narrowing: shopping
+returns the same 36 useful rows as eligible-only audit, each with exact row
+identity, dimensions, variant/program identity, status, required-input summary,
+pricing economics, compact overlay provenance, and a drill-down key. The audit
+profile remains the full evidence contract. Best execution is opt-in and
+deterministic; it compares mirror investor/execution alternatives only inside
+the same consumer/product-shape and exact shopper-program group.
+
+Wall medians in this artifact remain evaluation-bound and machine-state
+sensitive (the host was again in a slow measurement window, with shopping at
+~729 ms and best execution at ~724 ms). Response compaction removes serialization
+and network cost after the same evaluation work; it does not claim to reduce
+rule-evaluation latency. Bytes and row/reduction counters are the durable
+Phase 5 evidence.
+
 ## Operational interpretation
 
 - **Pin a rate for wide-open shopping.** An unpinned request evaluates every
@@ -236,10 +270,12 @@ scaling evidence.
   ladder was about 4.2× the pinned mixed-catalog response in this artifact.
 - **Treat response bytes as a first-class cost.** Eligibility-only output was
   ~142 KiB for the constrained perf catalog; pinned inline pricing added ~53
-  KiB. Wide-open inline pricing exceeded 1 MiB because it truthfully returns
-  all 408 evaluated rows, including ineligible variants. Use constraints,
-  `includeIneligible: false`, or pinned rates in production integrations that
-  do not need the full audit surface.
+  KiB. Wide-open inline audit output exceeded 1 MiB because it truthfully
+  returns all 408 evaluated rows, including ineligible variants. High-volume
+  shopping integrations should use `responseProfile: "shopping"` (compact rows,
+  useful rows by default), pin rates, and use exact-row drill-down for audit
+  evidence. Use constraints or explicit audit/include-ineligible options only
+  when that full surface is required.
 - **Variant expansion is real workload cost.** v2 expanded the same constrained
   catalog from 10 product/path rows to 66 rows and increased median wall time
   from ~32 ms to ~61 ms in debug measurements. That is the correct cost shape:
@@ -264,9 +300,15 @@ scaling evidence.
 4. Use `mode: "conditional"` for shopping when missing evidence should remain
    priceable and visible through `requiredInputs`; use strict mode for final
    deterministic decisions.
-5. Use server `groups` for inventory navigation and row-level dimensions for
+5. Use audit `groups` for inventory navigation and row-level dimensions for
    local filtering by agency, investor, loan type, product family, amortization,
    exact term, program, execution path, strictness, or eligibility state.
-6. Alert on snapshot-build latency and error rates rather than treating every
+   Shopping responses omit the server index to keep list traffic compact.
+6. Use `responseProfile: "shopping"` for pricing/loan-officer integrations.
+   Add `executionReduction: "bestExecution"` only when one winning
+   investor/execution per comparable shopping group is desired; it requires a
+   pinned `pricing.rate`. Use `/api/evaluate/product-search/row` for exact-row
+   audit evidence or traces.
+7. Alert on snapshot-build latency and error rates rather than treating every
    cold request as a regression. Cold builds happen after publish/promote;
    warm medians measure the steady-state path.

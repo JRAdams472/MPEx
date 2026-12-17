@@ -91,6 +91,10 @@ pub fn router(state: AppState) -> Router {
             "/api/evaluate/product-search",
             post(evaluate::product_search),
         )
+        .route(
+            "/api/evaluate/product-search/row",
+            post(evaluate::product_search_row),
+        )
         .route("/api/evaluate/pricing", post(evaluate::pricing))
         .route("/api/products", get(products::list))
         .route_layer(middleware::from_fn_with_state(

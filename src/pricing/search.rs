@@ -5,6 +5,7 @@
 //! Every candidate is evaluated against a product-derived context on the same
 //! pure, snapshot-scoped decision spine as legacy eligibility.
 
+use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
@@ -29,6 +30,26 @@ pub enum SearchMode {
     #[default]
     Strict,
     Conditional,
+}
+
+/// Response-shape contract. `audit` preserves the complete row evidence shape;
+/// `shopping` returns compact high-volume rows and omits list-level traces.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub enum SearchResponseProfile {
+    #[default]
+    Audit,
+    Shopping,
+}
+
+/// Optional shopping-result reduction. `bestExecution` chooses one winning
+/// investor/execution row per comparable product-shape/program-set group.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub enum ExecutionReduction {
+    #[default]
+    None,
+    BestExecution,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -142,6 +163,14 @@ pub struct ProductSearchRequest {
     #[serde(default)]
     pub trace: bool,
     pub include_ineligible: Option<bool>,
+    /// Additive response-shape selector. Omitted preserves the full audit shape.
+    #[serde(default)]
+    pub response_profile: SearchResponseProfile,
+    /// Optional shopping reduction. Omitted/`none` returns every shopping row;
+    /// `bestExecution` is valid only with the shopping profile and pinned-rate
+    /// inline pricing so economic comparison is well-defined.
+    #[serde(default)]
+    pub execution_reduction: ExecutionReduction,
 }
 
 #[derive(Debug, Clone, FromRow)]
@@ -311,6 +340,40 @@ pub struct VariantInfo {
     pub expansion_truncated: bool,
 }
 
+/// Compact evidence pointer retained on shopping rows when bulky values are
+/// omitted. Paths and provenance remain visible without serializing every
+/// assumption/derived-fact value in the high-volume list response.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CompactEvidenceItem {
+    pub path: String,
+    pub source: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CompactEvidence {
+    pub assumptions: Vec<CompactEvidenceItem>,
+    pub derived_facts: Vec<CompactEvidenceItem>,
+    pub fact_overrides: Vec<FactOverrideApplication>,
+    /// Composition provenance in deterministic layer order. Entries use
+    /// `base`, `product`, `program:<code>`, and `investor:<code>`.
+    pub overlay_sources: Vec<String>,
+}
+
+/// Stable exact-row selector for the audit drill-down endpoint. The client
+/// supplies this key together with the original search request; no manual
+/// reconstruction of product/path/variant identity is required.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DrilldownRef {
+    pub key: String,
+    pub product: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub execution_path: Option<String>,
+    pub program_set: Vec<String>,
+}
+
 /// Product-path expansion bounds and truncation locations. Limits are platform
 /// constants in v2 so the caller can explain the shape of the result set
 /// without tuning implementation internals.
@@ -341,6 +404,13 @@ pub struct SearchOutcome {
     /// Explicit caller-supplied product/program fact overrides applied to this row.
     #[serde(skip_serializing_if = "Vec::is_empty", default)]
     pub fact_overrides: Vec<FactOverrideApplication>,
+    /// Compact evidence/provenance retained when shopping rows omit bulky
+    /// assumption and derived-fact values. Omitted on audit rows.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub evidence: Option<CompactEvidence>,
+    /// Stable exact-row audit drill-down selector. Omitted on audit rows.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub drilldown: Option<DrilldownRef>,
     #[serde(skip_serializing_if = "Vec::is_empty", default)]
     pub programs: Vec<Value>,
     /// Investor execution overlays resolved for this exact product execution.
@@ -413,6 +483,12 @@ pub struct SearchSummary {
     pub eligible: usize,
     pub conditional: usize,
     pub ineligible: usize,
+    /// Rows surviving status filtering before optional best-execution
+    /// reduction. This makes reduction cost/visibility explicit even though
+    /// eligibility outcome counts remain evaluation facts.
+    pub rows_before_execution_reduction: usize,
+    /// Rows omitted by deterministic best-execution reduction.
+    pub execution_reduction_drops: usize,
     pub returned: usize,
 }
 
@@ -431,10 +507,13 @@ pub struct ProductSearchReport {
     pub version: u32,
     pub revision: String,
     pub mode: SearchMode,
+    pub response_profile: SearchResponseProfile,
+    pub execution_reduction: ExecutionReduction,
     pub applied_constraints: Value,
     pub summary: SearchSummary,
     pub results: Vec<SearchOutcome>,
-    pub groups: SearchGroups,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub groups: Option<SearchGroups>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub variant_expansion: Option<VariantExpansionReport>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -460,6 +539,35 @@ pub async fn evaluate_product_search(
             req.version
         )));
     }
+    let response_profile = req.response_profile;
+    let execution_reduction = req.execution_reduction;
+    if response_profile == SearchResponseProfile::Shopping && req.trace {
+        return Err(AppError::BadRequest(
+            "trace is audit evidence; use responseProfile 'audit' or exact-row drill-down instead of shopping".into(),
+        ));
+    }
+    if execution_reduction == ExecutionReduction::BestExecution {
+        if response_profile != SearchResponseProfile::Shopping {
+            return Err(AppError::BadRequest(
+                "executionReduction 'bestExecution' requires responseProfile 'shopping'".into(),
+            ));
+        }
+        if req.pricing.and_then(|options| options.rate).is_none() {
+            return Err(AppError::BadRequest(
+                "executionReduction 'bestExecution' requires inline pricing with a pinned pricing.rate".into(),
+            ));
+        }
+    }
+    // Shopping defaults to useful shopping rows only; audit preserves the
+    // legacy full ineligible bucket. An explicit includeIneligible value wins
+    // in either profile.
+    let include_ineligible = req
+        .include_ineligible
+        .unwrap_or(response_profile == SearchResponseProfile::Audit);
+    // List-level traces are audit evidence. Shopping intentionally omits them
+    // so trace collection cannot disable outcome sharing on the high-volume path;
+    // exact-row audit drill-down is the trace-bearing contract.
+    let collect_traces = req.trace && response_profile == SearchResponseProfile::Audit;
     validate_underwriting(&req.underwriting)?;
     validate_fact_overrides(&req.fact_overrides)?;
     if req.constraints.min_term_months.is_some()
@@ -765,14 +873,13 @@ pub async fn evaluate_product_search(
     let eval_batch = evaluate_product_decisions(
         engine.clone(),
         eval_inputs,
-        req.trace,
-        req.mode == SearchMode::Strict && !req.include_ineligible.unwrap_or(true),
+        collect_traces,
+        req.mode == SearchMode::Strict && !include_ineligible,
     )
     .await;
     let evals = eval_batch.results;
     let eval_stats = eval_batch.stats;
 
-    let include_ineligible = req.include_ineligible.unwrap_or(true);
     let mut rows = Vec::new();
     let mut pricing_inputs = Vec::new();
     let mut engine_ineligible_rows = 0usize;
@@ -908,7 +1015,7 @@ pub async fn evaluate_product_search(
                         attached,
                         options.rate,
                         options.lock_term_days,
-                        req.trace,
+                        collect_traces,
                     )
                     .await;
                     (row_index, product_code, result)
@@ -966,7 +1073,23 @@ pub async fn evaluate_product_search(
                 .iter()
                 .all(|r| r.status != SearchOutcomeStatus::Ineligible)
     );
-    let groups = build_groups(&rows, req.mode);
+    // Reduction is response shaping, not an eligibility mutation: apply it
+    // only after pricing so economic rank is available. The outcome counts
+    // above remain evaluation facts rather than winner-only counts.
+    let rows_before_execution_reduction = rows.len();
+    if response_profile == SearchResponseProfile::Shopping
+        && execution_reduction == ExecutionReduction::BestExecution
+    {
+        rows = reduce_best_execution(rows);
+    }
+    let execution_reduction_drops = rows_before_execution_reduction - rows.len();
+    if response_profile == SearchResponseProfile::Shopping {
+        for row in &mut rows {
+            compact_shopping_row(row);
+        }
+    }
+    let groups =
+        (response_profile == SearchResponseProfile::Audit).then(|| build_groups(&rows, req.mode));
     let mut applied_constraints = serde_json::to_value(&req.constraints).unwrap_or_default();
     let implicit_json = implicit.as_json();
     if !implicit_json.as_object().is_none_or(Map::is_empty) {
@@ -993,6 +1116,8 @@ pub async fn evaluate_product_search(
             EvalRevision::AsOf(ts) => ts.to_rfc3339(),
         },
         mode: req.mode,
+        response_profile,
+        execution_reduction,
         applied_constraints,
         summary: SearchSummary {
             products_scanned: products.len(),
@@ -1011,6 +1136,8 @@ pub async fn evaluate_product_search(
             eligible: eligible_count,
             conditional: conditional_count,
             ineligible: ineligible_count,
+            rows_before_execution_reduction,
+            execution_reduction_drops,
             returned: rows.len(),
         },
         results: rows,
@@ -1753,6 +1880,8 @@ fn search_outcome(
         assumptions,
         derived_facts,
         fact_overrides,
+        evidence: None,
+        drilldown: None,
         programs,
         investor_overlays,
         variant: candidate.variant,
@@ -1760,6 +1889,237 @@ fn search_outcome(
         pricing: None,
         trace,
     }
+}
+
+/// Canonical comparable shopping group for best-execution reduction. Product
+/// code, agency/investor, and execution path are deliberately omitted: those
+/// are the execution alternatives being compared. Consumer/product shape and
+/// exact shopper-program composition remain part of the group, so distinct
+/// terms, ARM structures, interest-only behavior, and program variants never
+/// collapse into one another.
+fn execution_group_key(row: &SearchOutcome) -> String {
+    let program_set = row_program_set(row).join("+");
+    let overrides = row
+        .fact_overrides
+        .iter()
+        .map(|item| format!("{}:{}", item.scope, item.key))
+        .collect::<BTreeSet<_>>()
+        .into_iter()
+        .collect::<Vec<_>>()
+        .join("+");
+    [
+        row.dimensions.loan_type.as_str(),
+        row.dimensions.amortization.as_str(),
+        &row.dimensions.term_months.to_string(),
+        &row.dimensions
+            .arm_initial_fixed_months
+            .map(|value| value.to_string())
+            .unwrap_or_else(|| "none".into()),
+        row.dimensions.arm_index.as_deref().unwrap_or("none"),
+        &row.dimensions
+            .arm_margin
+            .map(|value| value.to_string())
+            .unwrap_or_else(|| "none".into()),
+        row.dimensions.arm_cap_family.as_deref().unwrap_or("none"),
+        row.dimensions.interest_only.as_str(),
+        row.dimensions.product_family.as_str(),
+        &program_set,
+        &overrides,
+    ]
+    .join("\u{1f}")
+}
+
+fn row_program_set(row: &SearchOutcome) -> Vec<String> {
+    if let Some(variant) = &row.variant {
+        return variant.program_set.clone();
+    }
+    let mut programs: Vec<String> = row
+        .programs
+        .iter()
+        .filter_map(|program| program.get("code").and_then(Value::as_str))
+        .map(str::to_string)
+        .collect();
+    programs.sort();
+    programs.dedup();
+    programs
+}
+
+fn status_rank(status: SearchOutcomeStatus) -> u8 {
+    match status {
+        SearchOutcomeStatus::Eligible => 0,
+        SearchOutcomeStatus::Conditional => 1,
+        SearchOutcomeStatus::Ineligible => 2,
+    }
+}
+
+#[derive(Debug, Clone, PartialEq)]
+struct ExecutionRank {
+    status: SearchOutcomeStatus,
+    pricing_state: u8,
+    price: Option<f64>,
+    required_inputs: usize,
+    key: String,
+}
+
+fn execution_rank(row: &SearchOutcome) -> ExecutionRank {
+    let pricing_status = row
+        .pricing
+        .as_ref()
+        .and_then(|pricing| pricing.get("status"))
+        .and_then(Value::as_str);
+    let price = row
+        .pricing
+        .as_ref()
+        .and_then(|pricing| pricing.get("lines"))
+        .and_then(Value::as_array)
+        .and_then(|lines| lines.first())
+        .and_then(|line| line.get("price"))
+        .and_then(Value::as_f64);
+    let pricing_state = match (pricing_status, price) {
+        (Some("priced"), Some(_)) => 0,
+        (Some("priced"), None) | (Some("unpriced"), _) => 1,
+        _ => 2,
+    };
+    ExecutionRank {
+        status: row.status,
+        pricing_state,
+        price,
+        required_inputs: row.required_inputs.len(),
+        key: row.key.clone(),
+    }
+}
+
+/// Deterministic best-execution ordering. Eligibility outranks economics; a
+/// priceable execution outranks an unpriceable one; higher price at the pinned
+/// rate wins; fewer missing inputs break conditional ties; finally the unique
+/// row key breaks all remaining ties lexicographically. Non-price cost
+/// components are not commingled into one scalar because their timing, payer,
+/// and recurrence units are not commensurable; they remain visible on the row.
+fn compare_execution_ranks(a: &ExecutionRank, b: &ExecutionRank) -> Ordering {
+    status_rank(a.status)
+        .cmp(&status_rank(b.status))
+        .then_with(|| a.pricing_state.cmp(&b.pricing_state))
+        .then_with(|| match (a.price, b.price) {
+            (Some(left), Some(right)) => right.total_cmp(&left),
+            (Some(_), None) => Ordering::Less,
+            (None, Some(_)) => Ordering::Greater,
+            (None, None) => Ordering::Equal,
+        })
+        .then_with(|| a.required_inputs.cmp(&b.required_inputs))
+        .then_with(|| a.key.cmp(&b.key))
+}
+
+fn reduce_best_execution(rows: Vec<SearchOutcome>) -> Vec<SearchOutcome> {
+    let mut positions = BTreeMap::new();
+    let mut winners: Vec<SearchOutcome> = Vec::new();
+    for row in rows {
+        let group = execution_group_key(&row);
+        if let Some(index) = positions.get(&group).copied() {
+            let candidate_rank = execution_rank(&row);
+            let winner_rank = execution_rank(&winners[index]);
+            if compare_execution_ranks(&candidate_rank, &winner_rank) == Ordering::Less {
+                winners[index] = row;
+            }
+        } else {
+            positions.insert(group, winners.len());
+            winners.push(row);
+        }
+    }
+    winners
+}
+
+fn compact_reason(reason: &Value) -> Value {
+    let Some(object) = reason.as_object() else {
+        return reason.clone();
+    };
+    let mut compact = Map::new();
+    for key in ["id", "message", "source", "missingInput", "inputPath"] {
+        if let Some(value) = object.get(key) {
+            compact.insert(key.to_string(), value.clone());
+        }
+    }
+    Value::Object(compact)
+}
+
+fn compact_shopping_pricing(mut pricing: Value) -> Value {
+    if let Some(object) = pricing.as_object_mut() {
+        // Row-level identity/overlay provenance already carries these fields;
+        // repeating them inside every pricing payload doubles the bytes.
+        object.remove("product");
+        object.remove("programs");
+        object.remove("investorOverlays");
+        object.remove("variantKey");
+        if let Some(lines) = object.get_mut("lines").and_then(Value::as_array_mut) {
+            for line in lines {
+                if let Some(adjustments) = line.get_mut("adjustments").and_then(Value::as_array_mut)
+                {
+                    for adjustment in adjustments {
+                        if let Some(adjustment) = adjustment.as_object_mut() {
+                            // Keep the matrix-level waterfall verdict and
+                            // provenance, but omit raw matched-cell arrays,
+                            // traces, transformation mechanics, and duplicated
+                            // component metadata. Those remain in audit rows.
+                            adjustment.remove("adjustments");
+                            adjustment.remove("component");
+                            adjustment.remove("transformations");
+                            adjustment.remove("performance");
+                            adjustment.remove("trace");
+                            adjustment.remove("rawValue");
+                        }
+                    }
+                }
+            }
+        }
+    }
+    pricing
+}
+
+fn compact_shopping_row(row: &mut SearchOutcome) {
+    let mut overlay_sources = vec!["base".to_string(), "product".to_string()];
+    overlay_sources.extend(row.programs.iter().filter_map(|program| {
+        program
+            .get("code")
+            .and_then(Value::as_str)
+            .map(|code| format!("program:{code}"))
+    }));
+    overlay_sources.extend(row.investor_overlays.iter().filter_map(|overlay| {
+        overlay
+            .get("code")
+            .and_then(Value::as_str)
+            .map(|code| format!("investor:{code}"))
+    }));
+    row.evidence = Some(CompactEvidence {
+        assumptions: row
+            .assumptions
+            .iter()
+            .map(|assumption| CompactEvidenceItem {
+                path: assumption.path.clone(),
+                source: assumption.source.clone(),
+            })
+            .collect(),
+        derived_facts: row
+            .derived_facts
+            .iter()
+            .map(|fact| CompactEvidenceItem {
+                path: fact.path.clone(),
+                source: fact.source.clone(),
+            })
+            .collect(),
+        fact_overrides: row.fact_overrides.clone(),
+        overlay_sources,
+    });
+    row.drilldown = Some(DrilldownRef {
+        key: row.key.clone(),
+        product: row.product.code.clone(),
+        execution_path: row.dimensions.execution_path.clone(),
+        program_set: row_program_set(row),
+    });
+    row.reasons = row.reasons.iter().map(compact_reason).collect();
+    row.assumptions.clear();
+    row.derived_facts.clear();
+    row.fact_overrides.clear();
+    row.pricing = row.pricing.take().map(compact_shopping_pricing);
+    row.trace = None;
 }
 
 /// Splits decision/overlay reasons into hard failures and facts that are
@@ -2021,5 +2381,60 @@ mod tests {
         assert_eq!(hard.len(), 1);
         assert_eq!(required.len(), 1);
         assert_eq!(required[0]["path"], "loan.ltv");
+    }
+
+    fn rank(
+        status: SearchOutcomeStatus,
+        pricing_state: u8,
+        price: Option<f64>,
+        required_inputs: usize,
+        key: &str,
+    ) -> ExecutionRank {
+        ExecutionRank {
+            status,
+            pricing_state,
+            price,
+            required_inputs,
+            key: key.to_string(),
+        }
+    }
+
+    #[test]
+    fn best_execution_rank_orders_status_before_price() {
+        let eligible = rank(SearchOutcomeStatus::Eligible, 0, Some(98.0), 0, "z-row");
+        let conditional = rank(SearchOutcomeStatus::Conditional, 0, Some(101.0), 0, "a-row");
+        assert_eq!(
+            compare_execution_ranks(&eligible, &conditional),
+            Ordering::Less
+        );
+    }
+
+    #[test]
+    fn best_execution_rank_orders_price_then_required_inputs_then_key() {
+        let higher_price = rank(SearchOutcomeStatus::Eligible, 0, Some(99.25), 4, "z-row");
+        let lower_price = rank(SearchOutcomeStatus::Eligible, 0, Some(99.0), 0, "a-row");
+        assert_eq!(
+            compare_execution_ranks(&higher_price, &lower_price),
+            Ordering::Less
+        );
+
+        let fewer_inputs = rank(SearchOutcomeStatus::Conditional, 0, Some(99.25), 1, "z-row");
+        let more_inputs = rank(SearchOutcomeStatus::Conditional, 0, Some(99.25), 2, "a-row");
+        assert_eq!(
+            compare_execution_ranks(&fewer_inputs, &more_inputs),
+            Ordering::Less
+        );
+
+        let key_a = rank(SearchOutcomeStatus::Eligible, 0, Some(99.25), 0, "A-row");
+        let key_z = rank(SearchOutcomeStatus::Eligible, 0, Some(99.25), 0, "z-row");
+        assert_eq!(compare_execution_ranks(&key_a, &key_z), Ordering::Less);
+        assert_eq!(compare_execution_ranks(&key_z, &key_a), Ordering::Greater);
+    }
+
+    #[test]
+    fn best_execution_rank_prefers_priceable_rows_before_price_comparison() {
+        let priced = rank(SearchOutcomeStatus::Eligible, 0, Some(98.0), 0, "z-row");
+        let unpriced = rank(SearchOutcomeStatus::Eligible, 1, None, 0, "a-row");
+        assert_eq!(compare_execution_ranks(&priced, &unpriced), Ordering::Less);
     }
 }
