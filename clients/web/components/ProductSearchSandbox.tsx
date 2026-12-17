@@ -20,7 +20,7 @@ import TableRow from "@mui/material/TableRow";
 import TextField from "@mui/material/TextField";
 import Typography from "@mui/material/Typography";
 import PlayArrowIcon from "@mui/icons-material/PlayArrow";
-import { useMutation } from "@tanstack/react-query";
+import { useMutation, useQuery } from "@tanstack/react-query";
 
 import {
   endpoints,
@@ -28,6 +28,7 @@ import {
   ProductSearchMode,
   ProductSearchOutcome,
   ProductSearchReport,
+  ProductSearchRequest,
   reasonText,
 } from "../lib/api";
 import type { LoanScenario } from "../lib/loan-model";
@@ -91,7 +92,8 @@ function wideOpenFacts(input: LoanScenario): {
 }
 
 function programCodes(row: ProductSearchOutcome): string[] {
-  return (row.programs ?? []).map((program) => program.code);
+  const attached = (row.programs ?? []).map((program) => program.code);
+  return attached.length > 0 ? attached : (row.variant?.programSet ?? []);
 }
 
 function filterValue(row: ProductSearchOutcome, key: FilterKey): string {
@@ -376,6 +378,70 @@ function OutcomeDetail({ row, trace }: { row: ProductSearchOutcome; trace: boole
   );
 }
 
+function ShoppingAuditDetail({
+  row,
+  request,
+  trace,
+}: {
+  row: ProductSearchOutcome;
+  request: ProductSearchRequest;
+  trace: boolean;
+}) {
+  const [includeTrace, setIncludeTrace] = useState(trace);
+  const detail = useQuery({
+    queryKey: ["product-search-row", row.key, request, includeTrace],
+    staleTime: Infinity,
+    queryFn: async () => {
+      const res = await endpoints.evaluateProductSearchRow(
+        row.drilldown?.key ?? row.key,
+        request,
+        { trace: includeTrace },
+      );
+      if (res.status >= 400) {
+        throw new Error(
+          (res.data as { error?: string }).error ?? `row drill-down: HTTP ${res.status}`,
+        );
+      }
+      return res.data;
+    },
+  });
+
+  if (detail.isPending) {
+    return (
+      <Box sx={{ p: 2, bgcolor: "background.default" }}>
+        <Alert severity="info" variant="outlined">
+          Loading exact audit row…
+        </Alert>
+      </Box>
+    );
+  }
+  if (detail.error) {
+    return (
+      <Box sx={{ p: 2, bgcolor: "background.default" }}>
+        <Alert severity="error" variant="outlined">
+          {detail.error.message}
+        </Alert>
+      </Box>
+    );
+  }
+  return (
+    <Box sx={{ bgcolor: "background.default" }}>
+      <FormControlLabel
+        sx={{ ml: 2, mt: 1 }}
+        control={
+          <Checkbox
+            size="small"
+            checked={includeTrace}
+            onChange={(event) => setIncludeTrace(event.target.checked)}
+          />
+        }
+        label="Decision trace"
+      />
+      <OutcomeDetail row={detail.data.row} trace={includeTrace} />
+    </Box>
+  );
+}
+
 export default function ProductSearchSandbox({
   buildLoan,
   env,
@@ -390,7 +456,9 @@ export default function ProductSearchSandbox({
   lockTermDays?: number;
 }) {
   const [mode, setMode] = useState<ProductSearchMode>("conditional");
-  const [includeIneligible, setIncludeIneligible] = useState(true);
+  const [responseProfile, setResponseProfile] = useState<"shopping" | "audit">("shopping");
+  const [bestExecution, setBestExecution] = useState(false);
+  const [includeIneligible, setIncludeIneligible] = useState(false);
   const [inlinePricing, setInlinePricing] = useState(true);
   const [includeTraces, setIncludeTraces] = useState(false);
   const [groupBy, setGroupBy] = useState<GroupKey>("agency");
@@ -406,37 +474,10 @@ export default function ProductSearchSandbox({
     executionPath: ALL,
   });
 
+  const [lastRequest, setLastRequest] = useState<ProductSearchRequest | null>(null);
   const runSearch = useMutation({
-    mutationFn: async () => {
-      const { facts, duRecommendation } = wideOpenFacts(buildLoan() as LoanScenario);
-      const lpaRecommendation =
-        duRecommendation === "approveEligible"
-          ? "accept"
-          : duRecommendation === "approveIneligible"
-            ? "refer"
-            : "accept";
-      const res = await endpoints.evaluateProductSearch({
-        version: 2,
-        commonFacts: facts,
-        mode,
-        asOf: asOf || undefined,
-        env,
-        trace: includeTraces,
-        includeIneligible,
-        underwriting: {
-          byPath: {
-            du: { ausRecommendation: duRecommendation },
-            lpa: { ausRecommendation: lpaRecommendation },
-          },
-        },
-        pricing: inlinePricing
-          ? {
-              rate: rate ?? 6.5,
-              lockTermDays,
-              includeConditional: true,
-            }
-          : undefined,
-      });
+    mutationFn: async (request: ProductSearchRequest) => {
+      const res = await endpoints.evaluateProductSearch(request);
       if (res.status >= 400) {
         throw new Error(
           (res.data as { error?: string }).error ?? `product search: HTTP ${res.status}`,
@@ -446,6 +487,45 @@ export default function ProductSearchSandbox({
     },
     onSuccess: () => setExpanded(null),
   });
+
+  const startSearch = () => {
+    const { facts, duRecommendation } = wideOpenFacts(buildLoan() as LoanScenario);
+    const lpaRecommendation =
+      duRecommendation === "approveEligible"
+        ? "accept"
+        : duRecommendation === "approveIneligible"
+          ? "refer"
+          : "accept";
+    const request: ProductSearchRequest = {
+      version: 2,
+      commonFacts: facts,
+      mode,
+      asOf: asOf || undefined,
+      env,
+      trace: responseProfile === "audit" && includeTraces,
+      includeIneligible,
+      responseProfile,
+      executionReduction:
+        responseProfile === "shopping" && bestExecution && inlinePricing
+          ? "bestExecution"
+          : "none",
+      underwriting: {
+        byPath: {
+          du: { ausRecommendation: duRecommendation },
+          lpa: { ausRecommendation: lpaRecommendation },
+        },
+      },
+      pricing: inlinePricing
+        ? {
+            rate: rate ?? 6.5,
+            lockTermDays,
+            includeConditional: true,
+          }
+        : undefined,
+    };
+    setLastRequest(request);
+    runSearch.mutate(request);
+  };
   const report: ProductSearchReport | undefined = runSearch.data;
 
   const filteredRows = useMemo(() => {
@@ -511,6 +591,25 @@ export default function ProductSearchSandbox({
         <FormControlLabel
           control={
             <Checkbox
+              checked={responseProfile === "audit"}
+              onChange={(event) => setResponseProfile(event.target.checked ? "audit" : "shopping")}
+            />
+          }
+          label="Full audit rows"
+        />
+        <FormControlLabel
+          control={
+            <Checkbox
+              checked={bestExecution}
+              disabled={responseProfile !== "shopping" || !inlinePricing}
+              onChange={(event) => setBestExecution(event.target.checked)}
+            />
+          }
+          label="Best execution"
+        />
+        <FormControlLabel
+          control={
+            <Checkbox
               checked={includeIneligible}
               onChange={(event) => setIncludeIneligible(event.target.checked)}
             />
@@ -530,6 +629,7 @@ export default function ProductSearchSandbox({
           control={
             <Checkbox
               checked={includeTraces}
+              disabled={responseProfile !== "audit"}
               onChange={(event) => setIncludeTraces(event.target.checked)}
             />
           }
@@ -538,7 +638,7 @@ export default function ProductSearchSandbox({
         <Button
           variant="contained"
           startIcon={<PlayArrowIcon />}
-          onClick={() => runSearch.mutate()}
+          onClick={startSearch}
           disabled={runSearch.isPending}
         >
           Run wide search
@@ -547,7 +647,9 @@ export default function ProductSearchSandbox({
       <Typography variant="caption" color="text.secondary">
         Inline pricing uses the shared rate field, defaulting to 6.500 when blank. DU/LPA
         outcomes are sandbox assumptions and are provenance-tagged on every returned row.
-        Decision traces are opt-in because wide-open traces multiply the response size.
+        Shopping rows are compact by default; inspect a row to load its exact audit detail.
+        Full audit rows and decision traces are explicit opt-ins because wide-open audit
+        responses are much larger. Best execution requires pinned inline pricing.
       </Typography>
       {runSearch.error && (
         <Alert severity="error" sx={{ mt: 1 }}>
@@ -581,6 +683,18 @@ export default function ProductSearchSandbox({
             <Chip color="warning" variant="outlined" label={`${report.summary.conditional} conditional`} />
             <Chip color="error" variant="outlined" label={`${report.summary.ineligible} ineligible`} />
             <Chip variant="outlined" label={`strictness: ${report.mode}`} />
+            <Chip
+              color={report.responseProfile === "shopping" ? "info" : "default"}
+              variant="outlined"
+              label={`${report.responseProfile} profile`}
+            />
+            {report.executionReduction !== "none" && (
+              <Chip
+                color="info"
+                variant="outlined"
+                label={`${report.summary.executionReductionDrops} mirror rows reduced`}
+              />
+            )}
             {report.pricingSummary && (
               <Chip
                 color="info"
@@ -731,7 +845,11 @@ export default function ProductSearchSandbox({
                           <TableRow key={`${row.key}:detail`}>
                             <TableCell colSpan={9} sx={{ p: 0, borderBottom: expanded === row.key ? undefined : 0 }}>
                               <Collapse in={expanded === row.key} unmountOnExit>
-                                <OutcomeDetail row={row} trace={includeTraces} />
+                                {report.responseProfile === "shopping" && lastRequest ? (
+                                  <ShoppingAuditDetail row={row} request={lastRequest} trace={false} />
+                                ) : (
+                                  <OutcomeDetail row={row} trace={includeTraces} />
+                                )}
                               </Collapse>
                             </TableCell>
                           </TableRow>

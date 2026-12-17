@@ -80,7 +80,9 @@ Phase 1 consumers do not experience a semantic break.
   "asOf": "draft",                 // omitted = latest published/draft-fill; RFC3339 = historic
   "env": "dev",                    // omitted = dev
   "trace": false,
-  "includeIneligible": true
+  "includeIneligible": true,
+  "responseProfile": "audit",       // audit (default) | shopping
+  "executionReduction": "none"      // none (default) | bestExecution, shopping only
 }
 ```
 
@@ -140,6 +142,94 @@ The normalized constraints are echoed in `appliedConstraints.selectedLoan`.
 New integrations should prefer explicit `constraints` and leave those scalar
 fields out of `commonFacts`.
 
+## Response profiles, best execution, and exact-row drill-down
+
+`responseProfile` is additive and response-only; it never changes eligibility,
+variant expansion, overlay composition, or pricing inputs.
+
+- **`audit`** is the default and preserves the complete row evidence contract:
+  full reasons, assumption/derived-fact values, fact overrides, shopper and
+  investor overlay attachments, pricing waterfall detail, optional traces, and
+  server-computed `groups`.
+- **`shopping`** is the high-volume integration profile. Rows retain exact row
+  identity, dimensions, product/variant identity, normalized status, hard-reason
+  summaries, required-input summaries, execution-context identity, pricing
+  economics and typed cost components, compact evidence provenance, and a
+  drill-down selector. Bulky assumption/derived-fact value arrays, raw matched
+  pricing cells, matrix transformation/performance detail, list-level traces,
+  and server-computed `groups` are omitted. Small overlay identity entries
+  (`code`, `name`, `source`, `layer`) remain available, while compact evidence
+  summarizes `base`, `product`, `program:<code>`, and `investor:<code>`
+  composition provenance without overlay-generated values or traces.
+- Shopping defaults `includeIneligible` to `false` because ineligible detail is
+  not useful list traffic; an explicit `includeIneligible` value wins in either
+  profile. Audit preserves the legacy default of returning ineligible rows.
+- `trace: true` is valid only in audit. For shopping traffic, use exact-row
+  drill-down when diagnostic evidence is needed rather than multiplying the
+  list response and disabling row-outcome sharing.
+
+`executionReduction: "bestExecution"` is an explicit shopping-only reduction.
+It requires inline `pricing` with a pinned `pricing.rate`; audit combinations,
+unpinned ladders, and shopping requests without inline pricing are rejected
+with HTTP 400. Reduction is applied after pricing and after status filtering,
+so it is response shaping rather than an eligibility mutation. The comparable
+group deliberately treats product code, agency/investor, and execution path as
+alternatives, while preserving consumer/product shape: loan type, amortization,
+exact term, ARM fixed period/index/margin/cap family, interest-only behavior,
+product family, canonical shopper-program set, and scoped fact-override
+identity. Within each group the deterministic winner is ordered by:
+
+1. eligibility status (`eligible`, then `conditional`, then `ineligible`);
+2. priceable execution before unpriced or missing pricing;
+3. higher price at the pinned rate;
+4. fewer unresolved required inputs;
+5. the unique row key in lexicographic order.
+
+Non-price cost components are not commingled into one scalar because payer,
+timing, recurrence, and units are not commensurable; they remain visible on
+the returned winner. `summary.rowsBeforeExecutionReduction` and
+`summary.executionReductionDrops` expose how response rows changed while the
+eligible/conditional/ineligible counts continue to describe evaluated facts.
+
+### Exact-row audit drill-down
+
+`POST /api/evaluate/product-search/row` recomputes one exact row in audit shape
+for a shopping integration:
+
+```jsonc
+{
+  "key": "FNMA30:du@homeReady",
+  "search": { /* the original product-search request object */ },
+  "trace": true
+}
+```
+
+The server parses the product and execution path from `key` only as catalog
+selection narrowing. It forces `responseProfile: "audit"`,
+`executionReduction: "none"`, and `includeIneligible: true`, while preserving
+the caller's original facts, constraints semantics, fact overrides,
+underwriting inputs, pricing inputs, revision (`asOf`), and environment. The
+response is:
+
+```jsonc
+{
+  "key": "FNMA30:du@homeReady",
+  "responseProfile": "audit",
+  "revision": "draft",
+  "mode": "conditional",
+  "trace": true,
+  "row": { /* full audit row */ },
+  "searchSummary": { /* summary of the narrowed re-evaluation */ },
+  "selection": {"product": "FNMA30", "executionPath": "du"}
+}
+```
+
+Because artifact rows are immutable within a revision, the returned row is the
+same exact evaluated row the list response represented for the same request and
+revision. If the supplied request would not produce that key, the endpoint
+returns HTTP 404 rather than fabricating evidence. Diagnostic matrix
+`performance` duration strings remain measurements, not stable identity data.
+
 ## Version-2 variant expansion
 
 Program artifacts carry two pieces of platform metadata:
@@ -190,6 +280,8 @@ product/path keys.
   "version": 2,
   "revision": "draft",
   "mode": "conditional",
+  "responseProfile": "audit",
+  "executionReduction": "none",
   "appliedConstraints": {"selectedLoan": {"loanType": "conventional"}},
   "summary": {
     "productsScanned": 28,
@@ -203,9 +295,13 @@ product/path keys.
     "engineCandidates": 14,
     "decisionEvalInvocations": 15,
     "fastFailProductSkips": 1,
+    "evalWorkers": 8,
+    "evalRuntimes": 8,
     "eligible": 5,
     "conditional": 2,
     "ineligible": 9,
+    "rowsBeforeExecutionReduction": 16,
+    "executionReductionDrops": 0,
     "returned": 16
   },
   "results": [
@@ -406,11 +502,11 @@ matrix lines retain the legacy `program` provenance string and expose structured
 `activatedBy` layer/code evidence. If the row cannot be priced (for example the
 pinned rate is not offered), the row carries `pricing.status: "unpriced"` with
 a reason instead of failing the whole search. `pricingSummary` counts the
-priceable candidates and measures the inline pricing fan-out. Result `groups`
+priceable candidates and measures the inline pricing fan-out. Audit-result `groups`
 are server-computed row-key indexes for product, agency, investor, loan type,
 product family, amortization, exact term, program, execution path, strictness,
-and eligibility state; clients may additionally filter rows locally on the same
-dimensions without another evaluation.
+and eligibility state; shopping responses omit them. Clients may additionally
+filter rows locally on the same dimensions without another evaluation.
 
 ### Key stability
 

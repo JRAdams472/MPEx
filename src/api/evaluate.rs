@@ -11,7 +11,9 @@ use crate::domain::loan::LoanScenario;
 use crate::error::AppError;
 use crate::pricing::eligibility::{evaluate_eligibility, EvalRevision};
 use crate::pricing::pipeline::{evaluate_pricing, PricingParams};
-use crate::pricing::search::{evaluate_product_search, ProductSearchRequest};
+use crate::pricing::search::{
+    evaluate_product_search, ExecutionReduction, ProductSearchRequest, SearchResponseProfile,
+};
 use crate::rules::loader::{Env, Revision};
 
 /// Resolve the request's `env` selector and enforce the principal's
@@ -122,6 +124,103 @@ pub async fn product_search(
     let engine = DecisionEngine::default().with_loader(snapshot.loader.clone());
     let report = evaluate_product_search(&state.pool, &snapshot, engine, &req, revision).await?;
     Ok(Json(serde_json::to_value(report).unwrap_or_default()))
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ProductSearchRowRequest {
+    /// Exact outcome key returned by product search, for example
+    /// `FNMA30:du@homeReady`. The key is stable within one immutable revision.
+    pub key: String,
+    /// The original product-search request. The server forces audit shaping,
+    /// includes ineligible evidence, disables response reduction, and narrows
+    /// only catalog selection; facts, overrides, underwriting inputs, revision,
+    /// and pricing inputs remain exactly caller-supplied.
+    pub search: ProductSearchRequest,
+    /// Recompute this row with decision/pricing traces. Trace is deliberately
+    /// opt-in and confined to the drill-down path.
+    #[serde(default)]
+    pub trace: bool,
+}
+
+fn parse_outcome_key(key: &str) -> Result<(String, Option<String>), AppError> {
+    let identity = key.split('@').next().unwrap_or(key);
+    if identity.trim().is_empty() {
+        return Err(AppError::BadRequest(
+            "key must be a non-empty product-search outcome key".into(),
+        ));
+    }
+    if let Some((product, path)) = identity.split_once(':') {
+        if product.is_empty() || path.is_empty() {
+            return Err(AppError::BadRequest(format!(
+                "malformed product-search outcome key {key:?}"
+            )));
+        }
+        Ok((product.to_string(), Some(path.to_string())))
+    } else {
+        Ok((identity.to_string(), None))
+    }
+}
+
+/// Exact-row audit drill-down for compact shopping responses. The original
+/// request is nested rather than reshaped by the client; narrowing product and
+/// execution path is a catalog filter only and cannot alter the row's inputs.
+pub async fn product_search_row(
+    State(state): State<AppState>,
+    principal: Principal,
+    Json(req): Json<ProductSearchRowRequest>,
+) -> Result<Json<Value>, AppError> {
+    let (product_code, execution_path) = parse_outcome_key(&req.key)?;
+    let mut search = req.search;
+    search.constraints.products = vec![product_code.clone()];
+    search.constraints.execution_paths = execution_path.clone().into_iter().collect();
+    search.response_profile = SearchResponseProfile::Audit;
+    search.execution_reduction = ExecutionReduction::None;
+    search.include_ineligible = Some(true);
+    search.trace = req.trace;
+
+    let revision = EvalRevision::parse(search.as_of.as_deref())?;
+    let env = resolve_env(
+        search.env.as_deref(),
+        revision.to_loader_revision(),
+        &principal,
+    )?;
+    let snapshot = state
+        .snapshots
+        .snapshot_for(revision.to_loader_revision(), env)
+        .await
+        .map_err(AppError::Internal)?;
+    let engine = DecisionEngine::default().with_loader(snapshot.loader.clone());
+    let report = evaluate_product_search(&state.pool, &snapshot, engine, &search, revision).await?;
+    let report_value = serde_json::to_value(&report).unwrap_or_default();
+    let row = report_value
+        .get("results")
+        .and_then(Value::as_array)
+        .and_then(|rows| {
+            rows.iter()
+                .find(|row| row.get("key") == Some(&json!(req.key)))
+        })
+        .cloned()
+        .ok_or_else(|| {
+            AppError::NotFound(format!(
+                "product-search row {} was not produced by the supplied request",
+                req.key
+            ))
+        })?;
+
+    Ok(Json(json!({
+        "key": req.key,
+        "responseProfile": "audit",
+        "revision": report_value.get("revision").cloned().unwrap_or(Value::Null),
+        "mode": report_value.get("mode").cloned().unwrap_or(Value::Null),
+        "trace": req.trace,
+        "row": row,
+        "searchSummary": report_value.get("summary").cloned().unwrap_or(Value::Null),
+        "selection": {
+            "product": product_code,
+            "executionPath": execution_path,
+        }
+    })))
 }
 
 #[derive(Debug, Deserialize)]

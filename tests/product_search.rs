@@ -2809,6 +2809,391 @@ async fn inline_pricing_unpriced_variant_does_not_fail_search() {
     assert!(report["pricingSummary"]["unpriced"].as_u64().unwrap() >= 1);
 }
 
+#[tokio::test]
+async fn shopping_profile_returns_compact_rows_and_preserves_audit_profile() {
+    let Ok(url) = std::env::var("DATABASE_URL") else {
+        return;
+    };
+    let pool = PgPool::connect(&url).await.unwrap();
+    let app = app_with_seed(&pool).await;
+
+    let mut shopping_request = search_request_v2(common_refinance());
+    shopping_request["constraints"] = json!({
+        "products": ["FNMA30", "FHLMC30"],
+        "executionPaths": ["du", "lpa"]
+    });
+    shopping_request["pricing"] = json!({"rate": 6.5, "lockTermDays": 30});
+    shopping_request["responseProfile"] = json!("shopping");
+    shopping_request
+        .as_object_mut()
+        .unwrap()
+        .remove("includeIneligible");
+    let shopping = post(
+        &app,
+        "/api/evaluate/product-search",
+        shopping_request.clone(),
+    )
+    .await;
+
+    assert_eq!(shopping["responseProfile"], "shopping");
+    assert_eq!(shopping["executionReduction"], "none");
+    assert!(
+        shopping.get("groups").is_none(),
+        "shopping must omit bulky server groups"
+    );
+    assert!(
+        shopping["results"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|row| row["status"] != "ineligible"),
+        "shopping defaults to useful eligible/conditional rows"
+    );
+    let row = outcome(&shopping, "FNMA30:du").expect("FNMA baseline shopping row");
+    assert_eq!(row["product"]["code"], "FNMA30");
+    assert_eq!(row["dimensions"]["executionPath"], "du");
+    assert!(
+        row["variant"].is_object(),
+        "exact v2 variant identity remains"
+    );
+    assert!(
+        row["executionContext"].is_object(),
+        "exact compact context remains"
+    );
+    assert_eq!(row["drilldown"]["key"], "FNMA30:du");
+    assert_eq!(row["drilldown"]["product"], "FNMA30");
+    assert_eq!(row["drilldown"]["executionPath"], "du");
+    assert!(row["evidence"]["overlaySources"].as_array().unwrap().len() >= 2);
+    assert!(
+        row.get("assumptions").is_none(),
+        "shopping omits bulky assumption values"
+    );
+    assert!(
+        row.get("derivedFacts").is_none(),
+        "shopping omits bulky derived-fact values"
+    );
+    assert!(row.get("trace").is_none(), "shopping list rows omit traces");
+    let adjustments = row["pricing"]["lines"][0]["adjustments"]
+        .as_array()
+        .unwrap();
+    assert!(!adjustments.is_empty());
+    assert!(
+        adjustments
+            .iter()
+            .all(|adjustment| adjustment.get("adjustments").is_none()),
+        "shopping strips raw matched-cell arrays from the pricing waterfall"
+    );
+    assert!(
+        adjustments
+            .iter()
+            .any(|adjustment| adjustment.get("matrix").is_some()),
+        "matrix-level pricing provenance remains"
+    );
+
+    let mut audit_request = shopping_request.clone();
+    audit_request["responseProfile"] = json!("audit");
+    audit_request["includeIneligible"] = json!(false);
+    let audit = post(&app, "/api/evaluate/product-search", audit_request).await;
+    assert_eq!(audit["responseProfile"], "audit");
+    assert!(
+        audit.get("groups").is_some(),
+        "audit preserves server groups"
+    );
+    let audit_row = outcome(&audit, "FNMA30:du").expect("FNMA baseline audit row");
+    assert!(
+        audit_row.get("assumptions").is_some(),
+        "audit retains assumption evidence"
+    );
+    assert!(
+        audit_row.get("evidence").is_none(),
+        "compact evidence is shopping-only"
+    );
+    assert!(
+        audit_row.get("drilldown").is_none(),
+        "drilldown refs are shopping-only"
+    );
+    let audit_adjustments = audit_row["pricing"]["lines"][0]["adjustments"]
+        .as_array()
+        .unwrap();
+    assert!(
+        audit_adjustments
+            .iter()
+            .all(|adjustment| adjustment.get("adjustments").is_some()),
+        "audit retains raw matched-cell arrays"
+    );
+    let shopping_len = serde_json::to_string(&shopping).unwrap().len();
+    let audit_len = serde_json::to_string(&audit).unwrap().len();
+    assert!(
+        shopping_len < audit_len,
+        "shopping profile should be smaller than audit for the same useful rows ({shopping_len} !< {audit_len})"
+    );
+}
+
+#[tokio::test]
+async fn shopping_best_execution_reduces_mirror_investors_deterministically() {
+    let Ok(url) = std::env::var("DATABASE_URL") else {
+        return;
+    };
+    let pool = PgPool::connect(&url).await.unwrap();
+    let app = app_with_seed(&pool).await;
+
+    let mut base_request = search_request_v2(common_refinance());
+    base_request["constraints"] = json!({
+        "products": ["FNMA30", "FHLMC30"],
+        "executionPaths": ["du", "lpa"]
+    });
+    base_request["pricing"] = json!({"rate": 6.5, "lockTermDays": 30});
+    base_request["includeIneligible"] = json!(false);
+
+    let mut audit_request = base_request.clone();
+    audit_request["responseProfile"] = json!("audit");
+    let audit = post(&app, "/api/evaluate/product-search", audit_request).await;
+    let baseline_rows: Vec<&Value> = audit["results"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|row| {
+            row["dimensions"]["termMonths"] == 360
+                && row["dimensions"]["amortization"] == "fixed"
+                && row["variant"]["programSet"]
+                    .as_array()
+                    .is_some_and(|set| set.is_empty())
+        })
+        .collect();
+    assert_eq!(
+        baseline_rows.len(),
+        2,
+        "expected FNMA/FHLMC mirror baseline rows"
+    );
+    let status_rank = |status: &str| match status {
+        "eligible" => 0,
+        "conditional" => 1,
+        _ => 2,
+    };
+    let mut expected = baseline_rows[0];
+    for row in baseline_rows.iter().skip(1) {
+        let left = status_rank(row["status"].as_str().unwrap());
+        let right = status_rank(expected["status"].as_str().unwrap());
+        let row_price = row["pricing"]["lines"][0]["price"]
+            .as_f64()
+            .unwrap_or(f64::MIN);
+        let expected_price = expected["pricing"]["lines"][0]["price"]
+            .as_f64()
+            .unwrap_or(f64::MIN);
+        let row_wins = left < right
+            || (left == right
+                && (row_price > expected_price
+                    || (row_price == expected_price
+                        && row["key"].as_str().unwrap() < expected["key"].as_str().unwrap())));
+        if row_wins {
+            expected = row;
+        }
+    }
+
+    let mut shopping_request = base_request.clone();
+    shopping_request["responseProfile"] = json!("shopping");
+    shopping_request["executionReduction"] = json!("bestExecution");
+    let first = post(
+        &app,
+        "/api/evaluate/product-search",
+        shopping_request.clone(),
+    )
+    .await;
+    let second = post(&app, "/api/evaluate/product-search", shopping_request).await;
+
+    assert_eq!(first["executionReduction"], "bestExecution");
+    let before = first["summary"]["rowsBeforeExecutionReduction"]
+        .as_u64()
+        .unwrap();
+    let drops = first["summary"]["executionReductionDrops"]
+        .as_u64()
+        .unwrap();
+    let returned = first["summary"]["returned"].as_u64().unwrap();
+    assert!(
+        before > returned,
+        "best execution should reduce comparable rows"
+    );
+    assert_eq!(before - returned, drops);
+    assert!(drops >= 1);
+
+    let empty_set_winners: Vec<&Value> = first["results"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|row| {
+            row["dimensions"]["termMonths"] == 360
+                && row["dimensions"]["amortization"] == "fixed"
+                && row["variant"]["programSet"]
+                    .as_array()
+                    .is_some_and(|set| set.is_empty())
+        })
+        .collect();
+    assert_eq!(
+        empty_set_winners.len(),
+        1,
+        "mirror baseline group must have one winner"
+    );
+    assert_eq!(empty_set_winners[0]["key"], expected["key"]);
+    assert_eq!(
+        result_keys(&first),
+        result_keys(&second),
+        "winner selection must be deterministic"
+    );
+}
+
+#[tokio::test]
+async fn shopping_contract_rejects_miscombined_trace_and_reduction_options() {
+    let Ok(url) = std::env::var("DATABASE_URL") else {
+        return;
+    };
+    let pool = PgPool::connect(&url).await.unwrap();
+    let app = app_with_seed(&pool).await;
+
+    let mut audit_reduction = search_request_v2(common_refinance());
+    audit_reduction["responseProfile"] = json!("audit");
+    audit_reduction["executionReduction"] = json!("bestExecution");
+    audit_reduction["pricing"] = json!({"rate": 6.5, "lockTermDays": 30});
+    let (status, body) = post_raw(&app, "/api/evaluate/product-search", audit_reduction).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+
+    let mut unpinned = search_request_v2(common_refinance());
+    unpinned["responseProfile"] = json!("shopping");
+    unpinned["executionReduction"] = json!("bestExecution");
+    unpinned["pricing"] = json!({"lockTermDays": 30});
+    let (status, body) = post_raw(&app, "/api/evaluate/product-search", unpinned).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+
+    let mut traced = search_request_v2(common_refinance());
+    traced["responseProfile"] = json!("shopping");
+    traced["trace"] = json!(true);
+    let (status, body) = post_raw(&app, "/api/evaluate/product-search", traced).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+}
+
+#[tokio::test]
+async fn product_search_row_drilldown_recomputes_exact_audit_row() {
+    let Ok(url) = std::env::var("DATABASE_URL") else {
+        return;
+    };
+    let pool = PgPool::connect(&url).await.unwrap();
+    let app = app_with_seed(&pool).await;
+
+    let mut shopping_request = search_request_v2(common_refinance());
+    shopping_request["constraints"] = json!({
+        "products": ["FNMA30"],
+        "executionPaths": ["du"]
+    });
+    shopping_request["pricing"] = json!({"rate": 6.5, "lockTermDays": 30});
+    shopping_request["responseProfile"] = json!("shopping");
+    shopping_request["mode"] = json!("conditional");
+    shopping_request["commonFacts"]["borrower"]["amiRatio"] = json!(75.0);
+    shopping_request
+        .as_object_mut()
+        .unwrap()
+        .remove("includeIneligible");
+    let shopping = post(
+        &app,
+        "/api/evaluate/product-search",
+        shopping_request.clone(),
+    )
+    .await;
+    let key = shopping["results"][0]["key"]
+        .as_str()
+        .expect("shopping row key")
+        .to_string();
+
+    let detail = post(
+        &app,
+        "/api/evaluate/product-search/row",
+        json!({
+            "key": key,
+            "search": shopping_request,
+            "trace": false
+        }),
+    )
+    .await;
+    assert_eq!(detail["key"], key);
+    assert_eq!(detail["responseProfile"], "audit");
+    assert_eq!(detail["row"]["key"], key);
+    assert!(detail["row"]["executionContext"].is_object());
+    assert!(
+        detail["row"].get("assumptions").is_some(),
+        "drilldown restores audit evidence"
+    );
+    assert!(detail["row"].get("drilldown").is_none());
+    assert!(detail["row"].get("evidence").is_none());
+
+    let mut audit_request = shopping_request.clone();
+    audit_request["responseProfile"] = json!("audit");
+    audit_request["includeIneligible"] = json!(false);
+    let audit = post(&app, "/api/evaluate/product-search", audit_request).await;
+    let audit_row = outcome(&audit, &key).expect("matching audit row");
+    fn without_timing_noise(mut value: Value) -> Value {
+        if let Some(object) = value.as_object_mut() {
+            object.remove("performance");
+            for nested in object.values_mut() {
+                let replaced = std::mem::take(nested);
+                *nested = without_timing_noise(replaced);
+            }
+        } else if let Some(items) = value.as_array_mut() {
+            for nested in items.iter_mut() {
+                let replaced = std::mem::take(nested);
+                *nested = without_timing_noise(replaced);
+            }
+        }
+        value
+    }
+    assert_eq!(
+        without_timing_noise(detail["row"].clone()),
+        without_timing_noise(audit_row.clone()),
+        "drilldown must reproduce the same exact audit row for the same revision/request"
+    );
+
+    let traced = post(
+        &app,
+        "/api/evaluate/product-search/row",
+        json!({
+            "key": key,
+            "search": shopping_request,
+            "trace": true
+        }),
+    )
+    .await;
+    assert!(
+        traced["row"].get("trace").is_some(),
+        "trace drilldown returns row trace evidence"
+    );
+
+    let variant_key = shopping["results"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|row| {
+            let set = row["variant"]["programSet"].as_array()?;
+            (!set.is_empty()).then(|| row["key"].as_str().unwrap().to_string())
+        })
+        .next()
+        .expect("conditional shopping rows should include a non-empty program variant");
+    assert!(variant_key.contains('@'), "variant key exercises @ parsing");
+    let variant_detail = post(
+        &app,
+        "/api/evaluate/product-search/row",
+        json!({
+            "key": variant_key,
+            "search": shopping_request,
+            "trace": false
+        }),
+    )
+    .await;
+    assert_eq!(variant_detail["row"]["key"], variant_key);
+    assert!(
+        variant_detail["row"]["variant"]["programSet"]
+            .as_array()
+            .is_some_and(|set| !set.is_empty()),
+        "variant drilldown preserves exact program-set identity"
+    );
+}
+
 async fn post_measure(app: &Router, body: Value) -> (f64, usize, StatusCode, Value) {
     let started = std::time::Instant::now();
     let res = app
@@ -3042,11 +3427,77 @@ async fn wide_open_variant_expanded_benchmark_artifact() {
     scenarios.push(("sharedBaseSecondInvestorExecution", second_investor));
 
     let (wide_filtered_ms, wide_filtered_bytes, wide_filtered_status, wide_filtered_report) =
-        post_measure(&app, wide_open_filtered).await;
+        post_measure(&app, wide_open_filtered.clone()).await;
     assert_eq!(
         wide_filtered_status,
         StatusCode::OK,
         "eligible-only wide-open benchmark failed: {wide_filtered_report}"
+    );
+
+    // Phase 5 scaling proof (MPE-446): shopping keeps the same evaluation work
+    // and useful-row count as audit, but compacts row evidence before
+    // serialization. Measure medians because wall time is machine-sensitive;
+    // response bytes and row/reduction counters are the durable evidence.
+    let mut wide_shopping = wide_open_filtered.clone();
+    wide_shopping["responseProfile"] = json!("shopping");
+    let mut wide_shopping_ms = Vec::new();
+    let mut wide_shopping_bytes = 0usize;
+    let mut wide_shopping_report = json!(null);
+    for _ in 0..3 {
+        let (ms, bytes, status, body) = post_measure(&app, wide_shopping.clone()).await;
+        assert_eq!(status, StatusCode::OK, "shopping benchmark failed: {body}");
+        wide_shopping_ms.push(ms);
+        wide_shopping_bytes = bytes;
+        wide_shopping_report = body;
+    }
+    wide_shopping_ms.sort_by(f64::total_cmp);
+    assert_eq!(
+        wide_shopping_report["summary"]["returned"], wide_filtered_report["summary"]["returned"],
+        "shopping and audit must return the same useful rows before optional reduction"
+    );
+    assert!(
+        wide_shopping_bytes <= 300 * 1024,
+        "canonical wide-open shopping response must stay at or below 300 KiB, got {wide_shopping_bytes}"
+    );
+    assert!(
+        wide_shopping_bytes < wide_filtered_bytes,
+        "shopping response should shrink versus eligible-only audit ({} !< {})",
+        wide_shopping_bytes,
+        wide_filtered_bytes
+    );
+
+    let mut wide_reduction = wide_shopping.clone();
+    wide_reduction["executionReduction"] = json!("bestExecution");
+    let mut wide_reduction_ms = Vec::new();
+    let mut wide_reduction_bytes = 0usize;
+    let mut wide_reduction_report = json!(null);
+    for _ in 0..3 {
+        let (ms, bytes, status, body) = post_measure(&app, wide_reduction.clone()).await;
+        assert_eq!(
+            status,
+            StatusCode::OK,
+            "best-execution benchmark failed: {body}"
+        );
+        wide_reduction_ms.push(ms);
+        wide_reduction_bytes = bytes;
+        wide_reduction_report = body;
+    }
+    wide_reduction_ms.sort_by(f64::total_cmp);
+    let before_reduction = wide_reduction_report["summary"]["rowsBeforeExecutionReduction"]
+        .as_u64()
+        .expect("rowsBeforeExecutionReduction counter");
+    let reduction_drops = wide_reduction_report["summary"]["executionReductionDrops"]
+        .as_u64()
+        .expect("executionReductionDrops counter");
+    assert!(
+        reduction_drops >= 1,
+        "wide-open mirror-investor catalog should exercise deterministic reduction"
+    );
+    assert_eq!(
+        before_reduction - reduction_drops,
+        wide_reduction_report["summary"]["returned"]
+            .as_u64()
+            .expect("returned counter")
     );
 
     // Phase 4 scaling proof (MPE-445): the decision spine runs on bounded
@@ -3239,6 +3690,24 @@ async fn wide_open_variant_expanded_benchmark_artifact() {
             "evalWorkers": wide_filtered_report["summary"]["evalWorkers"],
             "evalRuntimes": wide_filtered_report["summary"]["evalRuntimes"],
             "returnedRows": wide_filtered_report["summary"]["returned"]
+        },
+        "wideOpenShopping": {
+            "medianMs": percentile(&wide_shopping_ms, 0.5),
+            "p95Ms": percentile(&wide_shopping_ms, 0.95),
+            "responseBytes": wide_shopping_bytes,
+            "returnedRows": wide_shopping_report["summary"]["returned"],
+            "auditEligibleOnlyBytes": wide_filtered_bytes,
+            "bytesSavedVsAudit": wide_filtered_bytes - wide_shopping_bytes,
+            "candidatesEvaluated": wide_shopping_report["summary"]["candidatesEvaluated"],
+            "engineCandidates": wide_shopping_report["summary"]["engineCandidates"]
+        },
+        "wideOpenBestExecution": {
+            "medianMs": percentile(&wide_reduction_ms, 0.5),
+            "p95Ms": percentile(&wide_reduction_ms, 0.95),
+            "responseBytes": wide_reduction_bytes,
+            "rowsBeforeExecutionReduction": before_reduction,
+            "executionReductionDrops": reduction_drops,
+            "returnedRows": wide_reduction_report["summary"]["returned"]
         },
         "catalogPrevalidatedEligibleOnly": {
             "detailedMedianMs": percentile(&impossible_detailed_ms, 0.5),
