@@ -3049,6 +3049,51 @@ async fn wide_open_variant_expanded_benchmark_artifact() {
         "eligible-only wide-open benchmark failed: {wide_filtered_report}"
     );
 
+    // Phase 4 scaling proof (MPE-445): the decision spine runs on bounded
+    // workers with exactly one current-thread runtime per worker. Wide-open
+    // search expands hundreds of rows but runtime creation must track host
+    // parallelism, never the expanded row count.
+    let host_parallelism = std::thread::available_parallelism()
+        .map(|n| n.get())
+        .unwrap_or(4);
+    let eval_workers = wide_filtered_report["summary"]["evalWorkers"]
+        .as_u64()
+        .expect("evalWorkers counter") as usize;
+    let eval_runtimes = wide_filtered_report["summary"]["evalRuntimes"]
+        .as_u64()
+        .expect("evalRuntimes counter") as usize;
+    let main_invocations = wide_filtered_report["summary"]["mainEvalInvocations"]
+        .as_u64()
+        .expect("mainEvalInvocations counter") as usize;
+    assert!(
+        main_invocations >= 20,
+        "wide-open benchmark should still exercise many distinct rule inputs, got {main_invocations}"
+    );
+    assert_eq!(
+        eval_workers, eval_runtimes,
+        "exactly one runtime per worker: {eval_workers} workers vs {eval_runtimes} runtimes"
+    );
+    assert!(
+        eval_runtimes <= host_parallelism,
+        "runtimes bounded by host parallelism {host_parallelism}, got {eval_runtimes}"
+    );
+    assert!(
+        eval_runtimes <= main_invocations,
+        "runtimes ({eval_runtimes}) never exceed distinct rule inputs ({main_invocations})"
+    );
+    // Non-linear scaling proof: expanded engine rows outnumber distinct rule
+    // inputs many times over in this catalog, and runtimes never exceed the
+    // distinct-input count — so hundreds of expanded rows execute on at most
+    // a few dozen runtimes regardless of row count growth.
+    let engine_candidates = wide_filtered_report["summary"]["engineCandidates"]
+        .as_u64()
+        .expect("engineCandidates counter") as usize;
+    assert!(
+        engine_candidates >= main_invocations * 3,
+        "wide-open engine rows ({engine_candidates}) should far exceed distinct rule inputs ({main_invocations}); \
+         with runtimes capped at {eval_runtimes} the spine no longer scales linearly with rows"
+    );
+
     // Measure the explicit catalog-prevalidation detailed/lean pair as a
     // median rather than relying on one noisy serialization sample. Both
     // shapes skip the decision spine; the lean shape additionally omits the
@@ -3117,6 +3162,8 @@ async fn wide_open_variant_expanded_benchmark_artifact() {
             "engineCandidates": body["summary"]["engineCandidates"],
             "decisionEvalInvocations": body["summary"]["decisionEvalInvocations"],
             "fastFailProductSkips": body["summary"]["fastFailProductSkips"],
+            "evalWorkers": body["summary"]["evalWorkers"],
+            "evalRuntimes": body["summary"]["evalRuntimes"],
             "returnedRows": body["summary"]["returned"],
             "eligible": body["summary"]["eligible"],
             "conditional": body["summary"]["conditional"],
@@ -3164,6 +3211,8 @@ async fn wide_open_variant_expanded_benchmark_artifact() {
             "v1EngineCandidates": v1_report["summary"]["engineCandidates"],
             "v1DecisionEvalInvocations": v1_report["summary"]["decisionEvalInvocations"],
             "v1FastFailProductSkips": v1_report["summary"]["fastFailProductSkips"],
+            "v1EvalWorkers": v1_report["summary"]["evalWorkers"],
+            "v1EvalRuntimes": v1_report["summary"]["evalRuntimes"],
             "v2Ms": v2_ms,
             "v2Bytes": v2_bytes,
             "v2Candidates": v2_report["summary"]["candidatesEvaluated"],
@@ -3174,7 +3223,9 @@ async fn wide_open_variant_expanded_benchmark_artifact() {
             "v2CatalogPrevalidatedRows": v2_report["summary"]["catalogPrevalidatedRows"],
             "v2EngineCandidates": v2_report["summary"]["engineCandidates"],
             "v2DecisionEvalInvocations": v2_report["summary"]["decisionEvalInvocations"],
-            "v2FastFailProductSkips": v2_report["summary"]["fastFailProductSkips"]
+            "v2FastFailProductSkips": v2_report["summary"]["fastFailProductSkips"],
+            "v2EvalWorkers": v2_report["summary"]["evalWorkers"],
+            "v2EvalRuntimes": v2_report["summary"]["evalRuntimes"]
         },
         "wideOpenEligibleOnly": {
             "wallMs": wide_filtered_ms,
@@ -3185,6 +3236,8 @@ async fn wide_open_variant_expanded_benchmark_artifact() {
             "mainEvalInvocations": wide_filtered_report["summary"]["mainEvalInvocations"],
             "decisionEvalInvocations": wide_filtered_report["summary"]["decisionEvalInvocations"],
             "fastFailProductSkips": wide_filtered_report["summary"]["fastFailProductSkips"],
+            "evalWorkers": wide_filtered_report["summary"]["evalWorkers"],
+            "evalRuntimes": wide_filtered_report["summary"]["evalRuntimes"],
             "returnedRows": wide_filtered_report["summary"]["returned"]
         },
         "catalogPrevalidatedEligibleOnly": {

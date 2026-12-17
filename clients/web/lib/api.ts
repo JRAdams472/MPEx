@@ -874,6 +874,10 @@ export interface ProductSearchReport {
     decisionEvalInvocations: number;
     /** Product artifact evaluations skipped by strict eligible-only fast-fail. */
     fastFailProductSkips: number;
+    /** Blocking decision-eval workers; bounded by host parallelism, not row count. */
+    evalWorkers: number;
+    /** Current-thread runtimes created for evaluation — exactly one per worker. */
+    evalRuntimes: number;
     eligible: number;
     conditional: number;
     ineligible: number;
