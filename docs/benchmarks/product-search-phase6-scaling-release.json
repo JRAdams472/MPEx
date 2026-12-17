@@ -1,0 +1,355 @@
+{
+  "baseline": {
+    "concurrent": {
+      "batchWallMs": 307.5865,
+      "medianRequestMs": 278.7179
+    },
+    "constrainedV2": {
+      "candidatesEvaluated": 66,
+      "responseBytes": 195626,
+      "wallMs": 61.2472
+    },
+    "provenance": "docs/benchmarks/product-search-phase14.json as committed in cc4b0e6 (pre-megaplan, before Phases 1-5); counters did not exist pre-scaling, so invocation/runtime figures are structural inferences",
+    "sequential": {
+      "medianMs": 59.7028,
+      "p95Ms": 60.3665
+    },
+    "wideOpen": {
+      "candidatesEvaluated": 408,
+      "inferenceNote": "every expanded row ran its own fully explained rule pass on its own current-thread runtime; no sharing, no prevalidation, no bounded workers",
+      "inferredEvalRuntimes": 408,
+      "inferredMainEvalInvocations": 408,
+      "responseBytes": 1111918,
+      "returnedRows": 408,
+      "wallMs": 353.7548
+    },
+    "workload": "same canonical wide-open mixed-agency refinance, draft snapshot, strict mode, inline pricing 6.5/30"
+  },
+  "buildProfile": "release",
+  "catalogPrevalidatedEligibleOnly": {
+    "catalogPrevalidatedRows": 17,
+    "detailedBytes": 41390,
+    "detailedMedianMs": 5.3858999999999995,
+    "detailedReturnedRows": 17,
+    "engineCandidates": 0,
+    "filteredBytes": 967,
+    "filteredMedianMs": 4.655,
+    "filteredReturnedRows": 0,
+    "responseBytesDelta": 40423,
+    "wallDeltaMs": 0.7308999999999992
+  },
+  "concurrent": {
+    "batchWallMs": 76.0921,
+    "medianRequestMs": 55.7376,
+    "p95RequestMs": 73.0389,
+    "requests": 4
+  },
+  "constrainedShopping": {
+    "auditBytes": 197045,
+    "bytesSavedVsAudit": 30932,
+    "medianMs": 15.723399999999998,
+    "p95Ms": 16.7968,
+    "responseBytes": 166113,
+    "returnedRows": 66
+  },
+  "marginalCost": {
+    "categoricallyImpossibleRows": {
+      "candidatesEvaluated": 17,
+      "catalogPrevalidatedRows": 17,
+      "engineCandidates": 0,
+      "evalRuntimes": 0,
+      "mainEvalInvocations": 0
+    },
+    "identicalInputProgramVariants": [
+      {
+        "mainEvalInvocations": 2,
+        "products": [
+          "FNMA30"
+        ],
+        "rows": 16,
+        "sharingHits": 14
+      },
+      {
+        "mainEvalInvocations": 4,
+        "products": [
+          "FNMA30",
+          "FNMA5ARM"
+        ],
+        "rows": 32,
+        "sharingHits": 28
+      },
+      {
+        "mainEvalInvocations": 8,
+        "products": [
+          "FNMA30",
+          "FNMA5ARM",
+          "FHLMC30",
+          "FHLMC5ARM"
+        ],
+        "rows": 64,
+        "sharingHits": 56
+      }
+    ],
+    "mirrorInvestorExecution": {
+      "addedExecutions": 3,
+      "addedInvocations": 0,
+      "fourInvestorInvocations": 1,
+      "fourInvestorRows": 4,
+      "sharingHits": 3,
+      "singleInvestorInvocations": 1,
+      "singleInvestorRows": 1
+    }
+  },
+  "responseSize": {
+    "eligibilityOnlyBytes": 143030,
+    "pinnedInlinePricingBytes": 197045,
+    "unpinnedSingleProductBytes": 826458
+  },
+  "scenarios": [
+    {
+      "candidatesEvaluated": 408,
+      "catalogPrevalidatedRows": 0,
+      "conditional": 0,
+      "decisionEvalInvocations": 126,
+      "eligible": 36,
+      "engineCandidates": 408,
+      "evalRuntimes": 32,
+      "evalWorkers": 32,
+      "fastFailProductSkips": 0,
+      "ineligible": 372,
+      "mainEvalInvocations": 63,
+      "name": "mixedAgencyConformingRefinanceWideOpen",
+      "pricing": {
+        "candidates": 36,
+        "elapsedMs": 6.1834999999999996,
+        "priced": 36,
+        "unpriced": 0
+      },
+      "responseBytes": 1122322,
+      "returnedRows": 408,
+      "sharingHits": 345,
+      "sharingMisses": 63,
+      "unsharedRows": 0,
+      "wallMs": 80.7581
+    },
+    {
+      "candidatesEvaluated": 64,
+      "catalogPrevalidatedRows": 0,
+      "conditional": 0,
+      "decisionEvalInvocations": 16,
+      "eligible": 8,
+      "engineCandidates": 64,
+      "evalRuntimes": 8,
+      "evalWorkers": 8,
+      "fastFailProductSkips": 0,
+      "ineligible": 56,
+      "mainEvalInvocations": 8,
+      "name": "fixedAndArmProgramVariants",
+      "pricing": {
+        "candidates": 8,
+        "elapsedMs": 1.7,
+        "priced": 8,
+        "unpriced": 0
+      },
+      "responseBytes": 183196,
+      "returnedRows": 64,
+      "sharingHits": 56,
+      "sharingMisses": 8,
+      "unsharedRows": 0,
+      "wallMs": 15.8231
+    },
+    {
+      "candidatesEvaluated": 60,
+      "catalogPrevalidatedRows": 0,
+      "conditional": 0,
+      "decisionEvalInvocations": 22,
+      "eligible": 9,
+      "engineCandidates": 60,
+      "evalRuntimes": 11,
+      "evalWorkers": 11,
+      "fastFailProductSkips": 0,
+      "ineligible": 51,
+      "mainEvalInvocations": 11,
+      "name": "governmentProgramAndPathVariants",
+      "pricing": {
+        "candidates": 9,
+        "elapsedMs": 2.0161,
+        "priced": 9,
+        "unpriced": 0
+      },
+      "responseBytes": 202675,
+      "returnedRows": 60,
+      "sharingHits": 49,
+      "sharingMisses": 11,
+      "unsharedRows": 0,
+      "wallMs": 24.8216
+    },
+    {
+      "candidatesEvaluated": 17,
+      "catalogPrevalidatedRows": 17,
+      "conditional": 0,
+      "decisionEvalInvocations": 0,
+      "eligible": 0,
+      "engineCandidates": 0,
+      "evalRuntimes": 0,
+      "evalWorkers": 0,
+      "fastFailProductSkips": 0,
+      "ineligible": 17,
+      "mainEvalInvocations": 0,
+      "name": "catalogPrevalidatedImpossibleExecutions",
+      "pricing": {
+        "candidates": 0,
+        "elapsedMs": 0.0012,
+        "priced": 0,
+        "unpriced": 0
+      },
+      "responseBytes": 41391,
+      "returnedRows": 17,
+      "sharingHits": 0,
+      "sharingMisses": 0,
+      "unsharedRows": 0,
+      "wallMs": 5.2915
+    },
+    {
+      "candidatesEvaluated": 3,
+      "catalogPrevalidatedRows": 0,
+      "conditional": 0,
+      "decisionEvalInvocations": 6,
+      "eligible": 3,
+      "engineCandidates": 3,
+      "evalRuntimes": 3,
+      "evalWorkers": 3,
+      "fastFailProductSkips": 0,
+      "ineligible": 0,
+      "mainEvalInvocations": 3,
+      "name": "representativeInvestorJumboEconomics",
+      "pricing": {
+        "candidates": 3,
+        "elapsedMs": 0.44289999999999996,
+        "priced": 3,
+        "unpriced": 0
+      },
+      "responseBytes": 22669,
+      "returnedRows": 3,
+      "sharingHits": 0,
+      "sharingMisses": 3,
+      "unsharedRows": 0,
+      "wallMs": 5.2372
+    },
+    {
+      "candidatesEvaluated": 2,
+      "catalogPrevalidatedRows": 0,
+      "conditional": 0,
+      "decisionEvalInvocations": 2,
+      "eligible": 1,
+      "engineCandidates": 2,
+      "evalRuntimes": 1,
+      "evalWorkers": 1,
+      "fastFailProductSkips": 0,
+      "ineligible": 1,
+      "mainEvalInvocations": 1,
+      "name": "sharedBaseSecondInvestorExecution",
+      "pricing": {
+        "candidates": 1,
+        "elapsedMs": 0.2904,
+        "priced": 1,
+        "unpriced": 0
+      },
+      "responseBytes": 9690,
+      "returnedRows": 2,
+      "sharingHits": 1,
+      "sharingMisses": 1,
+      "unsharedRows": 0,
+      "wallMs": 4.4674
+    }
+  ],
+  "schema": "mpex.product-search-benchmark.v2",
+  "sequential": {
+    "iterations": 5,
+    "medianMs": 17.155900000000003,
+    "minMs": 16.841600000000003,
+    "p95Ms": 17.664099999999998
+  },
+  "snapshotCache": {
+    "coldBytes": 197053,
+    "coldMs": 88.3745,
+    "warmMedianMs": 18.2109,
+    "warmP95Ms": 18.9911
+  },
+  "variantExpansion": {
+    "v1Bytes": 45888,
+    "v1Candidates": 10,
+    "v1CatalogPrevalidatedRows": 0,
+    "v1DecisionEvalInvocations": 20,
+    "v1EngineCandidates": 10,
+    "v1EvalRuntimes": 10,
+    "v1EvalWorkers": 10,
+    "v1FastFailProductSkips": 0,
+    "v1MainEvalInvocations": 10,
+    "v1Ms": 11.088000000000001,
+    "v1SharingHits": 0,
+    "v1SharingMisses": 10,
+    "v1UnsharedRows": 0,
+    "v2Bytes": 197045,
+    "v2Candidates": 66,
+    "v2CatalogPrevalidatedRows": 0,
+    "v2DecisionEvalInvocations": 20,
+    "v2EngineCandidates": 66,
+    "v2EvalRuntimes": 10,
+    "v2EvalWorkers": 10,
+    "v2FastFailProductSkips": 0,
+    "v2MainEvalInvocations": 10,
+    "v2Ms": 16.6638,
+    "v2SharingHits": 56,
+    "v2SharingMisses": 10,
+    "v2UnsharedRows": 0
+  },
+  "wideOpenBestExecution": {
+    "executionReductionDrops": 20,
+    "medianMs": 74.0605,
+    "p95Ms": 74.7993,
+    "responseBytes": 78453,
+    "returnedRows": 16,
+    "rowsBeforeExecutionReduction": 36
+  },
+  "wideOpenEligibleOnly": {
+    "candidatesEvaluated": 408,
+    "catalogPrevalidatedRows": 0,
+    "decisionEvalInvocations": 126,
+    "engineCandidates": 408,
+    "evalRuntimes": 32,
+    "evalWorkers": 32,
+    "fastFailProductSkips": 0,
+    "mainEvalInvocations": 63,
+    "responseBytes": 255886,
+    "returnedRows": 36,
+    "wallMs": 73.1415
+  },
+  "wideOpenShopping": {
+    "auditEligibleOnlyBytes": 255886,
+    "bytesSavedVsAudit": 86283,
+    "candidatesEvaluated": 408,
+    "engineCandidates": 408,
+    "medianMs": 72.1265,
+    "p95Ms": 73.6057,
+    "responseBytes": 169603,
+    "returnedRows": 36
+  },
+  "workload": {
+    "mode": "strict",
+    "notes": "v2 product/path/variant-expanded search with inline exact-context pricing",
+    "perfProducts": [
+      "FNMA30",
+      "FNMA5ARM",
+      "FHLMC30",
+      "FHLMC5ARM",
+      "HVJ30",
+      "HVJ7ARM"
+    ],
+    "pricing": {
+      "lockTermDays": 30,
+      "rate": 6.5
+    },
+    "revision": "draft"
+  }
+}

@@ -303,6 +303,64 @@ performance validation in Phase 6 is not blocked by unrelated UI scope.
 - Docs updated: product-search API surface, security/role documentation, and README product
   management claims. CI fully green with proof posted before merge approval.
 
+## Phase 8 — Versioned products with rule-style promotion
+
+This phase is additive catalog-governance scope attached to the same parent. It closes
+the remaining gap between the immutable-artifact invariant and the product catalog:
+products are the one evaluation input that still mutates in place, so historic
+evaluation cannot exactly reproduce a product definition that has since been edited.
+
+### Scope
+
+- Products are currently mutable catalog rows: edits UPDATE in place, seeds upsert in
+  place, and hash-chained audit events are the only governance record. Every other
+  evaluation input (decisions, matrices, rate sheets, programs, overrides) is already
+  an immutable artifact keyed `(key, status, published_at)` and resolved through
+  point-in-time publications.
+- Re-model products as versioned artifacts:
+  - immutable product versions keyed `(code, status, published_at)`, carrying the full
+    product definition (identity, shape, execution binding, rate source, prevalidation
+    metadata, catalog lane, active disposition);
+  - draft working copies editable in the dev lane; publish/promote flows match the
+    existing artifact lifecycle, including environment lanes and publication resolution;
+  - snapshot resolution treats the product catalog as part of the immutable publication:
+    historic `asOf` evaluation resolves the product version in effect at that instant,
+    and the snapshot fingerprint must change when the resolved product set changes.
+- Migrate existing rows: backfill current catalog state as the initial published
+  baseline per lane; convert seed scripts to idempotent versioned upserts in the draft
+  lane without rewriting published history.
+- Move referential-integrity validation (eligibility base exists, investor exists, rate
+  sheet key resolves, execution path shape representable, prevalidation parses) to
+  publish time so invalid drafts never become resolvable catalog state.
+- Deactivation becomes a versioned disposition change rather than a mutable flag flip;
+  no hard deletes of versions that historic evaluation or audit evidence may reference.
+- Align the Phase 7 create/edit screens with the versioned lifecycle: editing produces
+  draft working copies and publish/promote follows the same UX patterns as programs,
+  decisions, and matrices, rather than direct mutation plus audit events. Where Phase 7
+  ships first on the mutable model, this phase migrates its editing surface and documents
+  the governance-boundary change.
+- Product search constraints, dimension metadata, and wide-open expansion must resolve
+  against the same versioned catalog as evaluation; no parallel read path may bypass
+  publication resolution.
+
+### Acceptance criteria
+
+- Historic evaluation reproduces exactly: re-running a past `asOf` search after editing
+  a product returns byte-identical row evidence for the version in effect at that time.
+- Publish/promote of a product version invalidates the snapshot fingerprint exactly once
+  and is reflected in subsequent evaluation without reseed or restart.
+- Draft edits are invisible to published-lane evaluation until published.
+- Invalid references are rejected at publish time with field-level errors; drafts may be
+  saved incomplete but never resolve.
+- Seeds converge the draft lane idempotently without rewriting published versions.
+- Deactivation is versioned and auditable; historic evidence for prior versions is
+  preserved.
+- API integration tests cover versioned lifecycle, historic reproduction, fingerprint
+  invalidation, and role gating; web tests and Playwright screenshots document the
+  updated editing/promotion surface.
+- Docs updated: immutable-artifact invariant claims, rules-versioning documentation,
+  operator guidance, README. CI fully green with proof posted before merge approval.
+
 ## Suggested quantitative targets
 
 These are targets, not correctness requirements. They should be re-baselined after Phase 1 measurement:

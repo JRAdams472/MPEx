@@ -229,7 +229,11 @@ opt-ins, result filtering/grouping, on-demand exact-row audit drill-down, assump
 required-input evidence, inline pricing, cost-component detail, and optional best-execution
 reduction.
 Representative benchmark methodology and artifacts live in
-`docs/product-search-performance.md`; determinism/concurrency coverage remains in
+`docs/product-search-performance.md`, including the scaling-megaplan before/after
+evidence (408 wide-open rows collapse to 63 shared rule invocations on 32 bounded
+runtimes; canonical wide-open shopping is ~72 ms / ~170 KB in release-build
+measurements) and marginal-cost proof for adding investor executions, program
+variants, and impossible rows; determinism/concurrency coverage remains in
 `tests/hardening.rs` and product-search integration coverage in `tests/product_search.rs`.
 
 `POST /api/publications` atomically publishes changed drafts under a named

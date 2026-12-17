@@ -2070,6 +2070,90 @@ async fn cleanup_second_investor_fixture(pool: &PgPool) {
         .unwrap();
 }
 
+/// Phase 6 scaling fixtures (MPE-447): three mirror investor executions that
+/// share the same non-agency jumbo eligibility base and product shape as HVJ30,
+/// differing only through a small investor overlay. The benchmark uses them to
+/// prove that adding an investor execution costs zero additional main-rule
+/// invocations.
+const SCALING_INVESTOR_COUNT: usize = 3;
+
+fn scaling_investor_overlay_spec(n: usize) -> Value {
+    json!({
+        "code": format!("scaleInv{n}Core"),
+        "name": format!("Scaling Investor {n} Core Overlay"),
+        "kind": "investor",
+        "appliesTo": {"loanTypes": ["jumbo"], "agencies": ["non-agency"], "investors": [format!("scale-inv-{n}")]},
+        "attachment": {"mode": "auto", "autoWhen": "true"},
+        "variant": {"attachment": "mandatory", "behavior": "alwaysApplied"},
+        "eligibility": {
+            "additionalRules": [{
+                "when": "borrower.creditScore != null and borrower.creditScore < 720",
+                "reasonId": format!("investor.scale{n}.fico.min"),
+                "message": format!("scaling investor {n} requires credit score of at least 720")
+            }]
+        }
+    })
+}
+
+async fn insert_scaling_investor_fixtures(pool: &PgPool) {
+    for n in 1..=SCALING_INVESTOR_COUNT {
+        sqlx::query(
+            "INSERT INTO investors (code,name,kind,owner,content_class,active,notes,metadata)
+             VALUES ($1,$2,'investor','platform','synthetic',true,'scaling fixture','{}'::jsonb)
+             ON CONFLICT (code) DO UPDATE SET active=true",
+        )
+        .bind(format!("scale-inv-{n}"))
+        .bind(format!("Scaling Investor {n}"))
+        .execute(pool)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO products (code,name,loan_type,amortization,term_months,description,
+                                   eligibility_base,agency,execution_paths,product_family,investor,catalog_lane,rate_sheet_key)
+             VALUES ($1,$2,'jumbo','fixed',360,'scaling mirror-investor fixture',
+                     'eligibility.base.nonagency.jumbo','non-agency','[\"manual\"]'::jsonb,'jumbo',$3,'test','HV-JUMBO-CORE')
+             ON CONFLICT (code) DO UPDATE SET eligibility_base=EXCLUDED.eligibility_base,
+                 execution_paths=EXCLUDED.execution_paths,product_family=EXCLUDED.product_family,
+                 investor=EXCLUDED.investor,catalog_lane='test',rate_sheet_key=EXCLUDED.rate_sheet_key,active=true",
+        )
+        .bind(format!("SCINV{n}30"))
+        .bind(format!("Scaling Investor {n} Jumbo 30"))
+        .bind(format!("scale-inv-{n}"))
+        .execute(pool)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO programs (key,status,spec) VALUES ($1,'draft',$2)
+             ON CONFLICT (key) WHERE status='draft' DO UPDATE SET spec=EXCLUDED.spec",
+        )
+        .bind(format!("scaleInv{n}Core"))
+        .bind(scaling_investor_overlay_spec(n))
+        .execute(pool)
+        .await
+        .unwrap();
+    }
+}
+
+async fn cleanup_scaling_investor_fixtures(pool: &PgPool) {
+    for n in 1..=SCALING_INVESTOR_COUNT {
+        sqlx::query("DELETE FROM programs WHERE key=$1 AND status='draft'")
+            .bind(format!("scaleInv{n}Core"))
+            .execute(pool)
+            .await
+            .unwrap();
+        sqlx::query("DELETE FROM products WHERE code=$1")
+            .bind(format!("SCINV{n}30"))
+            .execute(pool)
+            .await
+            .unwrap();
+        sqlx::query("DELETE FROM investors WHERE code=$1")
+            .bind(format!("scale-inv-{n}"))
+            .execute(pool)
+            .await
+            .unwrap();
+    }
+}
+
 #[tokio::test]
 async fn second_investor_execution_reuses_shared_base_without_copying_it() {
     let Ok(url) = std::env::var("DATABASE_URL") else {
@@ -3596,6 +3680,33 @@ async fn wide_open_variant_expanded_benchmark_artifact() {
         impossible_detailed_bytes
     );
 
+    // Canonical matrix: constrained shopping. The perf catalog constraint is
+    // the integration shape loan officers actually use; measure the lean
+    // profile byte/latency cost against the audit default on identical work.
+    let mut constrained_shopping = perf_request.clone();
+    constrained_shopping["responseProfile"] = json!("shopping");
+    let mut constrained_shopping_ms = Vec::new();
+    let mut constrained_shopping_bytes = 0usize;
+    let mut constrained_shopping_report = json!(null);
+    for _ in 0..3 {
+        let (ms, bytes, status, body) = post_measure(&app, constrained_shopping.clone()).await;
+        assert_eq!(
+            status,
+            StatusCode::OK,
+            "constrained shopping benchmark failed: {body}"
+        );
+        constrained_shopping_ms.push(ms);
+        constrained_shopping_bytes = bytes;
+        constrained_shopping_report = body;
+    }
+    constrained_shopping_ms.sort_by(f64::total_cmp);
+    assert!(
+        constrained_shopping_bytes < v2_bytes,
+        "constrained shopping ({} bytes) should beat constrained audit ({} bytes)",
+        constrained_shopping_bytes,
+        v2_bytes
+    );
+
     let mut scenario_measurements = Vec::new();
     for (name, request) in scenarios {
         let (ms, bytes, status, body) = post_measure(&app, request).await;
@@ -3623,8 +3734,91 @@ async fn wide_open_variant_expanded_benchmark_artifact() {
         }));
     }
 
+    // Phase 6 marginal-cost scaling proof (MPE-447). The pre-scaling
+    // architecture charged every expanded row a full explained rule pass on
+    // its own runtime. These measurements demonstrate the diminishing marginal
+    // cost of the three catalog growth shapes operators actually add:
+    // mirror-investor executions, identical-input program variants, and
+    // categorically impossible rows. Fixtures insert after every wide-open
+    // measurement so catalog counts above stay comparable across phases.
+
+    // (a) Variant scaling curve: rows grow with products x program-variant
+    // subsets, but invocations grow only with distinct main-rule inputs.
+    let mut variant_curve = Vec::new();
+    for products in [
+        vec!["FNMA30"],
+        vec!["FNMA30", "FNMA5ARM"],
+        vec!["FNMA30", "FNMA5ARM", "FHLMC30", "FHLMC5ARM"],
+    ] {
+        let request = benchmark_request(search_request_v2(common_refinance()), Some(&products));
+        let (_, _, status, body) = post_measure(&app, request).await;
+        assert_eq!(status, StatusCode::OK, "variant curve failed: {body}");
+        variant_curve.push(json!({
+            "products": products,
+            "rows": body["summary"]["candidatesEvaluated"],
+            "mainEvalInvocations": body["summary"]["mainEvalInvocations"],
+            "sharingHits": body["summary"]["sharingHits"],
+        }));
+    }
+
+    // (b) Mirror-investor marginal cost: one investor execution sharing the
+    // non-agency jumbo base costs one invocation; adding three more executions
+    // with only small investor overlays adds zero invocations.
+    let mut mirror_facts = common_refinance();
+    mirror_facts["loan"]["type"] = json!("jumbo");
+    mirror_facts["loan"]["amount"] = json!(900000);
+    mirror_facts["loan"]["baseAmount"] = json!(900000);
+    mirror_facts["loan"]["termMonths"] = json!(360);
+    mirror_facts["borrower"]["creditScore"] = json!(730);
+    let mirror_single =
+        benchmark_request(search_request_v2(mirror_facts.clone()), Some(&["HVJ30"]));
+    let (_, _, status, mirror_single_report) = post_measure(&app, mirror_single).await;
+    assert_eq!(
+        status,
+        StatusCode::OK,
+        "single-investor marginal benchmark failed: {mirror_single_report}"
+    );
+
+    insert_scaling_investor_fixtures(&pool).await;
+    let mirror_quad = benchmark_request(
+        search_request_v2(mirror_facts),
+        Some(&["HVJ30", "SCINV130", "SCINV230", "SCINV330"]),
+    );
+    let (_, _, status, mirror_quad_report) = post_measure(&app, mirror_quad).await;
+    assert_eq!(
+        status,
+        StatusCode::OK,
+        "mirror-investor marginal benchmark failed: {mirror_quad_report}"
+    );
+    let single_rows = mirror_single_report["summary"]["candidatesEvaluated"]
+        .as_u64()
+        .expect("single rows");
+    let single_invocations = mirror_single_report["summary"]["mainEvalInvocations"]
+        .as_u64()
+        .expect("single invocations");
+    let quad_rows = mirror_quad_report["summary"]["candidatesEvaluated"]
+        .as_u64()
+        .expect("quad rows");
+    let quad_invocations = mirror_quad_report["summary"]["mainEvalInvocations"]
+        .as_u64()
+        .expect("quad invocations");
+    assert_eq!(
+        single_rows, 1,
+        "single-investor rows: {mirror_single_report}"
+    );
+    assert_eq!(
+        quad_rows,
+        single_rows + SCALING_INVESTOR_COUNT as u64,
+        "mirror-investor rows must grow by exactly the added executions: {mirror_quad_report}"
+    );
+    assert_eq!(
+        quad_invocations, single_invocations,
+        "adding mirror investor executions must not add main-rule invocations ({single_invocations} -> {quad_invocations}): {mirror_quad_report}"
+    );
+
     let artifact = json!({
-        "schema": "mpex.product-search-benchmark.v1",
+        "schema": "mpex.product-search-benchmark.v2",
+        "buildProfile": if cfg!(debug_assertions) { "debug" } else { "release" },
         "workload": {
             "revision": "draft",
             "mode": "strict",
@@ -3726,20 +3920,68 @@ async fn wide_open_variant_expanded_benchmark_artifact() {
             "pinnedInlinePricingBytes": v2_bytes,
             "unpinnedSingleProductBytes": unpinned_single_product_bytes
         },
+        "constrainedShopping": {
+            "medianMs": percentile(&constrained_shopping_ms, 0.5),
+            "p95Ms": percentile(&constrained_shopping_ms, 0.95),
+            "responseBytes": constrained_shopping_bytes,
+            "auditBytes": v2_bytes,
+            "bytesSavedVsAudit": v2_bytes - constrained_shopping_bytes,
+            "returnedRows": constrained_shopping_report["summary"]["returned"]
+        },
+        "marginalCost": {
+            "mirrorInvestorExecution": {
+                "singleInvestorRows": single_rows,
+                "singleInvestorInvocations": single_invocations,
+                "fourInvestorRows": quad_rows,
+                "fourInvestorInvocations": quad_invocations,
+                "addedExecutions": SCALING_INVESTOR_COUNT,
+                "addedInvocations": quad_invocations - single_invocations,
+                "sharingHits": mirror_quad_report["summary"]["sharingHits"]
+            },
+            "identicalInputProgramVariants": variant_curve,
+            "categoricallyImpossibleRows": {
+                "candidatesEvaluated": impossible_filtered_report["summary"]["candidatesEvaluated"],
+                "catalogPrevalidatedRows": impossible_filtered_report["summary"]["catalogPrevalidatedRows"],
+                "engineCandidates": impossible_filtered_report["summary"]["engineCandidates"],
+                "mainEvalInvocations": impossible_filtered_report["summary"]["mainEvalInvocations"],
+                "evalRuntimes": impossible_filtered_report["summary"]["evalRuntimes"]
+            }
+        },
+        "baseline": {
+            "provenance": "docs/benchmarks/product-search-phase14.json as committed in cc4b0e6 (pre-megaplan, before Phases 1-5); counters did not exist pre-scaling, so invocation/runtime figures are structural inferences",
+            "workload": "same canonical wide-open mixed-agency refinance, draft snapshot, strict mode, inline pricing 6.5/30",
+            "wideOpen": {
+                "wallMs": 353.7548,
+                "responseBytes": 1111918,
+                "candidatesEvaluated": 408,
+                "returnedRows": 408,
+                "inferredMainEvalInvocations": 408,
+                "inferredEvalRuntimes": 408,
+                "inferenceNote": "every expanded row ran its own fully explained rule pass on its own current-thread runtime; no sharing, no prevalidation, no bounded workers"
+            },
+            "constrainedV2": {
+                "wallMs": 61.2472,
+                "responseBytes": 195626,
+                "candidatesEvaluated": 66
+            },
+            "sequential": {"medianMs": 59.7028, "p95Ms": 60.3665},
+            "concurrent": {"batchWallMs": 307.5865, "medianRequestMs": 278.7179}
+        },
         "scenarios": scenario_measurements
     });
     let dir = std::path::Path::new("target/benchmarks");
     std::fs::create_dir_all(dir).unwrap();
     std::fs::write(
-        dir.join("product-search-phase14.json"),
+        dir.join("product-search-scaling.json"),
         serde_json::to_string_pretty(&artifact).unwrap(),
     )
     .unwrap();
     eprintln!(
-        "product-search benchmark: sequential median {:.2} ms p95 {:.2} ms; concurrent batch {:.2} ms; artifact target/benchmarks/product-search-phase14.json",
+        "product-search benchmark: sequential median {:.2} ms p95 {:.2} ms; concurrent batch {:.2} ms; artifact target/benchmarks/product-search-scaling.json",
         percentile(&sequential_ms, 0.5),
         percentile(&sequential_ms, 0.95),
         concurrent_batch_ms
     );
+    cleanup_scaling_investor_fixtures(&pool).await;
     cleanup_second_investor_fixture(&pool).await;
 }
