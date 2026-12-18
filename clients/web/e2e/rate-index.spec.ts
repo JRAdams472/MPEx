@@ -50,7 +50,9 @@ test("products list and detail show rate source", async ({ page }) => {
   ).toBeVisible();
   await expect(page.getByText("Term bucket anchor")).toBeVisible();
   await expect(page.getByText(/Bucket semantics:/)).toBeVisible();
-  await expect(page.getByText("Lender margin")).toBeVisible();
+  await expect(
+    page.getByRole("heading", { name: "Lender margin" }),
+  ).toBeVisible();
   await expect(page.getByLabel("Product margin override")).toBeVisible();
 });
 
