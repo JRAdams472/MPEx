@@ -121,9 +121,27 @@ export interface Product {
   rateSheetKey?: string | null;
   /** Resolved sheet key after the fallback to the product code. */
   effectiveRateSheetKey?: string;
+  /** Lifecycle disposition of the resolved row (MPE-450): the dev working
+   *  copy is a draft overlaying its published row; published-only views are
+   *  always "published". */
+  status?: "draft" | "published";
+  /** Whether any published version exists (drafts without one are brand-new). */
+  hasPublished?: boolean;
+  /** Stamp of the latest published version, when one exists. */
+  publishedAt?: string | null;
   investorKind?: string | null;
   investorContentClass?: string | null;
   investorOwner?: string | null;
+}
+
+/** One row of a product's versioned lifecycle history (MPE-450). */
+export interface ProductVersionRow {
+  status: "draft" | "published";
+  env: string;
+  publishedAt: string | null;
+  publicationId: string | null;
+  publicationLabel: string | null;
+  updatedAt: string;
 }
 
 export interface Investor {
@@ -1016,6 +1034,10 @@ export interface ProductSearchRowDetail {
 
 export const endpoints = {
   products: () => apiGet<{ products: Product[] }>("/api/products"),
+  productVersions: (code: string) =>
+    apiGet<{ code: string; versions: ProductVersionRow[] }>(
+      `/api/products/${encodeURIComponent(code)}/versions`,
+    ),
   programs: (asOf?: string, env?: Env) =>
     apiGet<{ programs: ArtifactListItem[] }>(
       `/api/programs${listQuery(asOf, env)}`,

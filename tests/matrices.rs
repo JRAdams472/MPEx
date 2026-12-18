@@ -337,6 +337,7 @@ async fn matrix_publish_lifecycle() {
         "matrices",
         "rate_sheets",
         "programs",
+        "product_versions",
     ] {
         sqlx::query(&format!(
             "DELETE FROM {table} WHERE publication_id IN
@@ -493,6 +494,7 @@ async fn matrix_publish_lifecycle() {
         "matrices",
         "rate_sheets",
         "programs",
+        "product_versions",
     ] {
         sqlx::query(&format!(
             "DELETE FROM {table} WHERE publication_id IN
@@ -527,6 +529,7 @@ async fn patch_cleanup(pool: &PgPool) {
         "matrices",
         "rate_sheets",
         "programs",
+        "product_versions",
     ] {
         sqlx::query(&format!(
             "DELETE FROM {table} WHERE publication_id IN

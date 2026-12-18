@@ -47,6 +47,16 @@ pub struct ProgramMeta {
     pub spec: crate::rules::program::ProgramSpec,
 }
 
+/// A resolved product version: product code + validated spec. Invalid rows
+/// drop at build time with a warning — publish-time validation owns
+/// correctness for published rows, and a structurally invalid draft can never
+/// resolve into any evaluation lane.
+#[derive(Debug, Clone)]
+pub struct ProductMeta {
+    pub key: String,
+    pub spec: crate::rules::product::ProductSpec,
+}
+
 /// A revision's artifacts resolved to plain data, so evaluation threads never
 /// touch the database: compiled decision JDM in the loader, rate-sheet specs
 /// keyed by product/shared sheet key, and matrix metadata for product scoping. Published
@@ -72,6 +82,12 @@ pub struct Snapshot {
     /// bytes can share outcomes across investor/catalog key names; differing
     /// bytes can never do so merely because their keys happen to match shape.
     pub decision_content_hashes: HashMap<String, String>,
+    /// Versioned product catalog resolved with identical revision semantics,
+    /// sorted by key. Evaluation and search read products ONLY from here —
+    /// no parallel mutable read path exists (MPE-450). Investor metadata is
+    /// deliberately absent: investors remain unversioned catalog rows, so
+    /// eval paths join them per request exactly as they did before.
+    pub products: Vec<ProductMeta>,
 }
 
 pub struct SnapshotStore {
@@ -206,6 +222,8 @@ impl SnapshotStore {
                SELECT 'overrides', updated_at FROM overrides WHERE status = $1 AND env = $2
                UNION ALL
                SELECT 'programs', updated_at FROM programs WHERE status = $1 AND env = $2
+               UNION ALL
+               SELECT 'product_versions', updated_at FROM product_versions WHERE status = $1 AND env = $2
              ) s GROUP BY t ORDER BY t",
         )
         .bind(status)
@@ -666,6 +684,62 @@ impl SnapshotStore {
         }
         programs.sort_by(|a, b| a.key.cmp(&b.key));
 
+        // Product versions resolve with identical revision semantics — the
+        // versioned catalog is part of the immutable publication, so historic
+        // asOf evaluation reproduces the exact product definition in effect
+        // at that instant. Structurally invalid rows drop out with a warning:
+        // drafts may be saved incomplete, but they never resolve anywhere.
+        let product_rows: Vec<(String, serde_json::Value)> = match revision {
+            Revision::Draft => {
+                sqlx::query_as(
+                    "SELECT DISTINCT ON (key) key, spec FROM product_versions
+                     WHERE status = 'draft' AND env = $1 ORDER BY key, updated_at DESC",
+                )
+                .bind(env.as_str())
+                .fetch_all(&self.pool)
+                .await?
+            }
+            Revision::AsOf(ts) => {
+                sqlx::query_as(
+                    "SELECT DISTINCT ON (key) key, spec FROM product_versions
+                     WHERE status = 'published' AND env = $2 AND published_at <= $1
+                     ORDER BY key, published_at DESC",
+                )
+                .bind(ts)
+                .bind(env.as_str())
+                .fetch_all(&self.pool)
+                .await?
+            }
+            Revision::LatestPublished => {
+                sqlx::query_as(
+                    "WITH pub AS (
+                       SELECT DISTINCT ON (key) key, spec, 0 AS prio FROM product_versions
+                       WHERE status = 'published' AND env = $1 ORDER BY key, published_at DESC
+                     ), drf AS (
+                       SELECT DISTINCT ON (key) key, spec, 1 AS prio FROM product_versions
+                       WHERE status = 'draft' AND env = $1 AND $1 = 'dev'
+                       ORDER BY key, updated_at DESC
+                     )
+                     SELECT DISTINCT ON (key) key, spec FROM (
+                       SELECT * FROM pub UNION ALL SELECT * FROM drf
+                     ) t ORDER BY key, prio",
+                )
+                .bind(env.as_str())
+                .fetch_all(&self.pool)
+                .await?
+            }
+        };
+        let mut products: Vec<ProductMeta> = Vec::with_capacity(product_rows.len());
+        for (key, spec) in product_rows {
+            match crate::rules::product::ProductSpec::parse(&spec, &format!("product:{key}")) {
+                Ok(parsed) => products.push(ProductMeta { key, spec: parsed }),
+                Err(e) => {
+                    tracing::warn!(key, "product spec invalid at snapshot build; skipped: {e}")
+                }
+            }
+        }
+        products.sort_by(|a, b| a.key.cmp(&b.key));
+
         // Expressions resolve with the same revision semantics and enter the
         // loader as synthetic single-purpose decisions, so graphs call them
         // via decisionNode: `standard` -> `{result: <value>}`; `unary` ->
@@ -787,6 +861,7 @@ impl SnapshotStore {
             programs,
             decision_dependencies,
             decision_content_hashes,
+            products,
         };
         tracing::Span::current()
             .record("decisions", decision_count)

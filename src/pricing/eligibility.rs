@@ -1,7 +1,6 @@
 use serde::Serialize;
 use serde_json::Value;
 use sha2::{Digest, Sha256};
-use sqlx::PgPool;
 use zen_engine::{DecisionEngine, EvaluationSerializedOptions, EvaluationTraceKind};
 
 use crate::error::AppError;
@@ -627,7 +626,7 @@ fn panic_payload_message(payload: &dyn std::any::Any) -> String {
 /// contract holds even for half-migrated decisions.
 #[tracing::instrument(
     name = "eval.eligibility",
-    skip(pool, snapshot, engine, loan),
+    skip(snapshot, engine, loan),
     fields(
         revision = ?revision,
         trace,
@@ -638,7 +637,6 @@ fn panic_payload_message(payload: &dyn std::any::Any) -> String {
     )
 )]
 pub async fn evaluate_eligibility(
-    pool: &PgPool,
     snapshot: &crate::rules::snapshot::Snapshot,
     engine: DecisionEngine,
     loan: &Value,
@@ -647,12 +645,30 @@ pub async fn evaluate_eligibility(
     include_ineligible: bool,
 ) -> Result<EligibilityReport, AppError> {
     let started = std::time::Instant::now();
-    let products: Vec<ProductEligibilityRow> = sqlx::query_as(
-        "SELECT code, name, eligibility_base, amortization, loan_type, term_months, agency, investor, rate_sheet_key, interest_only
-         FROM products WHERE active ORDER BY code",
-    )
-    .fetch_all(pool)
-    .await?;
+    // Versioned catalog resolution (MPE-450): products come from the same
+    // snapshot as every other evaluation input, so historic asOf evaluation
+    // reproduces the product definition in effect at that instant. Only the
+    // active disposition enters evaluation.
+    let products: Vec<ProductEligibilityRow> = snapshot
+        .products
+        .iter()
+        .filter(|meta| meta.spec.active)
+        .map(|meta| {
+            let spec = &meta.spec;
+            (
+                meta.key.clone(),
+                spec.name.clone(),
+                spec.eligibility_base.clone(),
+                spec.amortization.clone(),
+                spec.loan_type.clone(),
+                spec.term_months,
+                spec.agency.clone(),
+                spec.investor.clone(),
+                spec.rate_sheet_key.clone(),
+                spec.interest_only.clone(),
+            )
+        })
+        .collect();
     tracing::Span::current().record("products", products.len());
 
     // Overlay resolution (MPE-345): the conforming limit resolves once per

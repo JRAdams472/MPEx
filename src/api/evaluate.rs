@@ -89,7 +89,6 @@ pub async fn eligibility(
     let engine = DecisionEngine::default().with_loader(snapshot.loader.clone());
 
     let report = evaluate_eligibility(
-        &state.pool,
         &snapshot,
         engine,
         &req.loan,
@@ -290,8 +289,7 @@ pub async fn pricing(
         lock_term_days: req.lock_term_days,
         trace: req.trace,
     };
-    let report =
-        evaluate_pricing(&state.pool, &snapshot, engine, &req.loan, &params, revision).await?;
+    let report = evaluate_pricing(&snapshot, engine, &req.loan, &params, revision).await?;
     let body = serde_json::to_value(report).unwrap_or_default();
     state.snapshots.memo_put(memo_key, body.clone());
     Ok(Json(body))

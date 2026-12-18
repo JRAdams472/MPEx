@@ -21,7 +21,7 @@ import {
   type ProductWritePayload,
 } from "@/lib/api";
 
-const LOAN_TYPES = ["conventional", "fha", "va", "usda"];
+const LOAN_TYPES = ["conventional", "fha", "va", "usda", "jumbo"];
 const AMORTIZATIONS = ["fixed", "arm"];
 const AGENCIES = ["fnma", "fhlmc", "gnma-fha", "gnma-va", "gnma-usda", "non-agency"];
 const INTEREST_ONLY = ["none", "optional", "required"];
@@ -312,11 +312,14 @@ export default function ProductForm({
         {mode === "create" ? "New product" : "Edit catalog fields"}
       </Typography>
       <Typography variant="body2" color="text.secondary" sx={{ mb: 2, maxWidth: "72ch" }}>
-        Catalog fields govern evaluation directly — there is no publish lane
-        for products. Every save validates references server-side and writes a
-        hash-chained audit event; deactivation hides the product from search
-        but preserves the row and its history. Rate source and lender margin
-        keep their dedicated editors below.
+        Products are versioned artifacts promoted exactly like decisions and
+        matrices. Saving writes the dev working copy (a draft): dev evaluation
+        sees it immediately, and publishing stamps an immutable version that
+        promotion carries to downstream lanes. Structural validation runs at
+        save time; referential integrity is enforced at publish — a draft may
+        be incomplete while you iterate. Deactivation is itself versioned:
+        historic evaluation still reproduces the product as it was. Rate
+        source and lender margin keep their dedicated editors below.
       </Typography>
 
       <Typography variant="subtitle2" gutterBottom>

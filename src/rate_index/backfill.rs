@@ -32,13 +32,14 @@ pub struct BackfillOutcome {
     pub skipped_rows: usize,
 }
 
-#[derive(sqlx::FromRow)]
 struct CandidateRow {
     id: Uuid,
     key: String,
     status: String,
     spec: Value,
     import_linked: bool,
+    // Populated in memory from the dev working catalog — the rate source and
+    // margin live in versioned product specs, not relational columns.
     mnd_label: Option<String>,
     base_product_code: Option<String>,
     rate_adjustment: f64,
@@ -76,24 +77,56 @@ fn legacy_anchor(spec: &Value) -> Option<f64> {
 /// the user explicitly opted into synthetic historical ladders (MPE-408).
 pub async fn backfill_legacy_ladders(pool: &PgPool) -> Result<BackfillOutcome, AppError> {
     let mut tx = pool.begin().await?;
-    let rows = sqlx::query_as::<_, CandidateRow>(
+    // Versioned catalog (MPE-450): rate source and margin live in the
+    // versioned product spec. Join in memory against the dev working
+    // resolution — the sheet rows are still relational, the catalog is not.
+    let catalog: std::collections::HashMap<String, crate::rules::product::ProductSpec> =
+        crate::rules::product::resolve_dev_specs(&mut *tx)
+            .await?
+            .into_iter()
+            .collect();
+    let rows: Vec<CandidateRow> = sqlx::query_as::<_, (Uuid, String, String, Value, bool)>(
         "SELECT s.id, s.key, s.status, s.spec,
                 EXISTS(
                     SELECT 1 FROM rate_index_imports i
                     WHERE i.publication_id = s.publication_id
-                ) AS import_linked,
-                p.mnd_label, p.base_product_code, p.rate_adjustment, p.margin
+                ) AS import_linked
          FROM rate_sheets s
-         JOIN products p ON p.code = s.key
          WHERE s.generated_spec IS NULL
-           AND (p.mnd_label IS NOT NULL OR p.base_product_code IS NOT NULL)
            AND jsonb_array_length(s.spec->'rates') = 1
            AND jsonb_array_length(s.spec->'lockTerms') = 1
          ORDER BY s.key, s.published_at NULLS LAST, s.created_at
          FOR UPDATE OF s",
     )
     .fetch_all(&mut *tx)
-    .await?;
+    .await?
+    .into_iter()
+    .map(|(id, key, status, spec, import_linked)| CandidateRow {
+        id,
+        key,
+        status,
+        spec,
+        import_linked,
+        mnd_label: None,
+        base_product_code: None,
+        rate_adjustment: 0.0,
+        margin: None,
+    })
+    .collect();
+    let rows: Vec<CandidateRow> = rows
+        .into_iter()
+        .filter_map(|mut row| {
+            let spec = catalog.get(&row.key)?;
+            if spec.mnd_label.is_none() && spec.base_product_code.is_none() {
+                return None;
+            }
+            row.mnd_label = spec.mnd_label.clone();
+            row.base_product_code = spec.base_product_code.clone();
+            row.rate_adjustment = spec.rate_adjustment;
+            row.margin = spec.margin;
+            Some(row)
+        })
+        .collect();
 
     let curve = pricing_settings::curve_config(&mut *tx).await?;
     let global_margin = pricing_settings::global_margin(&mut *tx).await?;

@@ -79,12 +79,26 @@ pub async fn resolve(
     ex: &mut sqlx::PgConnection,
     rates: &BTreeMap<String, f64>,
 ) -> Result<ResolveOutcome, AppError> {
-    let products = sqlx::query_as::<_, (String, Option<String>, Option<String>, f64, Option<f64>)>(
-        "SELECT code, mnd_label, base_product_code, rate_adjustment, margin
-         FROM products WHERE active ORDER BY code",
-    )
-    .fetch_all(&mut *ex)
-    .await?;
+    // Versioned catalog (MPE-450): generation reads the dev-lane working
+    // resolution inside the caller's transaction so it observes any writes
+    // already in that transaction. Only active products generate sheets —
+    // deactivation stops generation at the next publish exactly as it stops
+    // evaluation.
+    type RateSourceRow = (String, Option<String>, Option<String>, f64, Option<f64>);
+    let products: Vec<RateSourceRow> = crate::rules::product::resolve_dev_specs(&mut *ex)
+        .await?
+        .into_iter()
+        .filter(|(_, spec)| spec.active)
+        .map(|(code, spec)| {
+            (
+                code,
+                spec.mnd_label,
+                spec.base_product_code,
+                spec.rate_adjustment,
+                spec.margin,
+            )
+        })
+        .collect();
     let global_margin = pricing_settings::global_margin(&mut *ex).await?;
     let effective_margin = |override_margin: Option<f64>| override_margin.unwrap_or(global_margin);
 

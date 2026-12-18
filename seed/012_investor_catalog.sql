@@ -17,12 +17,101 @@ INSERT INTO rate_sheet_keys (key,display_name) VALUES
 ('HV-JUMBO-CORE','Harborview representative jumbo core sheet')
 ON CONFLICT (key) DO UPDATE SET display_name=EXCLUDED.display_name,updated_at=now();
 
-INSERT INTO products (code,name,loan_type,amortization,term_months,description,eligibility_base,agency,exact_term_months,arm_initial_fixed_months,execution_paths,product_family,investor,arm_index,arm_margin,arm_cap_family,interest_only,catalog_lane,rate_sheet_key) VALUES
-('HVJ30','Harborview Jumbo 30-Year Fixed','jumbo','fixed',360,'Representative investor jumbo fixed-rate, 30y','eligibility.base.nonagency.jumbo','non-agency',360,NULL,'["manual"]','jumbo','harborview-financial',NULL,NULL,NULL,'none','live','HV-JUMBO-CORE'),
-('HVJ15','Harborview Jumbo 15-Year Fixed','jumbo','fixed',180,'Representative investor jumbo fixed-rate, 15y','eligibility.base.nonagency.jumbo','non-agency',180,NULL,'["manual"]','jumbo','harborview-financial',NULL,NULL,NULL,'none','live','HV-JUMBO-CORE'),
-('HVJ7ARM','Harborview Jumbo 7/1 ARM','jumbo','arm',360,'Representative investor jumbo ARM, 7y initial fixed period','eligibility.base.nonagency.jumbo','non-agency',360,84,'["manual"]','jumbo','harborview-financial','SOFR',2.75,'2/2/5','none','live','HV-JUMBO-CORE'),
-('HVJ30IO','Harborview Jumbo 30-Year Interest-Only','jumbo','fixed',360,'Representative investor jumbo fixed-rate with an interest-only feature','eligibility.base.nonagency.jumbo','non-agency',360,NULL,'["manual"]','jumbo','harborview-financial',NULL,NULL,NULL,'required','live','HV-JUMBO-CORE')
-ON CONFLICT (code) DO UPDATE SET name=EXCLUDED.name,loan_type=EXCLUDED.loan_type,amortization=EXCLUDED.amortization,term_months=EXCLUDED.term_months,description=EXCLUDED.description,eligibility_base=EXCLUDED.eligibility_base,agency=EXCLUDED.agency,exact_term_months=EXCLUDED.exact_term_months,arm_initial_fixed_months=EXCLUDED.arm_initial_fixed_months,execution_paths=EXCLUDED.execution_paths,product_family=EXCLUDED.product_family,investor=EXCLUDED.investor,arm_index=EXCLUDED.arm_index,arm_margin=EXCLUDED.arm_margin,arm_cap_family=EXCLUDED.arm_cap_family,interest_only=EXCLUDED.interest_only,catalog_lane=EXCLUDED.catalog_lane,rate_sheet_key=EXCLUDED.rate_sheet_key,active=true,updated_at=now();
+INSERT INTO products (code) VALUES
+  ('HVJ30'),
+  ('HVJ15'),
+  ('HVJ7ARM'),
+  ('HVJ30IO')
+ON CONFLICT (code) DO NOTHING;
+
+INSERT INTO product_versions (key, status, env, spec) VALUES
+  ('HVJ30', 'draft', 'dev',
+    jsonb_strip_nulls(jsonb_build_object(
+      'name', 'Harborview Jumbo 30-Year Fixed',
+      'loanType', 'jumbo',
+      'amortization', 'fixed',
+      'termMonths', 360,
+      'description', 'Representative investor jumbo fixed-rate, 30y',
+      'eligibilityBase', 'eligibility.base.nonagency.jumbo',
+      'agency', 'non-agency',
+      'exactTermMonths', 360,
+      'armInitialFixedMonths', NULL,
+      'executionPaths', '["manual"]'::jsonb,
+      'productFamily', 'jumbo',
+      'investor', 'harborview-financial',
+      'armIndex', NULL,
+      'armMargin', NULL,
+      'armCapFamily', NULL,
+      'interestOnly', 'none',
+      'catalogLane', 'live',
+      'rateSheetKey', 'HV-JUMBO-CORE'
+    ))),
+  ('HVJ15', 'draft', 'dev',
+    jsonb_strip_nulls(jsonb_build_object(
+      'name', 'Harborview Jumbo 15-Year Fixed',
+      'loanType', 'jumbo',
+      'amortization', 'fixed',
+      'termMonths', 180,
+      'description', 'Representative investor jumbo fixed-rate, 15y',
+      'eligibilityBase', 'eligibility.base.nonagency.jumbo',
+      'agency', 'non-agency',
+      'exactTermMonths', 180,
+      'armInitialFixedMonths', NULL,
+      'executionPaths', '["manual"]'::jsonb,
+      'productFamily', 'jumbo',
+      'investor', 'harborview-financial',
+      'armIndex', NULL,
+      'armMargin', NULL,
+      'armCapFamily', NULL,
+      'interestOnly', 'none',
+      'catalogLane', 'live',
+      'rateSheetKey', 'HV-JUMBO-CORE'
+    ))),
+  ('HVJ7ARM', 'draft', 'dev',
+    jsonb_strip_nulls(jsonb_build_object(
+      'name', 'Harborview Jumbo 7/1 ARM',
+      'loanType', 'jumbo',
+      'amortization', 'arm',
+      'termMonths', 360,
+      'description', 'Representative investor jumbo ARM, 7y initial fixed period',
+      'eligibilityBase', 'eligibility.base.nonagency.jumbo',
+      'agency', 'non-agency',
+      'exactTermMonths', 360,
+      'armInitialFixedMonths', 84,
+      'executionPaths', '["manual"]'::jsonb,
+      'productFamily', 'jumbo',
+      'investor', 'harborview-financial',
+      'armIndex', 'SOFR',
+      'armMargin', 2.75,
+      'armCapFamily', '2/2/5',
+      'interestOnly', 'none',
+      'catalogLane', 'live',
+      'rateSheetKey', 'HV-JUMBO-CORE'
+    ))),
+  ('HVJ30IO', 'draft', 'dev',
+    jsonb_strip_nulls(jsonb_build_object(
+      'name', 'Harborview Jumbo 30-Year Interest-Only',
+      'loanType', 'jumbo',
+      'amortization', 'fixed',
+      'termMonths', 360,
+      'description', 'Representative investor jumbo fixed-rate with an interest-only feature',
+      'eligibilityBase', 'eligibility.base.nonagency.jumbo',
+      'agency', 'non-agency',
+      'exactTermMonths', 360,
+      'armInitialFixedMonths', NULL,
+      'executionPaths', '["manual"]'::jsonb,
+      'productFamily', 'jumbo',
+      'investor', 'harborview-financial',
+      'armIndex', NULL,
+      'armMargin', NULL,
+      'armCapFamily', NULL,
+      'interestOnly', 'required',
+      'catalogLane', 'live',
+      'rateSheetKey', 'HV-JUMBO-CORE'
+    )))
+ON CONFLICT (key) WHERE status = 'draft' DO UPDATE SET
+  spec = EXCLUDED.spec,
+  updated_at = now();
 
 INSERT INTO rate_sheets (key,status,spec) VALUES
 ('HV-JUMBO-CORE','draft',$rs${"rates":[6.25,6.5,6.75,7.0],"lockTerms":[30,45],"prices":{"6.25:30":100.0,"6.25:45":99.85,"6.5:30":99.862,"6.5:45":99.712,"6.75:30":99.725,"6.75:45":99.575,"7:30":99.588,"7:45":99.438}}$rs$)

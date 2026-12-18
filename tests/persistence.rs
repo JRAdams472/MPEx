@@ -123,6 +123,7 @@ async fn publish_lifecycle() {
         "matrices",
         "rate_sheets",
         "programs",
+        "product_versions",
     ] {
         sqlx::query(&format!(
             "DELETE FROM {table} WHERE publication_id IN
@@ -137,9 +138,18 @@ async fn publish_lifecycle() {
         .await
         .unwrap();
     sqlx::query(
-        "INSERT INTO products (code, name, loan_type, amortization, term_months, catalog_lane)
-         VALUES ($1, 'P2 Test', 'conventional', 'fixed', 360, 'test')
-         ON CONFLICT (code) DO NOTHING",
+        "WITH reg AS (
+             INSERT INTO products (code) VALUES ($1) ON CONFLICT (code) DO NOTHING RETURNING id
+         )
+         INSERT INTO product_versions (key, status, env, spec)
+         VALUES ($1, 'draft', 'dev', jsonb_strip_nulls(jsonb_build_object(
+             'name', 'P2 Test',
+             'loanType', 'conventional',
+             'amortization', 'fixed',
+             'termMonths', 360,
+             'catalogLane', 'test'
+         )))
+         ON CONFLICT (key) WHERE status = 'draft' DO UPDATE SET spec = EXCLUDED.spec, updated_at = now()",
     )
     .bind(PRODUCT)
     .execute(&pool)
@@ -373,6 +383,7 @@ async fn publish_lifecycle() {
         "matrices",
         "rate_sheets",
         "programs",
+        "product_versions",
     ] {
         sqlx::query(&format!(
             "DELETE FROM {table} WHERE publication_id IN
@@ -386,6 +397,13 @@ async fn publish_lifecycle() {
         .execute(&pool)
         .await
         .unwrap();
+    sqlx::query(
+        "DELETE FROM product_versions WHERE key IN (SELECT code FROM products WHERE code = $1)",
+    )
+    .bind(PRODUCT)
+    .execute(&pool)
+    .await
+    .unwrap();
     sqlx::query("DELETE FROM products WHERE code = $1")
         .bind(PRODUCT)
         .execute(&pool)

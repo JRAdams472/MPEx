@@ -86,10 +86,10 @@ SELECT pg_temp.seed_fnma_base_decision('eligibility.base.fnma.arm',$facts$[{"key
 
 -- Repoint only FNMA catalog products to the agency-specific shared bases. Thin ARM
 -- product decisions remain in force for fixed-period identity.
-UPDATE products SET eligibility_base='eligibility.base.fnma.fixed'
-WHERE agency='fnma' AND amortization='fixed';
-UPDATE products SET eligibility_base='eligibility.base.fnma.arm'
-WHERE agency='fnma' AND amortization='arm';
+UPDATE product_versions SET spec = jsonb_set(spec, '{eligibilityBase}', to_jsonb('eligibility.base.fnma.fixed'::text)), updated_at = now()
+WHERE status = 'draft' AND env = 'dev' AND spec->>'agency' = 'fnma' AND spec->>'amortization' = 'fixed';
+UPDATE product_versions SET spec = jsonb_set(spec, '{eligibilityBase}', to_jsonb('eligibility.base.fnma.arm'::text)), updated_at = now()
+WHERE status = 'draft' AND env = 'dev' AND spec->>'agency' = 'fnma' AND spec->>'amortization' = 'arm';
 
 
 -- Neutralize the demo HomeReady cap artifact. The 2026-09-30 LLPA Matrix

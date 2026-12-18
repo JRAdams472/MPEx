@@ -79,7 +79,7 @@ async fn seeded_catalog_has_agency_dimension_and_overlay_catalog() {
     mpex::seed::run(&pool, "seed").await.unwrap();
 
     let agency_products: i64 = sqlx::query_scalar(
-        "SELECT count(*) FROM products WHERE agency IN ('fnma','fhlmc','gnma-fha','gnma-va','gnma-usda')",
+        "SELECT count(*) FROM product_versions WHERE status = 'draft' AND spec->>'agency' IN ('fnma','fhlmc','gnma-fha','gnma-va','gnma-usda')",
     )
     .fetch_one(&pool)
     .await
@@ -1147,7 +1147,7 @@ async fn usda_arm_request_is_ineligible_because_no_arm_curve_exists() {
         .iter()
         .any(|r| r["id"] == "amortization.mismatch"));
     let usda_arm_count: i64 = sqlx::query_scalar(
-        "SELECT count(*) FROM products WHERE agency='gnma-usda' AND amortization='arm' AND active",
+        "SELECT count(*) FROM product_versions WHERE status = 'draft' AND spec->>'agency'='gnma-usda' AND spec->>'amortization'='arm' AND COALESCE((spec->>'active')::boolean, true)",
     )
     .fetch_one(&pool)
     .await

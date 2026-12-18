@@ -65,6 +65,15 @@ export default function ProductDetailPage() {
                 />
               }
             />
+            <Field
+              label="Lifecycle"
+              value={
+                <StatusChip
+                  status={product.status ?? "published"}
+                  hasPublished={product.hasPublished}
+                />
+              }
+            />
           </Box>
           {product.description && (
             <Typography variant="body2" color="text.secondary" sx={{ mt: 2 }}>
@@ -107,6 +116,56 @@ export default function ProductDetailPage() {
             </Typography>
             <Chip label={d.kind} size="small" variant="outlined" />
             <StatusChip status="draft" hasPublished={d.hasPublished} />
+          </Box>
+        </Paper>
+      ))}
+
+      <VersionHistoryCard code={code} />
+    </>
+  );
+}
+
+/** Versioned lifecycle history (MPE-450): every published stamp per lane
+ *  plus the draft working copy, newest first. Products promote exactly like
+ *  decisions/matrices, so the publication trail is the governance record. */
+function VersionHistoryCard({ code }: { code: string }) {
+  const versions = useQuery({
+    queryKey: ["productVersions", code],
+    queryFn: () => endpoints.productVersions(code),
+  });
+
+  return (
+    <>
+      <Typography variant="h6" gutterBottom sx={{ mt: 3 }}>
+        Version history
+      </Typography>
+      {versions.error && (
+        <Alert severity="error">{`${versions.error}`}</Alert>
+      )}
+      {versions.data && versions.data.versions.length === 0 && (
+        <Typography variant="body2" color="text.secondary">
+          No versioned rows for {code} yet.
+        </Typography>
+      )}
+      {versions.data?.versions.map((v) => (
+        <Paper
+          key={`${v.status}-${v.env}-${v.publishedAt ?? v.updatedAt}`}
+          variant="outlined"
+          sx={{ p: 2, mb: 1 }}
+        >
+          <Box sx={{ display: "flex", alignItems: "center", gap: 2, flexWrap: "wrap" }}>
+            <StatusChip status={v.status} hasPublished />
+            <Chip label={v.env} size="small" variant="outlined" color="info" />
+            <Typography variant="body2" color="text.secondary">
+              {v.status === "draft"
+                ? `working copy — updated ${new Date(v.updatedAt).toLocaleString()}`
+                : `published ${v.publishedAt ? new Date(v.publishedAt).toLocaleString() : ""}`}
+            </Typography>
+            {v.publicationLabel && (
+              <Typography variant="body2" color="text.secondary">
+                — {v.publicationLabel}
+              </Typography>
+            )}
           </Box>
         </Paper>
       ))}

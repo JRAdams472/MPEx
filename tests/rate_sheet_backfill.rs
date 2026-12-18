@@ -69,15 +69,22 @@ async fn seed_products(pool: &PgPool) {
         (AUDIT, Some("30 Yr. Fixed"), None, 0.0),
     ] {
         sqlx::query(
-            "INSERT INTO products (code, name, loan_type, amortization, term_months,
-                                   description, mnd_label, base_product_code, rate_adjustment, catalog_lane)
-             VALUES ($1, $1, 'conventional', 'fixed', 360, '', $2, $3, $4, 'test')
-             ON CONFLICT (code) DO UPDATE
-               SET mnd_label = EXCLUDED.mnd_label,
-                   base_product_code = EXCLUDED.base_product_code,
-                   rate_adjustment = EXCLUDED.rate_adjustment,
-                   margin = 1.0,
-                   active = true",
+            "WITH reg AS (
+             INSERT INTO products (code) VALUES ($1) ON CONFLICT (code) DO NOTHING RETURNING id
+         )
+         INSERT INTO product_versions (key, status, env, published_at, spec)
+         VALUES ($1, 'published', 'dev', '2025-11-01T00:00:00Z'::timestamptz,
+                 jsonb_strip_nulls(jsonb_build_object(
+             'name', $1,
+             'loanType', 'conventional',
+             'amortization', 'fixed',
+             'termMonths', 360,
+             'description', '',
+             'mndLabel', $2,
+             'baseProductCode', $3,
+             'rateAdjustment', $4,
+             'catalogLane', 'test'
+         )))",
         )
         .bind(code)
         .bind(label)

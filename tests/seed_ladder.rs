@@ -34,9 +34,19 @@ async fn release_convergence_validation_detects_published_rows_shadowing_seed_dr
     // left byte-identical to the latest published row so the shared database is
     // not left in a drifting state.
     sqlx::query(
-        "INSERT INTO products (code, name, loan_type, amortization, term_months, active, catalog_lane)
-         VALUES ('SEEDDRIFT', 'Seed drift validator fixture', 'conventional', 'fixed', 360, false, 'test')
-         ON CONFLICT (code) DO UPDATE SET catalog_lane = 'test', active = false",
+        "WITH reg AS (
+             INSERT INTO products (code) VALUES ('SEEDDRIFT') ON CONFLICT (code) DO NOTHING RETURNING id
+         )
+         INSERT INTO product_versions (key, status, env, spec)
+         VALUES ('SEEDDRIFT', 'draft', 'dev', jsonb_strip_nulls(jsonb_build_object(
+             'name', 'Seed drift validator fixture',
+             'loanType', 'conventional',
+             'amortization', 'fixed',
+             'termMonths', 360,
+             'active', false,
+             'catalogLane', 'test'
+         )))
+         ON CONFLICT (key) WHERE status = 'draft' DO UPDATE SET spec = EXCLUDED.spec, updated_at = now()",
     )
     .execute(&pool)
     .await

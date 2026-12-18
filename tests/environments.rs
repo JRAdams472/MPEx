@@ -178,10 +178,6 @@ async fn promote_stamps_changed_artifacts_into_next_lane() {
         .execute(&pool)
         .await
         .unwrap();
-    sqlx::query("DELETE FROM publications WHERE label LIKE 'env-test-%'")
-        .execute(&pool)
-        .await
-        .unwrap();
     for table in [
         "overrides",
         "decisions",
@@ -189,6 +185,7 @@ async fn promote_stamps_changed_artifacts_into_next_lane() {
         "matrices",
         "rate_sheets",
         "programs",
+        "product_versions",
     ] {
         sqlx::query(&format!(
             "DELETE FROM {table} WHERE publication_id IN
@@ -198,10 +195,23 @@ async fn promote_stamps_changed_artifacts_into_next_lane() {
         .await
         .unwrap();
     }
+    sqlx::query("DELETE FROM publications WHERE label LIKE 'env-test-%'")
+        .execute(&pool)
+        .await
+        .unwrap();
     sqlx::query(
-        "INSERT INTO products (code, name, loan_type, amortization, term_months, catalog_lane)
-         VALUES ($1, 'Env Test', 'conventional', 'fixed', 360, 'test')
-         ON CONFLICT (code) DO NOTHING",
+        "WITH reg AS (
+             INSERT INTO products (code) VALUES ($1) ON CONFLICT (code) DO NOTHING RETURNING id
+         )
+         INSERT INTO product_versions (key, status, env, spec)
+         VALUES ($1, 'draft', 'dev', jsonb_strip_nulls(jsonb_build_object(
+             'name', 'Env Test',
+             'loanType', 'conventional',
+             'amortization', 'fixed',
+             'termMonths', 360,
+             'catalogLane', 'test'
+         )))
+         ON CONFLICT (key) WHERE status = 'draft' DO UPDATE SET spec = EXCLUDED.spec, updated_at = now()",
     )
     .bind(PRODUCT)
     .execute(&pool)
@@ -245,14 +255,14 @@ async fn promote_stamps_changed_artifacts_into_next_lane() {
         assert_eq!(o["eligible"], json!(true), "env {env:?} should be eligible");
     }
 
-    // qa eval: the decision doesn't exist there yet → ineligible.
+    // qa eval: the product itself is lane-scoped now — before promotion the
+    // qa catalog doesn't know ENVP exists at all, so it can't appear in the
+    // report. (Pre-phase-8 the global products table made it ineligible.)
     let (status, report) = eval_env(&app, &viewer, Some("qa")).await;
     assert_eq!(status, StatusCode::OK);
-    let o = outcome(&report, PRODUCT).expect("ENVP missing");
-    assert_eq!(
-        o["eligible"],
-        json!(false),
-        "qa must not see dev artifacts before promotion"
+    assert!(
+        outcome(&report, PRODUCT).is_none(),
+        "qa must not see dev products before promotion"
     );
 
     // Draft invisibility: a second unpublished draft can't reach qa either.
@@ -268,8 +278,10 @@ async fn promote_stamps_changed_artifacts_into_next_lane() {
     .await;
     assert_eq!(status, StatusCode::OK);
     let (_, report) = eval_env(&app, &viewer, Some("qa")).await;
-    let o = outcome(&report, PRODUCT).unwrap();
-    assert_eq!(o["eligible"], json!(false), "qa must not see drafts");
+    assert!(
+        outcome(&report, PRODUCT).is_none(),
+        "qa must not see drafts"
+    );
 
     // Promote dev→qa.
     let (status, body) = call(
@@ -387,6 +399,11 @@ async fn promote_stamps_changed_artifacts_into_next_lane() {
             .await
             .unwrap();
     }
+    sqlx::query("DELETE FROM product_versions WHERE key = $1")
+        .bind(PRODUCT)
+        .execute(&pool)
+        .await
+        .unwrap();
     for table in [
         "overrides",
         "decisions",
@@ -394,6 +411,7 @@ async fn promote_stamps_changed_artifacts_into_next_lane() {
         "matrices",
         "rate_sheets",
         "programs",
+        "product_versions",
     ] {
         sqlx::query(&format!(
             "DELETE FROM {table} WHERE publication_id IN
