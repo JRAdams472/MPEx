@@ -16,6 +16,7 @@ import { useState } from "react";
 
 import { endpoints, mutationError, type Product } from "@/lib/api";
 import { parseMarginInput } from "@/lib/margin";
+import ProductForm from "@/components/ProductForm";
 import StatusChip from "@/components/StatusChip";
 import { useMe } from "@/lib/me";
 
@@ -77,6 +78,7 @@ export default function ProductDetailPage() {
           </Typography>
         </Paper>
       )}
+      {product && <AdminEditGate product={product} />}
       {product && (
         <RateSourceCard
           key={`${product.mndLabel}-${product.baseProductCode}-${product.rateAdjustment}`}
@@ -110,6 +112,14 @@ export default function ProductDetailPage() {
       ))}
     </>
   );
+}
+
+/** Edit surface is admin-only; viewers and pricers keep the read-only
+ *  summary. Keyed by updatedAt-ish inputs so a save resets local state. */
+function AdminEditGate({ product }: { product: Product }) {
+  const { isAdmin } = useMe();
+  if (!isAdmin) return null;
+  return <ProductForm mode="edit" initial={product} />;
 }
 
 type SourceMode = "manual" | "index" | "derived";

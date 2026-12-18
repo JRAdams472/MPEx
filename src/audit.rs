@@ -43,6 +43,9 @@ pub mod action {
     pub const OVERRIDE_DELETE: &str = "override.delete";
     pub const PRICING_SETTINGS_PUT: &str = "pricing_settings.put";
     pub const PRODUCT_MARGIN_PUT: &str = "product.margin.put";
+    pub const PRODUCT_CREATE: &str = "product.create";
+    pub const PRODUCT_UPDATE: &str = "product.update";
+    pub const PRODUCT_DEACTIVATE: &str = "product.deactivate";
 }
 
 /// Attribution for an event, derived from the request's `Principal`.

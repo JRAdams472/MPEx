@@ -144,6 +144,15 @@ Operator setup and firewall validation live in `docs/vps-production-deployment.m
   expander, chain verification) and re-verify the chain via
   `GET /api/audit/verify` (incremental from a verified watermark;
   `?full=true` walks everything).
+- **Product catalog management**: admins create and edit products in the
+  `/products` screens (`POST`/`PUT /api/admin/products*`) — identity, product
+  shape, execution binding (agency/investor/base decision/rate sheet),
+  release disposition, and schema-v1 catalog prevalidation, validated
+  server-side with field-level errors and hash-chain audited
+  (`product.create`/`update`/`deactivate`). Products are mutable catalog
+  state rather than immutable artifacts; edits apply to the next evaluation
+  request with no reseed or restart, and deactivation — never deletion —
+  hides a product from search while preserving its history.
 - **Rate-index import**: `POST /api/admin/rate-index/preview` and
   `/import` fetch the MND daily index server-side (configurable via
   `RATE_INDEX_URL`), write full market-anchored ladder sheets, and stamp a

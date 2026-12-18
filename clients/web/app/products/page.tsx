@@ -12,10 +12,12 @@ import Chip from "@mui/material/Chip";
 import Alert from "@mui/material/Alert";
 import Link from "next/link";
 import { useQuery } from "@tanstack/react-query";
+import Button from "@mui/material/Button";
 
 import PageHeader from "@/components/PageHeader";
 import { TableEmptyRow, TableLoadingRows } from "@/components/TableState";
 import { endpoints, type Product } from "@/lib/api";
+import { useMe } from "@/lib/me";
 
 function rateSource(p: Product): string {
   if (p.mndLabel) return `index — ${p.mndLabel}`;
@@ -31,6 +33,7 @@ export default function ProductsPage() {
     queryKey: ["products"],
     queryFn: endpoints.products,
   });
+  const { isAdmin } = useMe();
 
   if (error) return <Alert severity="error">{`${error}`}</Alert>;
 
@@ -39,6 +42,13 @@ export default function ProductsPage() {
       <PageHeader
         title="Products"
         description="Review the loan products teams price and evaluate. Select a product to inspect its rate source, margin behavior, and catalog details."
+        actions={
+          isAdmin ? (
+            <Button component={Link} href="/products/new" variant="contained" size="small">
+              New product
+            </Button>
+          ) : undefined
+        }
       />
       <TableContainer component={Paper} variant="outlined">
         <Table size="small">

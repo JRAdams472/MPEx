@@ -582,6 +582,40 @@ evaluated candidate population. In strict mode this response shape also enables
 the conservative fast-fail accounting described above; it does not change the
 set of rows that would be eligible under the unoptimized path.
 
+## Governed catalog writes (product create/edit)
+
+Products are mutable catalog state, not immutable artifacts — they do not
+participate in the draft/publish/promote lane. `POST /api/admin/products`
+creates a catalog row and `PUT /api/admin/products/{code}` replaces its
+catalog fields; both are admin-only and hash-chain audited as
+`product.create`, `product.update`, or `product.deactivate` when active flips
+to false. There is no delete endpoint: deactivation hides a product from
+search (`WHERE active` in the scan) while preserving the row and its audit
+evidence.
+
+Write validation is all-or-nothing — invalid writes persist nothing and fail
+with `400 {"error": "validation failed", "fields": {<camelCase field>:
+<message>}}`. Validated surface:
+
+- identity/shape enums: `loanType`, `amortization`, `interestOnly`, `agency`,
+  `catalogLane` must be canonical; term fields bounded to 1-600 months;
+  `armInitialFixedMonths` required for ARMs
+- execution binding: `investor` must exist in the investor catalog,
+  `eligibilityBase` must resolve to an existing decision artifact key,
+  `rateSheetKey` must resolve to an existing rate sheet, execution paths are
+  unique lowercase slugs
+- `prevalidation` is parsed through the schema-v1 validator before
+  persistence — a malformed spec can never enter the catalog
+
+Rate source (`mndLabel`/`baseProductCode`/`rateAdjustment`) and lender margin
+stay on their dedicated endpoints (`rate-config`, `margin`); the catalog
+write surface does not carry them. `code` is immutable after creation.
+
+Cache behavior: artifact snapshots cache decisions/matrices/sheets but never
+product rows — the search scan re-reads the catalog on every request, so
+catalog edits apply to the very next evaluation with no reseed, restart, or
+explicit invalidation.
+
 ## Catalog metadata
 
 Migration `0022_product_search_dimensions` adds exact terms, ARM initial fixed

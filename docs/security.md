@@ -130,7 +130,12 @@ draft-only writes through `PATCH /api/rate-sheets/{key}/cells`; generated
 sheets retain them as deltas and the import audit records any deltas dropped
 because they fell outside the shifted ladder. `product.rate_config.put` rows
 audit per-product rate-source changes, while `pricing_settings.put` and
-`product.margin.put` audit global/per-product lender-margin changes. The
+`product.margin.put` audit global/per-product lender-margin changes.
+`product.create`/`product.update`/`product.deactivate` rows audit governed
+catalog writes (MPE-449): products are mutable catalog state rather than
+immutable artifacts, so the chain is their governance record — update rows
+carry scalar-safe before/after evidence per changed field, and there is no
+hard-delete path (deactivation preserves the row and its history). The
 daily scheduler (`RATE_INDEX_DAILY_AT=HH:MM` UTC, unset = off) runs the same
 path under the `rate-index-scheduler` synthetic actor — scheduled failures
 log and never crash the API.
