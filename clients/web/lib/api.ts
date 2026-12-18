@@ -117,6 +117,56 @@ export interface Product {
   catalogLane: "live" | "test" | string;
   /** Conservative structured catalog prevalidation metadata, when configured. */
   prevalidation?: unknown | null;
+  /** Shared rate-sheet key override; null = the product's own code keys the sheet. */
+  rateSheetKey?: string | null;
+  /** Resolved sheet key after the fallback to the product code. */
+  effectiveRateSheetKey?: string;
+  investorKind?: string | null;
+  investorContentClass?: string | null;
+  investorOwner?: string | null;
+}
+
+export interface Investor {
+  code: string;
+  name: string;
+  kind: "agency" | "investor" | "tenant" | string;
+  owner: string;
+  contentClass: string;
+  active: boolean;
+  notes: string;
+  metadata: unknown;
+}
+
+/** Governed catalog write payload (MPE-449). `code` is create-only; on
+ *  update the path parameter owns identity. Rate source and margin stay on
+ *  their dedicated endpoints and are not part of this shape. */
+export interface ProductWritePayload {
+  name: string;
+  description: string;
+  loanType: string;
+  amortization: string;
+  termMonths: number;
+  exactTermMonths: number | null;
+  armInitialFixedMonths: number | null;
+  interestOnly: string;
+  agency: string;
+  investor: string | null;
+  executionPaths: string[];
+  productFamily: string;
+  eligibilityBase: string | null;
+  rateSheetKey: string | null;
+  catalogLane: string;
+  active: boolean;
+  prevalidation: unknown | null;
+  armIndex: string | null;
+  armMargin: number | null;
+  armCapFamily: string | null;
+}
+
+/** Field-level validation failure shape returned by catalog writes. */
+export interface ProductWriteError {
+  error?: string;
+  fields?: Record<string, string>;
 }
 
 export interface IndexRate {
@@ -1098,6 +1148,14 @@ export const endpoints = {
       `/api/admin/products/${encodeURIComponent(code)}/rate-config`,
       body,
     ),
+  createProduct: (body: ProductWritePayload & { code: string }) =>
+    apiPost<{ product: Product } | ProductWriteError>("/api/admin/products", body),
+  updateProduct: (code: string, body: ProductWritePayload) =>
+    apiPut<{ product: Product } | ProductWriteError>(
+      `/api/admin/products/${encodeURIComponent(code)}`,
+      body,
+    ),
+  investors: () => apiGet<{ investors: Investor[] }>("/api/investors"),
   evaluateEligibility: (loan: LoanScenario, opts?: EvalOptions) =>
     apiPost<EligibilityReport>("/api/evaluate/eligibility", {
       loan,

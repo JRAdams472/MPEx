@@ -12,6 +12,13 @@ pub enum AppError {
     #[error("bad request: {0}")]
     BadRequest(String),
 
+    /// Field-level validation failure — the response body carries a
+    /// `fields` object mapping field names to messages so admin forms can
+    /// highlight the offending inputs. Used by governed catalog writes
+    /// (MPE-449) where one bad reference must fail the whole write loudly.
+    #[error("validation failed")]
+    ValidationFields(Vec<(String, String)>),
+
     #[error("conflict: {0}")]
     Conflict(String),
 
@@ -42,6 +49,17 @@ impl IntoResponse for AppError {
         let (status, message) = match &self {
             AppError::NotFound(m) => (StatusCode::NOT_FOUND, m.clone()),
             AppError::BadRequest(m) => (StatusCode::BAD_REQUEST, m.clone()),
+            AppError::ValidationFields(fields) => {
+                let map: serde_json::Map<String, serde_json::Value> = fields
+                    .iter()
+                    .map(|(k, v)| (k.clone(), serde_json::Value::from(v.clone())))
+                    .collect();
+                return (
+                    StatusCode::BAD_REQUEST,
+                    Json(json!({ "error": "validation failed", "fields": map })),
+                )
+                    .into_response();
+            }
             AppError::Conflict(m) => (StatusCode::CONFLICT, m.clone()),
             AppError::Unauthorized(m) => (StatusCode::UNAUTHORIZED, m.clone()),
             AppError::Forbidden(m) => (StatusCode::FORBIDDEN, m.clone()),

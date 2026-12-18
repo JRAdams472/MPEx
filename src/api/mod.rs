@@ -8,6 +8,7 @@ mod investors;
 mod matrices;
 mod overrides;
 mod pricing_settings;
+mod product_admin;
 mod products;
 mod programs;
 mod publications;
@@ -197,6 +198,8 @@ pub fn router(state: AppState) -> Router {
             "/api/admin/products/{code}/rate-config",
             put(rate_index::put_rate_config),
         )
+        .route("/api/admin/products", post(product_admin::create))
+        .route("/api/admin/products/{code}", put(product_admin::update))
         .route_layer(middleware::from_fn_with_state(
             (state.clone(), ADMIN),
             role_gate,
