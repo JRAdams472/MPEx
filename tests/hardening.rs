@@ -120,9 +120,19 @@ fn strip_timing(v: &Value) -> Value {
 /// Pricing still accepts the code via `products[]` (no active filter there).
 async fn seed(pool: &PgPool, fx: &Fixture) -> Router {
     sqlx::query(
-        "INSERT INTO products (code, name, loan_type, amortization, term_months, active, catalog_lane)
-         VALUES ($1, 'P7 Hardening', 'conventional', 'fixed', 360, false, 'test')
-         ON CONFLICT (code) DO UPDATE SET active = false",
+        "WITH reg AS (
+             INSERT INTO products (code) VALUES ($1) ON CONFLICT (code) DO NOTHING RETURNING id
+         )
+         INSERT INTO product_versions (key, status, env, spec)
+         VALUES ($1, 'draft', 'dev', jsonb_strip_nulls(jsonb_build_object(
+             'name', 'P7 Hardening',
+             'loanType', 'conventional',
+             'amortization', 'fixed',
+             'termMonths', 360,
+             'active', false,
+             'catalogLane', 'test'
+         )))
+         ON CONFLICT (key) WHERE status = 'draft' DO UPDATE SET spec = EXCLUDED.spec, updated_at = now()",
     )
     .bind(fx.product)
     .execute(pool)
@@ -187,6 +197,7 @@ async fn cleanup(pool: &PgPool, fx: &Fixture) {
         "matrices",
         "rate_sheets",
         "programs",
+        "product_versions",
     ] {
         sqlx::query(&format!(
             "DELETE FROM {table} WHERE publication_id IN
@@ -202,6 +213,13 @@ async fn cleanup(pool: &PgPool, fx: &Fixture) {
         .execute(pool)
         .await
         .unwrap();
+    sqlx::query(
+        "DELETE FROM product_versions WHERE key IN (SELECT code FROM products WHERE code = $1)",
+    )
+    .bind(fx.product)
+    .execute(pool)
+    .await
+    .unwrap();
     sqlx::query("DELETE FROM products WHERE code = $1")
         .bind(fx.product)
         .execute(pool)

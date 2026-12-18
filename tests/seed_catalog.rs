@@ -27,8 +27,8 @@ async fn seeded_catalog_lane_inventory_matches_release_dispositions() {
     };
 
     let rows: Vec<(String, String)> = sqlx::query_as(
-        "SELECT code, catalog_lane FROM products
-         WHERE code IN ('CONV30','CONV15','CONV75ARM','JUMBO30','FHA30','VA30','USDA30','FNMA30','FHLMC30')",
+        "SELECT key, COALESCE(spec->>'catalogLane', 'live') FROM product_versions
+         WHERE status = 'draft' AND key IN ('CONV30','CONV15','CONV75ARM','JUMBO30','FHA30','VA30','USDA30','FNMA30','FHLMC30')",
     )
     .fetch_all(&pool)
     .await
@@ -354,8 +354,8 @@ async fn seeded_representative_investor_catalog_is_explicitly_governed() {
     );
 
     let rows: Vec<InvestorProductRow> = sqlx::query_as(
-        "SELECT code, investor, rate_sheet_key, agency, eligibility_base FROM products
-         WHERE code IN ('HVJ30','HVJ15','HVJ7ARM','HVJ30IO') ORDER BY code",
+        "SELECT key, spec->>'investor', spec->>'rateSheetKey', spec->>'agency', spec->>'eligibilityBase' FROM product_versions
+         WHERE status = 'draft' AND key IN ('HVJ30','HVJ15','HVJ7ARM','HVJ30IO') ORDER BY key",
     )
     .fetch_all(&pool)
     .await
@@ -441,8 +441,8 @@ async fn seeded_catalog_prevalidation_is_valid_source_traceable_and_mirrored() {
     // onto tenant or test products, and adding a government product without its
     // prevalidation evidence must fail here rather than silently gap coverage.
     let products: Vec<(String, String, serde_json::Value)> = sqlx::query_as(
-        "SELECT code, eligibility_base, prevalidation FROM products
-         WHERE prevalidation IS NOT NULL AND catalog_lane = 'live' ORDER BY code",
+        "SELECT key, spec->>'eligibilityBase', spec->'prevalidation' FROM product_versions
+         WHERE status = 'draft' AND spec ? 'prevalidation' AND COALESCE(spec->>'catalogLane', 'live') = 'live' ORDER BY key",
     )
     .fetch_all(&pool)
     .await

@@ -1,6 +1,5 @@
 use serde::Serialize;
 use serde_json::{json, Value};
-use sqlx::PgPool;
 use zen_engine::{DecisionEngine, EvaluationSerializedOptions, EvaluationTraceKind};
 
 use crate::error::AppError;
@@ -178,7 +177,6 @@ pub struct PricingReport {
     pub elapsed_ms: f64,
 }
 
-#[derive(sqlx::FromRow)]
 struct PricingProductRow {
     code: String,
     name: String,
@@ -189,6 +187,23 @@ struct PricingProductRow {
     investor: Option<String>,
     rate_sheet_key: Option<String>,
     interest_only: String,
+}
+
+impl PricingProductRow {
+    fn from_meta(meta: &crate::rules::snapshot::ProductMeta) -> Self {
+        let spec = &meta.spec;
+        Self {
+            code: meta.key.clone(),
+            name: spec.name.clone(),
+            amortization: spec.amortization.clone(),
+            loan_type: spec.loan_type.clone(),
+            term_months: spec.term_months,
+            agency: spec.agency.clone(),
+            investor: spec.investor.clone(),
+            rate_sheet_key: spec.rate_sheet_key.clone(),
+            interest_only: spec.interest_only.clone(),
+        }
+    }
 }
 
 /// Request-level pricing inputs — which products, at what rate/term.
@@ -212,7 +227,7 @@ pub struct PricingParams<'a> {
 /// is `Rc`-based/`!Send`) — no DB I/O inside.
 #[tracing::instrument(
     name = "eval.pricing",
-    skip(pool, snapshot, engine, loan, params),
+    skip(snapshot, engine, loan, params),
     fields(
         revision = ?revision,
         products = params.products.len(),
@@ -222,7 +237,6 @@ pub struct PricingParams<'a> {
     )
 )]
 pub async fn evaluate_pricing(
-    pool: &PgPool,
     snapshot: &Snapshot,
     engine: DecisionEngine,
     loan: &Value,
@@ -231,13 +245,15 @@ pub async fn evaluate_pricing(
 ) -> Result<PricingReport, AppError> {
     let started = std::time::Instant::now();
 
-    let known: Vec<PricingProductRow> = sqlx::query_as(
-        "SELECT code, name, amortization, loan_type, term_months, agency, investor, rate_sheet_key, interest_only
-         FROM products WHERE code = ANY($1) ORDER BY code",
-    )
-    .bind(params.products)
-    .fetch_all(pool)
-    .await?;
+    // Versioned catalog resolution (MPE-450): pricing reads the same
+    // snapshot-resolved product definitions as eligibility and search.
+    let mut known: Vec<PricingProductRow> = snapshot
+        .products
+        .iter()
+        .filter(|meta| params.products.contains(&meta.key))
+        .map(PricingProductRow::from_meta)
+        .collect();
+    known.sort_by(|a, b| a.code.cmp(&b.code));
     let mut unpriced: Vec<UnpricedProduct> = params
         .products
         .iter()

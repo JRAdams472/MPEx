@@ -92,11 +92,20 @@ pub async fn put_product_margin(
     if !exists {
         return Err(AppError::NotFound(format!("product {code}")));
     }
-    sqlx::query("UPDATE products SET margin = $2, updated_at = now() WHERE code = $1")
-        .bind(&code)
-        .bind(req.margin)
-        .execute(&mut *tx)
-        .await?;
+    // Versioned lifecycle (MPE-450): margin is part of the product
+    // definition, so the write patches the draft working copy. It takes
+    // effect in evaluation when the draft publishes.
+    let Some((spec_json, _source)) =
+        crate::api::product_admin::effective_spec(&mut tx, &code).await?
+    else {
+        return Err(AppError::NotFound(format!("product {code}")));
+    };
+    let mut spec =
+        crate::rules::product::ProductSpec::parse(&spec_json, &format!("product:{code}"))
+            .map_err(AppError::BadRequest)?;
+    spec.margin = req.margin;
+    let spec_json = spec.to_spec_json();
+    crate::api::product_admin::upsert_draft(&mut tx, &code, &spec_json).await?;
     audit::record(
         &mut tx,
         &principal,

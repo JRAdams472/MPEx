@@ -15,6 +15,7 @@ import { useQuery } from "@tanstack/react-query";
 import Button from "@mui/material/Button";
 
 import PageHeader from "@/components/PageHeader";
+import StatusChip from "@/components/StatusChip";
 import { TableEmptyRow, TableLoadingRows } from "@/components/TableState";
 import { endpoints, type Product } from "@/lib/api";
 import { useMe } from "@/lib/me";
@@ -62,11 +63,12 @@ export default function ProductsPage() {
               <TableCell>Amortization</TableCell>
               <TableCell align="right">Bucket anchor (mo)</TableCell>
               <TableCell>Rate source</TableCell>
+              <TableCell>Lifecycle</TableCell>
               <TableCell>Status</TableCell>
             </TableRow>
           </TableHead>
           <TableBody>
-            {isLoading && <TableLoadingRows columns={9} />}
+            {isLoading && <TableLoadingRows columns={10} />}
             {data?.products.map((p) => (
               <TableRow key={p.code} hover>
                 <TableCell>
@@ -96,6 +98,12 @@ export default function ProductsPage() {
                   </Typography>
                 </TableCell>
                 <TableCell>
+                  <StatusChip
+                    status={p.status ?? "published"}
+                    hasPublished={p.hasPublished}
+                  />
+                </TableCell>
+                <TableCell>
                   <Chip
                     label={p.active ? "active" : "inactive"}
                     size="small"
@@ -107,7 +115,7 @@ export default function ProductsPage() {
             ))}
             {data && data.products.length === 0 && (
               <TableEmptyRow
-                columns={9}
+                columns={10}
                 title="No products in the catalog"
                 description="Products are seeded by the backend catalog. If you expected entries here, verify the catalog seed or contact an administrator."
               />

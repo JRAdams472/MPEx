@@ -2,85 +2,403 @@
 -- Values demonstrate published program structure; they are not confidential
 -- investor pricing grids. Idempotent draft upserts keep reseeding safe.
 
-INSERT INTO products (code,name,loan_type,amortization,term_months,description,mnd_label,base_product_code,rate_adjustment,eligibility_base,agency,exact_term_months,arm_initial_fixed_months,execution_paths) VALUES
-('FNMA30','Fannie Mae 30-Year Fixed','conventional','fixed',360,'FNMA conforming fixed, 21-30yr bucket','30 Yr. Fixed',NULL,0,'eligibility.base.conventionalFixed','fnma',360,NULL,'["du","manual"]'),
-('FNMA20','Fannie Mae 20-Year Fixed','conventional','fixed',360,'FNMA 20-year fixed riding the 30yr bucket curve',NULL,'FNMA30',-0.125,'eligibility.base.conventionalFixed','fnma',240,NULL,'["du","manual"]'),
-('FNMA15','Fannie Mae 15-Year Fixed','conventional','fixed',180,'FNMA conforming fixed, 10-15yr bucket','15 Yr. Fixed',NULL,0,'eligibility.base.conventionalFixed','fnma',180,NULL,'["du","manual"]'),
-('FNMA10','Fannie Mae 10-Year Fixed','conventional','fixed',180,'FNMA 10-year fixed riding the 15yr bucket curve',NULL,'FNMA15',-0.125,'eligibility.base.conventionalFixed','fnma',120,NULL,'["du","manual"]'),
-('FNMA5ARM','Fannie Mae 5/6mo SOFR ARM','conventional','arm',360,'FNMA 5/6mo SOFR ARM',NULL,'FNMA7ARM',-0.375,'eligibility.base.conventionalArm','fnma',360,60,'["du","manual"]'),
-('FNMA7ARM','Fannie Mae 7/6mo SOFR ARM','conventional','arm',360,'FNMA 7/6mo SOFR ARM','7/6 SOFR ARM',NULL,0,'eligibility.base.conventionalArm','fnma',360,84,'["du","manual"]'),
-('FNMA10ARM','Fannie Mae 10/6mo SOFR ARM','conventional','arm',360,'FNMA 10/6mo SOFR ARM',NULL,'FNMA7ARM',0.0,'eligibility.base.conventionalArm','fnma',360,120,'["du","manual"]'),
-('FHLMC30','Freddie Mac 30-Year Fixed','conventional','fixed',360,'FHLMC conforming fixed, 21-30yr bucket','30 Yr. Fixed',NULL,0,'eligibility.base.conventionalFixed','fhlmc',360,NULL,'["lpa","manual"]'),
-('FHLMC20','Freddie Mac 20-Year Fixed','conventional','fixed',360,'FHLMC 20-year fixed riding the 30yr bucket curve',NULL,'FHLMC30',-0.125,'eligibility.base.conventionalFixed','fhlmc',240,NULL,'["lpa","manual"]'),
-('FHLMC15','Freddie Mac 15-Year Fixed','conventional','fixed',180,'FHLMC conforming fixed, 10-15yr bucket','15 Yr. Fixed',NULL,0,'eligibility.base.conventionalFixed','fhlmc',180,NULL,'["lpa","manual"]'),
-('FHLMC10','Freddie Mac 10-Year Fixed','conventional','fixed',180,'FHLMC 10-year fixed riding the 15yr bucket curve',NULL,'FHLMC15',-0.125,'eligibility.base.conventionalFixed','fhlmc',120,NULL,'["lpa","manual"]'),
-('FHLMC5ARM','Freddie Mac 5/6mo SOFR ARM','conventional','arm',360,'FHLMC 5/6mo SOFR ARM',NULL,'FHLMC7ARM',-0.375,'eligibility.base.conventionalArm','fhlmc',360,60,'["lpa","manual"]'),
-('FHLMC7ARM','Freddie Mac 7/6mo SOFR ARM','conventional','arm',360,'FHLMC 7/6mo SOFR ARM','7/6 SOFR ARM',NULL,0,'eligibility.base.conventionalArm','fhlmc',360,84,'["lpa","manual"]'),
-('FHLMC10ARM','Freddie Mac 10/6mo SOFR ARM','conventional','arm',360,'FHLMC 10/6mo SOFR ARM',NULL,'FHLMC7ARM',0.0,'eligibility.base.conventionalArm','fhlmc',360,120,'["lpa","manual"]'),
-('FHA5ARM','FHA 5/1 ARM','fha','arm',360,'FHA 5/1 adjustable-rate representative GNMA ARM curve',NULL,'FHA30',-0.375,'eligibility.base.fha','gnma-fha',360,60,'["manual","streamline"]'),
-('VA15','VA 15-Year Fixed','va','fixed',180,'VA-guaranteed fixed-rate, 15y — derived off VA30',NULL,'VA30',-0.25,'eligibility.base.va','gnma-va',180,NULL,'["manual","streamline"]'),
-('VA5ARM','VA 5/1 ARM','va','arm',360,'VA 5/1 adjustable-rate representative GNMA ARM curve',NULL,'VA30',-0.375,'eligibility.base.va','gnma-va',360,60,'["manual","streamline"]'),
-('USDA30','USDA 30-Year Fixed','usda','fixed',360,'USDA Section 502 Guaranteed fixed-rate, 30y','30 Yr. FHA',NULL,0,'eligibility.base.usda','gnma-usda',360,NULL,'["manual","streamline"]')
-ON CONFLICT (code) DO UPDATE SET name=EXCLUDED.name, loan_type=EXCLUDED.loan_type, amortization=EXCLUDED.amortization,
-  term_months=EXCLUDED.term_months, description=EXCLUDED.description, mnd_label=EXCLUDED.mnd_label,
-  base_product_code=EXCLUDED.base_product_code, rate_adjustment=EXCLUDED.rate_adjustment,
-  eligibility_base=EXCLUDED.eligibility_base, agency=EXCLUDED.agency,
-  exact_term_months=EXCLUDED.exact_term_months, arm_initial_fixed_months=EXCLUDED.arm_initial_fixed_months,
-  execution_paths=EXCLUDED.execution_paths, catalog_lane='live';
+INSERT INTO products (code) VALUES
+  ('FNMA30'),
+  ('FNMA20'),
+  ('FNMA15'),
+  ('FNMA10'),
+  ('FNMA5ARM'),
+  ('FNMA7ARM'),
+  ('FNMA10ARM'),
+  ('FHLMC30'),
+  ('FHLMC20'),
+  ('FHLMC15'),
+  ('FHLMC10'),
+  ('FHLMC5ARM'),
+  ('FHLMC7ARM'),
+  ('FHLMC10ARM'),
+  ('FHA5ARM'),
+  ('VA15'),
+  ('VA5ARM'),
+  ('USDA30')
+ON CONFLICT (code) DO NOTHING;
+
+INSERT INTO product_versions (key, status, env, spec) VALUES
+  ('FNMA30', 'draft', 'dev',
+    jsonb_strip_nulls(jsonb_build_object(
+      'name', 'Fannie Mae 30-Year Fixed',
+      'loanType', 'conventional',
+      'amortization', 'fixed',
+      'termMonths', 360,
+      'description', 'FNMA conforming fixed, 21-30yr bucket',
+      'mndLabel', '30 Yr. Fixed',
+      'baseProductCode', NULL,
+      'rateAdjustment', 0,
+      'eligibilityBase', 'eligibility.base.conventionalFixed',
+      'agency', 'fnma',
+      'exactTermMonths', 360,
+      'armInitialFixedMonths', NULL,
+      'executionPaths', '["du","manual"]'::jsonb
+    ))),
+  ('FNMA20', 'draft', 'dev',
+    jsonb_strip_nulls(jsonb_build_object(
+      'name', 'Fannie Mae 20-Year Fixed',
+      'loanType', 'conventional',
+      'amortization', 'fixed',
+      'termMonths', 360,
+      'description', 'FNMA 20-year fixed riding the 30yr bucket curve',
+      'mndLabel', NULL,
+      'baseProductCode', 'FNMA30',
+      'rateAdjustment', -0.125,
+      'eligibilityBase', 'eligibility.base.conventionalFixed',
+      'agency', 'fnma',
+      'exactTermMonths', 240,
+      'armInitialFixedMonths', NULL,
+      'executionPaths', '["du","manual"]'::jsonb
+    ))),
+  ('FNMA15', 'draft', 'dev',
+    jsonb_strip_nulls(jsonb_build_object(
+      'name', 'Fannie Mae 15-Year Fixed',
+      'loanType', 'conventional',
+      'amortization', 'fixed',
+      'termMonths', 180,
+      'description', 'FNMA conforming fixed, 10-15yr bucket',
+      'mndLabel', '15 Yr. Fixed',
+      'baseProductCode', NULL,
+      'rateAdjustment', 0,
+      'eligibilityBase', 'eligibility.base.conventionalFixed',
+      'agency', 'fnma',
+      'exactTermMonths', 180,
+      'armInitialFixedMonths', NULL,
+      'executionPaths', '["du","manual"]'::jsonb
+    ))),
+  ('FNMA10', 'draft', 'dev',
+    jsonb_strip_nulls(jsonb_build_object(
+      'name', 'Fannie Mae 10-Year Fixed',
+      'loanType', 'conventional',
+      'amortization', 'fixed',
+      'termMonths', 180,
+      'description', 'FNMA 10-year fixed riding the 15yr bucket curve',
+      'mndLabel', NULL,
+      'baseProductCode', 'FNMA15',
+      'rateAdjustment', -0.125,
+      'eligibilityBase', 'eligibility.base.conventionalFixed',
+      'agency', 'fnma',
+      'exactTermMonths', 120,
+      'armInitialFixedMonths', NULL,
+      'executionPaths', '["du","manual"]'::jsonb
+    ))),
+  ('FNMA5ARM', 'draft', 'dev',
+    jsonb_strip_nulls(jsonb_build_object(
+      'name', 'Fannie Mae 5/6mo SOFR ARM',
+      'loanType', 'conventional',
+      'amortization', 'arm',
+      'termMonths', 360,
+      'description', 'FNMA 5/6mo SOFR ARM',
+      'mndLabel', NULL,
+      'baseProductCode', 'FNMA7ARM',
+      'rateAdjustment', -0.375,
+      'eligibilityBase', 'eligibility.base.conventionalArm',
+      'agency', 'fnma',
+      'exactTermMonths', 360,
+      'armInitialFixedMonths', 60,
+      'executionPaths', '["du","manual"]'::jsonb
+    ))),
+  ('FNMA7ARM', 'draft', 'dev',
+    jsonb_strip_nulls(jsonb_build_object(
+      'name', 'Fannie Mae 7/6mo SOFR ARM',
+      'loanType', 'conventional',
+      'amortization', 'arm',
+      'termMonths', 360,
+      'description', 'FNMA 7/6mo SOFR ARM',
+      'mndLabel', '7/6 SOFR ARM',
+      'baseProductCode', NULL,
+      'rateAdjustment', 0,
+      'eligibilityBase', 'eligibility.base.conventionalArm',
+      'agency', 'fnma',
+      'exactTermMonths', 360,
+      'armInitialFixedMonths', 84,
+      'executionPaths', '["du","manual"]'::jsonb
+    ))),
+  ('FNMA10ARM', 'draft', 'dev',
+    jsonb_strip_nulls(jsonb_build_object(
+      'name', 'Fannie Mae 10/6mo SOFR ARM',
+      'loanType', 'conventional',
+      'amortization', 'arm',
+      'termMonths', 360,
+      'description', 'FNMA 10/6mo SOFR ARM',
+      'mndLabel', NULL,
+      'baseProductCode', 'FNMA7ARM',
+      'rateAdjustment', 0.0,
+      'eligibilityBase', 'eligibility.base.conventionalArm',
+      'agency', 'fnma',
+      'exactTermMonths', 360,
+      'armInitialFixedMonths', 120,
+      'executionPaths', '["du","manual"]'::jsonb
+    ))),
+  ('FHLMC30', 'draft', 'dev',
+    jsonb_strip_nulls(jsonb_build_object(
+      'name', 'Freddie Mac 30-Year Fixed',
+      'loanType', 'conventional',
+      'amortization', 'fixed',
+      'termMonths', 360,
+      'description', 'FHLMC conforming fixed, 21-30yr bucket',
+      'mndLabel', '30 Yr. Fixed',
+      'baseProductCode', NULL,
+      'rateAdjustment', 0,
+      'eligibilityBase', 'eligibility.base.conventionalFixed',
+      'agency', 'fhlmc',
+      'exactTermMonths', 360,
+      'armInitialFixedMonths', NULL,
+      'executionPaths', '["lpa","manual"]'::jsonb
+    ))),
+  ('FHLMC20', 'draft', 'dev',
+    jsonb_strip_nulls(jsonb_build_object(
+      'name', 'Freddie Mac 20-Year Fixed',
+      'loanType', 'conventional',
+      'amortization', 'fixed',
+      'termMonths', 360,
+      'description', 'FHLMC 20-year fixed riding the 30yr bucket curve',
+      'mndLabel', NULL,
+      'baseProductCode', 'FHLMC30',
+      'rateAdjustment', -0.125,
+      'eligibilityBase', 'eligibility.base.conventionalFixed',
+      'agency', 'fhlmc',
+      'exactTermMonths', 240,
+      'armInitialFixedMonths', NULL,
+      'executionPaths', '["lpa","manual"]'::jsonb
+    ))),
+  ('FHLMC15', 'draft', 'dev',
+    jsonb_strip_nulls(jsonb_build_object(
+      'name', 'Freddie Mac 15-Year Fixed',
+      'loanType', 'conventional',
+      'amortization', 'fixed',
+      'termMonths', 180,
+      'description', 'FHLMC conforming fixed, 10-15yr bucket',
+      'mndLabel', '15 Yr. Fixed',
+      'baseProductCode', NULL,
+      'rateAdjustment', 0,
+      'eligibilityBase', 'eligibility.base.conventionalFixed',
+      'agency', 'fhlmc',
+      'exactTermMonths', 180,
+      'armInitialFixedMonths', NULL,
+      'executionPaths', '["lpa","manual"]'::jsonb
+    ))),
+  ('FHLMC10', 'draft', 'dev',
+    jsonb_strip_nulls(jsonb_build_object(
+      'name', 'Freddie Mac 10-Year Fixed',
+      'loanType', 'conventional',
+      'amortization', 'fixed',
+      'termMonths', 180,
+      'description', 'FHLMC 10-year fixed riding the 15yr bucket curve',
+      'mndLabel', NULL,
+      'baseProductCode', 'FHLMC15',
+      'rateAdjustment', -0.125,
+      'eligibilityBase', 'eligibility.base.conventionalFixed',
+      'agency', 'fhlmc',
+      'exactTermMonths', 120,
+      'armInitialFixedMonths', NULL,
+      'executionPaths', '["lpa","manual"]'::jsonb
+    ))),
+  ('FHLMC5ARM', 'draft', 'dev',
+    jsonb_strip_nulls(jsonb_build_object(
+      'name', 'Freddie Mac 5/6mo SOFR ARM',
+      'loanType', 'conventional',
+      'amortization', 'arm',
+      'termMonths', 360,
+      'description', 'FHLMC 5/6mo SOFR ARM',
+      'mndLabel', NULL,
+      'baseProductCode', 'FHLMC7ARM',
+      'rateAdjustment', -0.375,
+      'eligibilityBase', 'eligibility.base.conventionalArm',
+      'agency', 'fhlmc',
+      'exactTermMonths', 360,
+      'armInitialFixedMonths', 60,
+      'executionPaths', '["lpa","manual"]'::jsonb
+    ))),
+  ('FHLMC7ARM', 'draft', 'dev',
+    jsonb_strip_nulls(jsonb_build_object(
+      'name', 'Freddie Mac 7/6mo SOFR ARM',
+      'loanType', 'conventional',
+      'amortization', 'arm',
+      'termMonths', 360,
+      'description', 'FHLMC 7/6mo SOFR ARM',
+      'mndLabel', '7/6 SOFR ARM',
+      'baseProductCode', NULL,
+      'rateAdjustment', 0,
+      'eligibilityBase', 'eligibility.base.conventionalArm',
+      'agency', 'fhlmc',
+      'exactTermMonths', 360,
+      'armInitialFixedMonths', 84,
+      'executionPaths', '["lpa","manual"]'::jsonb
+    ))),
+  ('FHLMC10ARM', 'draft', 'dev',
+    jsonb_strip_nulls(jsonb_build_object(
+      'name', 'Freddie Mac 10/6mo SOFR ARM',
+      'loanType', 'conventional',
+      'amortization', 'arm',
+      'termMonths', 360,
+      'description', 'FHLMC 10/6mo SOFR ARM',
+      'mndLabel', NULL,
+      'baseProductCode', 'FHLMC7ARM',
+      'rateAdjustment', 0.0,
+      'eligibilityBase', 'eligibility.base.conventionalArm',
+      'agency', 'fhlmc',
+      'exactTermMonths', 360,
+      'armInitialFixedMonths', 120,
+      'executionPaths', '["lpa","manual"]'::jsonb
+    ))),
+  ('FHA5ARM', 'draft', 'dev',
+    jsonb_strip_nulls(jsonb_build_object(
+      'name', 'FHA 5/1 ARM',
+      'loanType', 'fha',
+      'amortization', 'arm',
+      'termMonths', 360,
+      'description', 'FHA 5/1 adjustable-rate representative GNMA ARM curve',
+      'mndLabel', NULL,
+      'baseProductCode', 'FHA30',
+      'rateAdjustment', -0.375,
+      'eligibilityBase', 'eligibility.base.fha',
+      'agency', 'gnma-fha',
+      'exactTermMonths', 360,
+      'armInitialFixedMonths', 60,
+      'executionPaths', '["manual","streamline"]'::jsonb
+    ))),
+  ('VA15', 'draft', 'dev',
+    jsonb_strip_nulls(jsonb_build_object(
+      'name', 'VA 15-Year Fixed',
+      'loanType', 'va',
+      'amortization', 'fixed',
+      'termMonths', 180,
+      'description', 'VA-guaranteed fixed-rate, 15y — derived off VA30',
+      'mndLabel', NULL,
+      'baseProductCode', 'VA30',
+      'rateAdjustment', -0.25,
+      'eligibilityBase', 'eligibility.base.va',
+      'agency', 'gnma-va',
+      'exactTermMonths', 180,
+      'armInitialFixedMonths', NULL,
+      'executionPaths', '["manual","streamline"]'::jsonb
+    ))),
+  ('VA5ARM', 'draft', 'dev',
+    jsonb_strip_nulls(jsonb_build_object(
+      'name', 'VA 5/1 ARM',
+      'loanType', 'va',
+      'amortization', 'arm',
+      'termMonths', 360,
+      'description', 'VA 5/1 adjustable-rate representative GNMA ARM curve',
+      'mndLabel', NULL,
+      'baseProductCode', 'VA30',
+      'rateAdjustment', -0.375,
+      'eligibilityBase', 'eligibility.base.va',
+      'agency', 'gnma-va',
+      'exactTermMonths', 360,
+      'armInitialFixedMonths', 60,
+      'executionPaths', '["manual","streamline"]'::jsonb
+    ))),
+  ('USDA30', 'draft', 'dev',
+    jsonb_strip_nulls(jsonb_build_object(
+      'name', 'USDA 30-Year Fixed',
+      'loanType', 'usda',
+      'amortization', 'fixed',
+      'termMonths', 360,
+      'description', 'USDA Section 502 Guaranteed fixed-rate, 30y',
+      'mndLabel', '30 Yr. FHA',
+      'baseProductCode', NULL,
+      'rateAdjustment', 0,
+      'eligibilityBase', 'eligibility.base.usda',
+      'agency', 'gnma-usda',
+      'exactTermMonths', 360,
+      'armInitialFixedMonths', NULL,
+      'executionPaths', '["manual","streamline"]'::jsonb
+    )))
+ON CONFLICT (key) WHERE status = 'draft' DO UPDATE SET
+  spec = EXCLUDED.spec,
+  updated_at = now();
 
 -- Seed-order normalization: migration 0017 runs before 001_demo.sql on fresh
 -- databases, so the original demo rows arrive with the column default. The
 -- legacy CONV/JUMBO rows remain non-agency regression fixtures; government
 -- rows are part of the real agency catalog.
-UPDATE products SET agency='non-agency' WHERE code IN ('CONV30','CONV15','CONV75ARM','JUMBO30');
-UPDATE products SET catalog_lane='test' WHERE code IN ('CONV30','CONV15','CONV75ARM');
-UPDATE products SET agency='gnma-fha' WHERE code IN ('FHA30','FHA15');
-UPDATE products SET agency='gnma-va' WHERE code='VA30';
+UPDATE product_versions SET spec = jsonb_set(spec, '{agency}', to_jsonb('non-agency'::text)), updated_at = now()
+WHERE status = 'draft' AND env = 'dev' AND key IN ('CONV30','CONV15','CONV75ARM','JUMBO30');
+UPDATE product_versions SET spec = jsonb_set(spec, '{catalogLane}', to_jsonb('test'::text)), updated_at = now()
+WHERE status = 'draft' AND env = 'dev' AND key IN ('CONV30','CONV15','CONV75ARM');
+UPDATE product_versions SET spec = jsonb_set(spec, '{agency}', to_jsonb('gnma-fha'::text)), updated_at = now()
+WHERE status = 'draft' AND env = 'dev' AND key IN ('FHA30','FHA15');
+UPDATE product_versions SET spec = jsonb_set(spec, '{agency}', to_jsonb('gnma-va'::text)), updated_at = now()
+WHERE status = 'draft' AND env = 'dev' AND key = 'VA30';
 
 -- Seeded rows can predate the search-dimension columns. Fresh databases insert
 -- them after migration 0022, so backfill missing catalog metadata here rather
 -- than relying on migration-time rows that do not yet exist. The WHERE list is
 -- deliberate: test-lane fixtures are outside the source-controlled catalog.
-UPDATE products
-SET exact_term_months = COALESCE(exact_term_months, term_months),
-    arm_initial_fixed_months = CASE
-      WHEN code = 'CONV75ARM' THEN COALESCE(arm_initial_fixed_months, 84)
-      ELSE arm_initial_fixed_months
-    END,
-    execution_paths = CASE
-      WHEN execution_paths <> '[]'::jsonb THEN execution_paths
-      WHEN agency = 'fnma' THEN '["du", "manual"]'::jsonb
-      WHEN agency = 'fhlmc' THEN '["lpa", "manual"]'::jsonb
-      WHEN agency IN ('gnma-fha', 'gnma-va', 'gnma-usda') THEN '["manual", "streamline"]'::jsonb
+UPDATE product_versions
+SET spec = jsonb_set(spec, '{exactTermMonths}', spec->'termMonths'), updated_at = now()
+WHERE status = 'draft' AND env = 'dev' AND key IN ('CONV30','CONV15','CONV75ARM','FHA30','FHA15','VA30','JUMBO30',
+  'FNMA30','FNMA20','FNMA15','FNMA10','FNMA5ARM','FNMA7ARM','FNMA10ARM',
+  'FHLMC30','FHLMC20','FHLMC15','FHLMC10','FHLMC5ARM','FHLMC7ARM','FHLMC10ARM',
+  'FHA5ARM','VA15','VA5ARM','USDA30')
+  AND spec->'exactTermMonths' IS NULL;
+
+UPDATE product_versions
+SET spec = jsonb_set(spec, '{armInitialFixedMonths}', '84'::jsonb), updated_at = now()
+WHERE status = 'draft' AND env = 'dev' AND key IN ('CONV30','CONV15','CONV75ARM','FHA30','FHA15','VA30','JUMBO30',
+  'FNMA30','FNMA20','FNMA15','FNMA10','FNMA5ARM','FNMA7ARM','FNMA10ARM',
+  'FHLMC30','FHLMC20','FHLMC15','FHLMC10','FHLMC5ARM','FHLMC7ARM','FHLMC10ARM',
+  'FHA5ARM','VA15','VA5ARM','USDA30')
+  AND key = 'CONV75ARM' AND spec->'armInitialFixedMonths' IS NULL;
+
+UPDATE product_versions
+SET spec = jsonb_set(spec, '{executionPaths}', (CASE
+      WHEN spec->>'agency' = 'fnma' THEN '["du", "manual"]'::jsonb
+      WHEN spec->>'agency' = 'fhlmc' THEN '["lpa", "manual"]'::jsonb
+      WHEN spec->>'agency' IN ('gnma-fha', 'gnma-va', 'gnma-usda') THEN '["manual", "streamline"]'::jsonb
       ELSE '["manual"]'::jsonb
-    END,
-    product_family = CASE
-      WHEN product_family <> 'unclassified' THEN product_family
-      WHEN code LIKE 'JUMBO%' THEN 'jumbo'
-      WHEN agency IN ('fnma', 'fhlmc') THEN 'conforming'
-      WHEN agency = 'gnma-fha' THEN 'fha'
-      WHEN agency = 'gnma-va' THEN 'va'
-      WHEN agency = 'gnma-usda' THEN 'usda'
+    END)), updated_at = now()
+WHERE status = 'draft' AND env = 'dev' AND key IN ('CONV30','CONV15','CONV75ARM','FHA30','FHA15','VA30','JUMBO30',
+  'FNMA30','FNMA20','FNMA15','FNMA10','FNMA5ARM','FNMA7ARM','FNMA10ARM',
+  'FHLMC30','FHLMC20','FHLMC15','FHLMC10','FHLMC5ARM','FHLMC7ARM','FHLMC10ARM',
+  'FHA5ARM','VA15','VA5ARM','USDA30')
+  AND spec->'executionPaths' IS NULL;
+
+UPDATE product_versions
+SET spec = jsonb_set(spec, '{productFamily}', to_jsonb((CASE
+      WHEN key LIKE 'JUMBO%' THEN 'jumbo'
+      WHEN spec->>'agency' IN ('fnma', 'fhlmc') THEN 'conforming'
+      WHEN spec->>'agency' = 'gnma-fha' THEN 'fha'
+      WHEN spec->>'agency' = 'gnma-va' THEN 'va'
+      WHEN spec->>'agency' = 'gnma-usda' THEN 'usda'
       ELSE 'non-agency'
-    END,
-    investor = COALESCE(investor, CASE agency
+    END)::text)), updated_at = now()
+WHERE status = 'draft' AND env = 'dev' AND key IN ('CONV30','CONV15','CONV75ARM','FHA30','FHA15','VA30','JUMBO30',
+  'FNMA30','FNMA20','FNMA15','FNMA10','FNMA5ARM','FNMA7ARM','FNMA10ARM',
+  'FHLMC30','FHLMC20','FHLMC15','FHLMC10','FHLMC5ARM','FHLMC7ARM','FHLMC10ARM',
+  'FHA5ARM','VA15','VA5ARM','USDA30')
+  AND (spec->>'productFamily' IS NULL OR spec->>'productFamily' = 'unclassified');
+
+UPDATE product_versions
+SET spec = jsonb_set(spec, '{investor}', to_jsonb((CASE spec->>'agency'
       WHEN 'fnma' THEN 'fannie-mae'
       WHEN 'fhlmc' THEN 'freddie-mac'
       WHEN 'gnma-fha' THEN 'gnma'
       WHEN 'gnma-va' THEN 'gnma'
       WHEN 'gnma-usda' THEN 'gnma'
-      ELSE NULL
-    END),
-    arm_index = CASE
-      WHEN amortization = 'arm' THEN COALESCE(arm_index, 'SOFR')
-      ELSE arm_index
-    END
-WHERE code IN (
-  'CONV30','CONV15','CONV75ARM','FHA30','FHA15','VA30','JUMBO30',
+    END)::text)), updated_at = now()
+WHERE status = 'draft' AND env = 'dev' AND key IN ('CONV30','CONV15','CONV75ARM','FHA30','FHA15','VA30','JUMBO30',
   'FNMA30','FNMA20','FNMA15','FNMA10','FNMA5ARM','FNMA7ARM','FNMA10ARM',
   'FHLMC30','FHLMC20','FHLMC15','FHLMC10','FHLMC5ARM','FHLMC7ARM','FHLMC10ARM',
-  'FHA5ARM','VA15','VA5ARM','USDA30'
-);
+  'FHA5ARM','VA15','VA5ARM','USDA30')
+  AND spec->'investor' IS NULL
+  AND spec->>'agency' IN ('fnma', 'fhlmc', 'gnma-fha', 'gnma-va', 'gnma-usda');
+
+UPDATE product_versions
+SET spec = jsonb_set(spec, '{armIndex}', to_jsonb('SOFR'::text)), updated_at = now()
+WHERE status = 'draft' AND env = 'dev' AND key IN ('CONV30','CONV15','CONV75ARM','FHA30','FHA15','VA30','JUMBO30',
+  'FNMA30','FNMA20','FNMA15','FNMA10','FNMA5ARM','FNMA7ARM','FNMA10ARM',
+  'FHLMC30','FHLMC20','FHLMC15','FHLMC10','FHLMC5ARM','FHLMC7ARM','FHLMC10ARM',
+  'FHA5ARM','VA15','VA5ARM','USDA30')
+  AND spec->>'amortization' = 'arm' AND spec->'armIndex' IS NULL;
 
 -- The legacy demo high-balance overlay predates agency-scoped mandatory
 -- features. Keep it as a non-agency regression fixture so it does not layer a
@@ -175,7 +493,9 @@ ON CONFLICT (key) WHERE status='draft' DO UPDATE SET spec=EXCLUDED.spec,updated_
 -- (par 6.500, margin 1.000, MPE-397 default curve); the MND importer
 -- replaces them with live index-anchored ladders when run.
 INSERT INTO rate_sheets (key,status,spec)
-SELECT code,'draft','{"rates":[5.0,5.125,5.25,5.375,5.5,5.625,5.75,5.875,6.0,6.125,6.25,6.375,6.5,6.625,6.75,6.875,7.0,7.125,7.25,7.375,7.5,7.625,7.75,7.875,8.0],"lockTerms":[15,30,45,60],"prices":{"5:15":93.075,"5:30":92.95,"5:45":92.825,"5:60":92.7,"5.125:15":93.625,"5.125:30":93.5,"5.125:45":93.375,"5.125:60":93.25,"5.25:15":94.175,"5.25:30":94.05,"5.25:45":93.925,"5.25:60":93.8,"5.375:15":94.725,"5.375:30":94.6,"5.375:45":94.475,"5.375:60":94.35,"5.5:15":95.275,"5.5:30":95.15,"5.5:45":95.025,"5.5:60":94.9,"5.625:15":95.825,"5.625:30":95.7,"5.625:45":95.575,"5.625:60":95.45,"5.75:15":96.325,"5.75:30":96.2,"5.75:45":96.075,"5.75:60":95.95,"5.875:15":96.825,"5.875:30":96.7,"5.875:45":96.575,"5.875:60":96.45,"6:15":97.325,"6:30":97.2,"6:45":97.075,"6:60":96.95,"6.125:15":97.825,"6.125:30":97.7,"6.125:45":97.575,"6.125:60":97.45,"6.25:15":98.275,"6.25:30":98.15,"6.25:45":98.025,"6.25:60":97.9,"6.375:15":98.725,"6.375:30":98.6,"6.375:45":98.475,"6.375:60":98.35,"6.5:15":99.125,"6.5:30":99.0,"6.5:45":98.875,"6.5:60":98.75,"6.625:15":99.45,"6.625:30":99.325,"6.625:45":99.2,"6.625:60":99.075,"6.75:15":99.725,"6.75:30":99.6,"6.75:45":99.475,"6.75:60":99.35,"6.875:15":99.975,"6.875:30":99.85,"6.875:45":99.725,"6.875:60":99.6,"7:15":100.2,"7:30":100.075,"7:45":99.95,"7:60":99.825,"7.125:15":100.4,"7.125:30":100.275,"7.125:45":100.15,"7.125:60":100.025,"7.25:15":100.575,"7.25:30":100.45,"7.25:45":100.325,"7.25:60":100.2,"7.375:15":100.725,"7.375:30":100.6,"7.375:45":100.475,"7.375:60":100.35,"7.5:15":100.85,"7.5:30":100.725,"7.5:45":100.6,"7.5:60":100.475,"7.625:15":100.95,"7.625:30":100.825,"7.625:45":100.7,"7.625:60":100.575,"7.75:15":101.05,"7.75:30":100.925,"7.75:45":100.8,"7.75:60":100.675,"7.875:15":101.15,"7.875:30":101.025,"7.875:45":100.9,"7.875:60":100.775,"8:15":101.25,"8:30":101.125,"8:45":101.0,"8:60":100.875}}'::jsonb
-FROM products
-WHERE catalog_lane = 'live' AND agency <> 'non-agency'
+SELECT key,'draft','{"rates":[5.0,5.125,5.25,5.375,5.5,5.625,5.75,5.875,6.0,6.125,6.25,6.375,6.5,6.625,6.75,6.875,7.0,7.125,7.25,7.375,7.5,7.625,7.75,7.875,8.0],"lockTerms":[15,30,45,60],"prices":{"5:15":93.075,"5:30":92.95,"5:45":92.825,"5:60":92.7,"5.125:15":93.625,"5.125:30":93.5,"5.125:45":93.375,"5.125:60":93.25,"5.25:15":94.175,"5.25:30":94.05,"5.25:45":93.925,"5.25:60":93.8,"5.375:15":94.725,"5.375:30":94.6,"5.375:45":94.475,"5.375:60":94.35,"5.5:15":95.275,"5.5:30":95.15,"5.5:45":95.025,"5.5:60":94.9,"5.625:15":95.825,"5.625:30":95.7,"5.625:45":95.575,"5.625:60":95.45,"5.75:15":96.325,"5.75:30":96.2,"5.75:45":96.075,"5.75:60":95.95,"5.875:15":96.825,"5.875:30":96.7,"5.875:45":96.575,"5.875:60":96.45,"6:15":97.325,"6:30":97.2,"6:45":97.075,"6:60":96.95,"6.125:15":97.825,"6.125:30":97.7,"6.125:45":97.575,"6.125:60":97.45,"6.25:15":98.275,"6.25:30":98.15,"6.25:45":98.025,"6.25:60":97.9,"6.375:15":98.725,"6.375:30":98.6,"6.375:45":98.475,"6.375:60":98.35,"6.5:15":99.125,"6.5:30":99.0,"6.5:45":98.875,"6.5:60":98.75,"6.625:15":99.45,"6.625:30":99.325,"6.625:45":99.2,"6.625:60":99.075,"6.75:15":99.725,"6.75:30":99.6,"6.75:45":99.475,"6.75:60":99.35,"6.875:15":99.975,"6.875:30":99.85,"6.875:45":99.725,"6.875:60":99.6,"7:15":100.2,"7:30":100.075,"7:45":99.95,"7:60":99.825,"7.125:15":100.4,"7.125:30":100.275,"7.125:45":100.15,"7.125:60":100.025,"7.25:15":100.575,"7.25:30":100.45,"7.25:45":100.325,"7.25:60":100.2,"7.375:15":100.725,"7.375:30":100.6,"7.375:45":100.475,"7.375:60":100.35,"7.5:15":100.85,"7.5:30":100.725,"7.5:45":100.6,"7.5:60":100.475,"7.625:15":100.95,"7.625:30":100.825,"7.625:45":100.7,"7.625:60":100.575,"7.75:15":101.05,"7.75:30":100.925,"7.75:45":100.8,"7.75:60":100.675,"7.875:15":101.15,"7.875:30":101.025,"7.875:45":100.9,"7.875:60":100.775,"8:15":101.25,"8:30":101.125,"8:45":101.0,"8:60":100.875}}'::jsonb
+FROM product_versions
+WHERE status = 'draft' AND env = 'dev'
+  AND COALESCE(spec->>'catalogLane', 'live') = 'live'
+  AND COALESCE(spec->>'agency', 'non-agency') <> 'non-agency'
 ON CONFLICT (key) WHERE status='draft' DO UPDATE SET spec=EXCLUDED.spec,updated_at=now();

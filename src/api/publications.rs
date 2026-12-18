@@ -24,6 +24,7 @@ pub async fn list(State(state): State<AppState>) -> Result<Json<Value>, AppError
             i64,
             i64,
             i64,
+            i64,
         ),
     >(
         "SELECT p.id, p.label, p.status, p.published_at, p.env,
@@ -31,7 +32,8 @@ pub async fn list(State(state): State<AppState>) -> Result<Json<Value>, AppError
                 (SELECT count(*) FROM expressions e WHERE e.publication_id = p.id),
                 (SELECT count(*) FROM matrices m WHERE m.publication_id = p.id),
                 (SELECT count(*) FROM rate_sheets s WHERE s.publication_id = p.id),
-                (SELECT count(*) FROM programs pr WHERE pr.publication_id = p.id)
+                (SELECT count(*) FROM programs pr WHERE pr.publication_id = p.id),
+                (SELECT count(*) FROM product_versions pv WHERE pv.publication_id = p.id)
          FROM publications p ORDER BY p.published_at DESC",
     )
     .fetch_all(&state.pool)
@@ -50,6 +52,7 @@ pub async fn list(State(state): State<AppState>) -> Result<Json<Value>, AppError
                 matrix_count,
                 rate_sheet_count,
                 program_count,
+                product_count,
             )| {
                 json!({
                     "id": id,
@@ -62,6 +65,7 @@ pub async fn list(State(state): State<AppState>) -> Result<Json<Value>, AppError
                     "matrixCount": matrix_count,
                     "rateSheetCount": rate_sheet_count,
                     "programCount": program_count,
+                    "productCount": product_count,
                 })
             },
         )
@@ -108,6 +112,12 @@ pub async fn get(
             .bind(id)
             .fetch_all(&state.pool)
             .await?;
+    let products: Vec<String> = sqlx::query_scalar(
+        "SELECT key FROM product_versions WHERE publication_id = $1 ORDER BY key",
+    )
+    .bind(id)
+    .fetch_all(&state.pool)
+    .await?;
 
     // The stamped key set is also the diff vs the prior publication — publish
     // only stamps drafts whose content changed.
@@ -122,6 +132,7 @@ pub async fn get(
         "matrices": matrices,
         "rateSheets": rate_sheets,
         "programs": programs,
+        "products": products,
     })))
 }
 

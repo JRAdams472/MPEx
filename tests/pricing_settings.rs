@@ -74,14 +74,24 @@ async fn call(
 /// Deterministic product for margin tests.
 async fn seed_product(pool: &PgPool) {
     sqlx::query(
-        "INSERT INTO products (code, name, loan_type, amortization, term_months, description, catalog_lane)
-         VALUES ('MARGINTEST', 'Margin test product', 'conventional', 'fixed', 360, '', 'test')
-         ON CONFLICT (code) DO NOTHING",
+        "WITH reg AS (
+             INSERT INTO products (code) VALUES ('MARGINTEST') ON CONFLICT (code) DO NOTHING RETURNING id
+         )
+         INSERT INTO product_versions (key, status, env, spec)
+         VALUES ('MARGINTEST', 'draft', 'dev', jsonb_strip_nulls(jsonb_build_object(
+             'name', 'Margin test product',
+             'loanType', 'conventional',
+             'amortization', 'fixed',
+             'termMonths', 360,
+             'description', '',
+             'catalogLane', 'test'
+         )))
+         ON CONFLICT (key) WHERE status = 'draft' DO UPDATE SET spec = EXCLUDED.spec, updated_at = now()",
     )
     .execute(pool)
     .await
     .unwrap();
-    sqlx::query("UPDATE products SET margin = NULL WHERE code = 'MARGINTEST'")
+    sqlx::query("UPDATE product_versions SET spec = spec - 'margin' WHERE key = 'MARGINTEST' AND status = 'draft'")
         .execute(pool)
         .await
         .unwrap();

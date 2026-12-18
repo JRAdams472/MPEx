@@ -72,4 +72,30 @@ describe("ProductsPage catalog lanes", () => {
     expect(screen.getByText("test")).toBeInTheDocument();
     expect(screen.getByText("CONV30")).toBeInTheDocument();
   });
+
+  it("renders lifecycle chips from the versioned catalog metadata", async () => {
+    global.fetch = jest.fn(() =>
+      Promise.resolve({
+        ok: true,
+        status: 200,
+        json: async () => ({
+          products: [
+            product({ code: "FNMA30", status: "published", hasPublished: true }),
+            product({ code: "EDITED30", status: "draft", hasPublished: true }),
+            product({ code: "NEWDRAFT", status: "draft", hasPublished: false }),
+          ],
+        }),
+      } as Response),
+    ) as unknown as typeof fetch;
+
+    renderPage();
+
+    expect(await screen.findByText("Lifecycle")).toBeInTheDocument();
+    // Row content is async — await a row anchor before asserting chip labels.
+    expect(await screen.findByText("EDITED30")).toBeInTheDocument();
+    expect(screen.getByText("published")).toBeInTheDocument();
+    expect(screen.getByText("draft (edited)")).toBeInTheDocument();
+    // The fresh draft renders the plain "draft" label.
+    expect(screen.getByText("draft")).toBeInTheDocument();
+  });
 });

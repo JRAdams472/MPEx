@@ -132,10 +132,12 @@ because they fell outside the shifted ladder. `product.rate_config.put` rows
 audit per-product rate-source changes, while `pricing_settings.put` and
 `product.margin.put` audit global/per-product lender-margin changes.
 `product.create`/`product.update`/`product.deactivate` rows audit governed
-catalog writes (MPE-449): products are mutable catalog state rather than
-immutable artifacts, so the chain is their governance record — update rows
-carry scalar-safe before/after evidence per changed field, and there is no
-hard-delete path (deactivation preserves the row and its history). The
+catalog writes (MPE-449/MPE-450): products are immutable versioned artifacts
+(see `docs/rules-versioning.md`), so the audit chain governs the draft working
+copy — update rows carry scalar-safe before/after evidence per changed field,
+publish/promotion rows record immutable stamps, and there is no hard-delete
+path (deactivation is itself a versioned spec change, preserving full
+history). The
 daily scheduler (`RATE_INDEX_DAILY_AT=HH:MM` UTC, unset = off) runs the same
 path under the `rate-index-scheduler` synthetic actor — scheduled failures
 log and never crash the API.

@@ -185,7 +185,7 @@ struct SearchProductRow {
     exact_term_months: Option<i32>,
     arm_initial_fixed_months: Option<i32>,
     agency: String,
-    execution_paths: Value,
+    execution_paths: Vec<String>,
     product_family: String,
     investor: Option<String>,
     arm_index: Option<String>,
@@ -206,19 +206,40 @@ impl SearchProductRow {
     }
 
     fn paths(&self) -> Vec<String> {
-        let mut paths: Vec<String> = self
-            .execution_paths
-            .as_array()
-            .map(|items| {
-                items
-                    .iter()
-                    .filter_map(Value::as_str)
-                    .map(str::to_string)
-                    .collect()
-            })
-            .unwrap_or_default();
+        let mut paths = self.execution_paths.clone();
         paths.dedup();
         paths
+    }
+
+    fn from_meta(
+        meta: &crate::rules::snapshot::ProductMeta,
+        investor: Option<&(String, String, String)>,
+    ) -> Self {
+        let spec = &meta.spec;
+        Self {
+            code: meta.key.clone(),
+            name: spec.name.clone(),
+            eligibility_base: spec.eligibility_base.clone(),
+            amortization: spec.amortization.clone(),
+            loan_type: spec.loan_type.clone(),
+            term_months: spec.term_months,
+            exact_term_months: spec.exact_term_months,
+            arm_initial_fixed_months: spec.arm_initial_fixed_months,
+            agency: spec.agency.clone(),
+            execution_paths: spec.execution_paths.clone(),
+            product_family: spec.product_family.clone(),
+            investor: spec.investor.clone(),
+            arm_index: spec.arm_index.clone(),
+            arm_margin: spec.arm_margin,
+            arm_cap_family: spec.arm_cap_family.clone(),
+            interest_only: spec.interest_only.clone(),
+            catalog_lane: spec.catalog_lane.clone(),
+            prevalidation: spec.prevalidation.clone(),
+            rate_sheet_key: spec.rate_sheet_key.clone(),
+            investor_kind: investor.map(|(kind, _, _)| kind.clone()),
+            investor_content_class: investor.map(|(_, class, _)| class.clone()),
+            investor_owner: investor.map(|(_, _, owner)| owner.clone()),
+        }
     }
 }
 
@@ -590,17 +611,29 @@ pub async fn evaluate_product_search(
     }
 
     let (common_facts, implicit) = normalize_common_facts(&req.common_facts)?;
-    let products: Vec<SearchProductRow> = sqlx::query_as(
-        "SELECT p.code, p.name, p.eligibility_base, p.amortization, p.loan_type, p.term_months,
-                p.exact_term_months, p.arm_initial_fixed_months, p.agency, p.execution_paths,
-                p.product_family, p.investor, p.arm_index, p.arm_margin, p.arm_cap_family, p.interest_only,
-                p.catalog_lane, p.prevalidation, p.rate_sheet_key, i.kind AS investor_kind, i.content_class AS investor_content_class, i.owner AS investor_owner
-         FROM products p
-         LEFT JOIN investors i ON i.code = p.investor
-         WHERE p.active ORDER BY p.code",
-    )
-    .fetch_all(pool)
-    .await?;
+    // The product catalog resolves through the snapshot — the same versioned
+    // publication as every other evaluation input (MPE-450). Only the active
+    // disposition enters candidate expansion; investor metadata is unversioned
+    // catalog data and joins per request exactly as it did before versioning.
+    let investor_rows: Vec<(String, String, String, String)> =
+        sqlx::query_as("SELECT code, kind, content_class, owner FROM investors")
+            .fetch_all(pool)
+            .await?;
+    let investors: std::collections::HashMap<String, (String, String, String)> = investor_rows
+        .into_iter()
+        .map(|(code, kind, content_class, owner)| (code, (kind, content_class, owner)))
+        .collect();
+    let products: Vec<SearchProductRow> = snapshot
+        .products
+        .iter()
+        .filter(|meta| meta.spec.active)
+        .map(|meta| {
+            SearchProductRow::from_meta(
+                meta,
+                investors.get(meta.spec.investor.as_deref().unwrap_or("")),
+            )
+        })
+        .collect();
     let mut product_prevalidation = BTreeMap::new();
     for product in &products {
         let parsed = product

@@ -6,27 +6,111 @@
 -- Rate-source columns mirror the migration's mapping: `mnd_label` = MND index base
 -- product, `base_product_code`+`rate_adjustment` = derived (FHA15 demos
 -- this), neither = manual sheet.
-INSERT INTO products (code, name, loan_type, amortization, term_months, description,
-                      mnd_label, base_product_code, rate_adjustment, eligibility_base, catalog_lane)
-VALUES
-  ('CONV30',  'Conventional 30-Year Fixed', 'conventional', 'fixed', 360, 'Conforming conventional fixed-rate, 30y', '30 Yr. Fixed', NULL, 0, 'eligibility.base.conventionalFixed', 'test'),
-  ('CONV15',  'Conventional 15-Year Fixed', 'conventional', 'fixed', 180, 'Conforming conventional fixed-rate, 15y', '15 Yr. Fixed', NULL, 0, 'eligibility.base.conventionalFixed', 'test'),
-  ('CONV75ARM','Conventional 7/6 ARM',      'conventional', 'arm',   360, 'Conforming conventional ARM, 7y fixed then 6mo adj', '7/6 SOFR ARM', NULL, 0, 'eligibility.base.conventionalArm', 'test'),
-  ('FHA30',   'FHA 30-Year Fixed',          'fha',          'fixed', 360, 'FHA-insured fixed-rate, 30y', '30 Yr. FHA', NULL, 0, 'eligibility.base.fha', 'live'),
-  ('JUMBO30', 'Jumbo 30-Year Fixed',        'jumbo',        'fixed', 360, 'Non-conforming jumbo fixed-rate, 30y', '30 Yr. Jumbo', NULL, 0, 'eligibility.base.jumbo', 'test'),
-  ('VA30',    'VA 30-Year Fixed',           'va',           'fixed', 360, 'VA-guaranteed fixed-rate, 30y', '30 Yr. VA', NULL, 0, 'eligibility.base.va', 'live'),
-  ('FHA15',   'FHA 15-Year Fixed',          'fha',          'fixed', 180, 'FHA-insured fixed-rate, 15y — derived off FHA30', NULL, 'FHA30', -0.25, 'eligibility.base.fha', 'live')
-ON CONFLICT (code) DO UPDATE SET
-  name = EXCLUDED.name,
-  loan_type = EXCLUDED.loan_type,
-  amortization = EXCLUDED.amortization,
-  term_months = EXCLUDED.term_months,
-  description = EXCLUDED.description,
-  mnd_label = EXCLUDED.mnd_label,
-  base_product_code = EXCLUDED.base_product_code,
-  rate_adjustment = EXCLUDED.rate_adjustment,
-  eligibility_base = EXCLUDED.eligibility_base,
-  catalog_lane = EXCLUDED.catalog_lane;
+INSERT INTO products (code) VALUES
+  ('CONV30'),
+  ('CONV15'),
+  ('CONV75ARM'),
+  ('FHA30'),
+  ('JUMBO30'),
+  ('VA30'),
+  ('FHA15')
+ON CONFLICT (code) DO NOTHING;
+
+INSERT INTO product_versions (key, status, env, spec) VALUES
+  ('CONV30', 'draft', 'dev',
+    jsonb_strip_nulls(jsonb_build_object(
+      'name', 'Conventional 30-Year Fixed',
+      'loanType', 'conventional',
+      'amortization', 'fixed',
+      'termMonths', 360,
+      'description', 'Conforming conventional fixed-rate, 30y',
+      'mndLabel', '30 Yr. Fixed',
+      'baseProductCode', NULL,
+      'rateAdjustment', 0,
+      'eligibilityBase', 'eligibility.base.conventionalFixed',
+      'catalogLane', 'test'
+    ))),
+  ('CONV15', 'draft', 'dev',
+    jsonb_strip_nulls(jsonb_build_object(
+      'name', 'Conventional 15-Year Fixed',
+      'loanType', 'conventional',
+      'amortization', 'fixed',
+      'termMonths', 180,
+      'description', 'Conforming conventional fixed-rate, 15y',
+      'mndLabel', '15 Yr. Fixed',
+      'baseProductCode', NULL,
+      'rateAdjustment', 0,
+      'eligibilityBase', 'eligibility.base.conventionalFixed',
+      'catalogLane', 'test'
+    ))),
+  ('CONV75ARM', 'draft', 'dev',
+    jsonb_strip_nulls(jsonb_build_object(
+      'name', 'Conventional 7/6 ARM',
+      'loanType', 'conventional',
+      'amortization', 'arm',
+      'termMonths', 360,
+      'description', 'Conforming conventional ARM, 7y fixed then 6mo adj',
+      'mndLabel', '7/6 SOFR ARM',
+      'baseProductCode', NULL,
+      'rateAdjustment', 0,
+      'eligibilityBase', 'eligibility.base.conventionalArm',
+      'catalogLane', 'test'
+    ))),
+  ('FHA30', 'draft', 'dev',
+    jsonb_strip_nulls(jsonb_build_object(
+      'name', 'FHA 30-Year Fixed',
+      'loanType', 'fha',
+      'amortization', 'fixed',
+      'termMonths', 360,
+      'description', 'FHA-insured fixed-rate, 30y',
+      'mndLabel', '30 Yr. FHA',
+      'baseProductCode', NULL,
+      'rateAdjustment', 0,
+      'eligibilityBase', 'eligibility.base.fha',
+      'catalogLane', 'live'
+    ))),
+  ('JUMBO30', 'draft', 'dev',
+    jsonb_strip_nulls(jsonb_build_object(
+      'name', 'Jumbo 30-Year Fixed',
+      'loanType', 'jumbo',
+      'amortization', 'fixed',
+      'termMonths', 360,
+      'description', 'Non-conforming jumbo fixed-rate, 30y',
+      'mndLabel', '30 Yr. Jumbo',
+      'baseProductCode', NULL,
+      'rateAdjustment', 0,
+      'eligibilityBase', 'eligibility.base.jumbo',
+      'catalogLane', 'test'
+    ))),
+  ('VA30', 'draft', 'dev',
+    jsonb_strip_nulls(jsonb_build_object(
+      'name', 'VA 30-Year Fixed',
+      'loanType', 'va',
+      'amortization', 'fixed',
+      'termMonths', 360,
+      'description', 'VA-guaranteed fixed-rate, 30y',
+      'mndLabel', '30 Yr. VA',
+      'baseProductCode', NULL,
+      'rateAdjustment', 0,
+      'eligibilityBase', 'eligibility.base.va',
+      'catalogLane', 'live'
+    ))),
+  ('FHA15', 'draft', 'dev',
+    jsonb_strip_nulls(jsonb_build_object(
+      'name', 'FHA 15-Year Fixed',
+      'loanType', 'fha',
+      'amortization', 'fixed',
+      'termMonths', 180,
+      'description', 'FHA-insured fixed-rate, 15y — derived off FHA30',
+      'mndLabel', NULL,
+      'baseProductCode', 'FHA30',
+      'rateAdjustment', -0.25,
+      'eligibilityBase', 'eligibility.base.fha',
+      'catalogLane', 'live'
+    )))
+ON CONFLICT (key) WHERE status = 'draft' DO UPDATE SET
+  spec = EXCLUDED.spec,
+  updated_at = now();
 
 -- Eligibility composition (MPE-343): shared base decisions
 -- (eligibility.base.<group>) carry the group's fail conditions with

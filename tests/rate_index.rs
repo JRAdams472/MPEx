@@ -103,13 +103,22 @@ async fn seed_products(pool: &PgPool) {
         ("MANUALX", "Manual product", None, None, 0.0),
     ] {
         sqlx::query(
-            "INSERT INTO products (code, name, loan_type, amortization, term_months,
-                                   description, mnd_label, base_product_code, rate_adjustment, catalog_lane)
-             VALUES ($1, $2, 'conventional', 'fixed', 360, '', $3, $4, $5, 'test')
-             ON CONFLICT (code) DO UPDATE
-               SET mnd_label = EXCLUDED.mnd_label,
-                   base_product_code = EXCLUDED.base_product_code,
-                   rate_adjustment = EXCLUDED.rate_adjustment",
+            "WITH reg AS (
+             INSERT INTO products (code) VALUES ($1) ON CONFLICT (code) DO NOTHING RETURNING id
+         )
+         INSERT INTO product_versions (key, status, env, spec)
+         VALUES ($1, 'draft', 'dev', jsonb_strip_nulls(jsonb_build_object(
+             'name', $2,
+             'loanType', 'conventional',
+             'amortization', 'fixed',
+             'termMonths', 360,
+             'description', '',
+             'mndLabel', $3,
+             'baseProductCode', $4,
+             'rateAdjustment', $5,
+             'catalogLane', 'test'
+         )))
+         ON CONFLICT (key) WHERE status = 'draft' DO UPDATE SET spec = EXCLUDED.spec, updated_at = now()",
         )
         .bind(code)
         .bind(name)
@@ -545,11 +554,20 @@ async fn overrides_survive_reimport_at_delta() {
     // Dedicated product on the same index label — resolve() doesn't mind
     // shared labels, and no other test touches this sheet.
     sqlx::query(
-        "INSERT INTO products (code, name, loan_type, amortization, term_months,
-                               description, mnd_label, catalog_lane)
-         VALUES ('OVRT30', 'Override test 30', 'conventional', 'fixed', 360, '', '30 Yr. Fixed', 'test')
-         ON CONFLICT (code) DO UPDATE SET mnd_label = EXCLUDED.mnd_label,
-             base_product_code = NULL, rate_adjustment = 0",
+        "WITH reg AS (
+             INSERT INTO products (code) VALUES ('OVRT30') ON CONFLICT (code) DO NOTHING RETURNING id
+         )
+         INSERT INTO product_versions (key, status, env, spec)
+         VALUES ('OVRT30', 'draft', 'dev', jsonb_strip_nulls(jsonb_build_object(
+             'name', 'Override test 30',
+             'loanType', 'conventional',
+             'amortization', 'fixed',
+             'termMonths', 360,
+             'description', '',
+             'mndLabel', '30 Yr. Fixed',
+             'catalogLane', 'test'
+         )))
+         ON CONFLICT (key) WHERE status = 'draft' DO UPDATE SET spec = EXCLUDED.spec, updated_at = now()",
     )
     .execute(&pool)
     .await

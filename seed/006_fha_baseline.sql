@@ -29,20 +29,86 @@ ON CONFLICT (key) WHERE status = 'draft' DO UPDATE SET jdm=EXCLUDED.jdm,updated_
 -- Section 251 ARM product variants (Handbook II.A.8.f.iii): initial fixed periods
 -- of 1, 3, 5, 7, or 10 years, then annual adjustment. FHA30 remains the shared
 -- representative GNMA base curve; these rows make the program variants searchable.
-INSERT INTO products (code,name,loan_type,amortization,term_months,description,mnd_label,base_product_code,rate_adjustment,eligibility_base,agency,exact_term_months,arm_initial_fixed_months,execution_paths) VALUES
-('FHA1ARM','FHA 1/1 ARM','fha','arm',360,'FHA 1/1 adjustable-rate representative GNMA ARM curve',NULL,'FHA30',-0.375,'eligibility.base.fha.arm','gnma-fha',360,12,'["manual","streamline"]'),
-('FHA3ARM','FHA 3/1 ARM','fha','arm',360,'FHA 3/1 adjustable-rate representative GNMA ARM curve',NULL,'FHA30',-0.375,'eligibility.base.fha.arm','gnma-fha',360,36,'["manual","streamline"]'),
-('FHA7ARM','FHA 7/1 ARM','fha','arm',360,'FHA 7/1 adjustable-rate representative GNMA ARM curve',NULL,'FHA30',-0.375,'eligibility.base.fha.arm','gnma-fha',360,84,'["manual","streamline"]'),
-('FHA10ARM','FHA 10/1 ARM','fha','arm',360,'FHA 10/1 adjustable-rate representative GNMA ARM curve',NULL,'FHA30',-0.375,'eligibility.base.fha.arm','gnma-fha',360,120,'["manual","streamline"]')
-ON CONFLICT (code) DO UPDATE SET name=EXCLUDED.name, loan_type=EXCLUDED.loan_type, amortization=EXCLUDED.amortization,
-  term_months=EXCLUDED.term_months, description=EXCLUDED.description, mnd_label=EXCLUDED.mnd_label,
-  base_product_code=EXCLUDED.base_product_code, rate_adjustment=EXCLUDED.rate_adjustment,
-  eligibility_base=EXCLUDED.eligibility_base, agency=EXCLUDED.agency,
-  exact_term_months=EXCLUDED.exact_term_months, arm_initial_fixed_months=EXCLUDED.arm_initial_fixed_months,
-  execution_paths=EXCLUDED.execution_paths, catalog_lane='live';
+INSERT INTO products (code) VALUES
+  ('FHA1ARM'),
+  ('FHA3ARM'),
+  ('FHA7ARM'),
+  ('FHA10ARM')
+ON CONFLICT (code) DO NOTHING;
 
-UPDATE products SET eligibility_base='eligibility.base.fha.fixed' WHERE code IN ('FHA30','FHA15');
-UPDATE products SET eligibility_base='eligibility.base.fha.arm' WHERE code IN ('FHA1ARM','FHA3ARM','FHA5ARM','FHA7ARM','FHA10ARM');
+INSERT INTO product_versions (key, status, env, spec) VALUES
+  ('FHA1ARM', 'draft', 'dev',
+    jsonb_strip_nulls(jsonb_build_object(
+      'name', 'FHA 1/1 ARM',
+      'loanType', 'fha',
+      'amortization', 'arm',
+      'termMonths', 360,
+      'description', 'FHA 1/1 adjustable-rate representative GNMA ARM curve',
+      'mndLabel', NULL,
+      'baseProductCode', 'FHA30',
+      'rateAdjustment', -0.375,
+      'eligibilityBase', 'eligibility.base.fha.arm',
+      'agency', 'gnma-fha',
+      'exactTermMonths', 360,
+      'armInitialFixedMonths', 12,
+      'executionPaths', '["manual","streamline"]'::jsonb
+    ))),
+  ('FHA3ARM', 'draft', 'dev',
+    jsonb_strip_nulls(jsonb_build_object(
+      'name', 'FHA 3/1 ARM',
+      'loanType', 'fha',
+      'amortization', 'arm',
+      'termMonths', 360,
+      'description', 'FHA 3/1 adjustable-rate representative GNMA ARM curve',
+      'mndLabel', NULL,
+      'baseProductCode', 'FHA30',
+      'rateAdjustment', -0.375,
+      'eligibilityBase', 'eligibility.base.fha.arm',
+      'agency', 'gnma-fha',
+      'exactTermMonths', 360,
+      'armInitialFixedMonths', 36,
+      'executionPaths', '["manual","streamline"]'::jsonb
+    ))),
+  ('FHA7ARM', 'draft', 'dev',
+    jsonb_strip_nulls(jsonb_build_object(
+      'name', 'FHA 7/1 ARM',
+      'loanType', 'fha',
+      'amortization', 'arm',
+      'termMonths', 360,
+      'description', 'FHA 7/1 adjustable-rate representative GNMA ARM curve',
+      'mndLabel', NULL,
+      'baseProductCode', 'FHA30',
+      'rateAdjustment', -0.375,
+      'eligibilityBase', 'eligibility.base.fha.arm',
+      'agency', 'gnma-fha',
+      'exactTermMonths', 360,
+      'armInitialFixedMonths', 84,
+      'executionPaths', '["manual","streamline"]'::jsonb
+    ))),
+  ('FHA10ARM', 'draft', 'dev',
+    jsonb_strip_nulls(jsonb_build_object(
+      'name', 'FHA 10/1 ARM',
+      'loanType', 'fha',
+      'amortization', 'arm',
+      'termMonths', 360,
+      'description', 'FHA 10/1 adjustable-rate representative GNMA ARM curve',
+      'mndLabel', NULL,
+      'baseProductCode', 'FHA30',
+      'rateAdjustment', -0.375,
+      'eligibilityBase', 'eligibility.base.fha.arm',
+      'agency', 'gnma-fha',
+      'exactTermMonths', 360,
+      'armInitialFixedMonths', 120,
+      'executionPaths', '["manual","streamline"]'::jsonb
+    )))
+ON CONFLICT (key) WHERE status = 'draft' DO UPDATE SET
+  spec = EXCLUDED.spec,
+  updated_at = now();
+
+UPDATE product_versions SET spec = jsonb_set(spec, '{eligibilityBase}', to_jsonb('eligibility.base.fha.fixed'::text)), updated_at = now()
+WHERE status = 'draft' AND env = 'dev' AND key IN ('FHA30','FHA15');
+UPDATE product_versions SET spec = jsonb_set(spec, '{eligibilityBase}', to_jsonb('eligibility.base.fha.arm'::text)), updated_at = now()
+WHERE status = 'draft' AND env = 'dev' AND key IN ('FHA1ARM','FHA3ARM','FHA5ARM','FHA7ARM','FHA10ARM');
 
 -- Thin FHA5ARM product decision: the 5-year initial fixed period is product-specific.
 

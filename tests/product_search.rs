@@ -1284,11 +1284,20 @@ async fn test_lane_products_are_hidden_unless_selected_or_explicit() {
     let pool = PgPool::connect(&url).await.unwrap();
     let app = app_with_seed(&pool).await;
     sqlx::query(
-        "INSERT INTO products (code, name, loan_type, amortization, term_months,
-                               description, active, catalog_lane)
-         VALUES ('LANETEST', 'Catalog lane fixture', 'conventional', 'fixed', 360,
-                 'regression fixture', true, 'test')
-         ON CONFLICT (code) DO UPDATE SET catalog_lane = 'test', active = true",
+        "WITH reg AS (
+             INSERT INTO products (code) VALUES ('LANETEST') ON CONFLICT (code) DO NOTHING RETURNING id
+         )
+         INSERT INTO product_versions (key, status, env, spec)
+         VALUES ('LANETEST', 'draft', 'dev', jsonb_strip_nulls(jsonb_build_object(
+             'name', 'Catalog lane fixture',
+             'loanType', 'conventional',
+             'amortization', 'fixed',
+             'termMonths', 360,
+             'description', 'regression fixture',
+             'active', true,
+             'catalogLane', 'test'
+         )))
+         ON CONFLICT (key) WHERE status = 'draft' DO UPDATE SET spec = EXCLUDED.spec, updated_at = now()",
     )
     .execute(&pool)
     .await
@@ -1359,18 +1368,25 @@ async fn identical_artifacts_share_across_keys_and_investors_but_traces_do_not()
     }
     for (suffix, product) in [("a", "SHAREA"), ("b", "SHAREB")] {
         sqlx::query(&format!(
-            "INSERT INTO products (code,name,loan_type,amortization,term_months,description,
-                                   eligibility_base,agency,exact_term_months,execution_paths,
-                                   product_family,investor,catalog_lane)
-             VALUES ('{product}','Sharing fixture {suffix}','conventional','fixed',360,
-                     'dependency sharing regression fixture','sharetest.base.{suffix}',
-                     'non-agency',360,'[\"manual\"]','conforming',
-                     '{investor}','test')
-             ON CONFLICT (code) DO UPDATE SET
-               eligibility_base=EXCLUDED.eligibility_base,agency=EXCLUDED.agency,
-               exact_term_months=EXCLUDED.exact_term_months,
-               execution_paths=EXCLUDED.execution_paths,investor=EXCLUDED.investor,
-               catalog_lane='test',active=true,updated_at=now()",
+            "WITH reg AS (
+             INSERT INTO products (code) VALUES ('{product}') ON CONFLICT (code) DO NOTHING RETURNING id
+         )
+         INSERT INTO product_versions (key, status, env, spec)
+         VALUES ('{product}', 'draft', 'dev', jsonb_strip_nulls(jsonb_build_object(
+             'name', 'Sharing fixture {suffix}',
+             'loanType', 'conventional',
+             'amortization', 'fixed',
+             'termMonths', 360,
+             'description', 'dependency sharing regression fixture',
+             'eligibilityBase', 'sharetest.base.{suffix}',
+             'agency', 'non-agency',
+             'exactTermMonths', 360,
+             'executionPaths', ('[\"manual\"]')::jsonb,
+             'productFamily', 'conforming',
+             'investor', '{investor}',
+             'catalogLane', 'test'
+         )))
+         ON CONFLICT (key) WHERE status = 'draft' DO UPDATE SET spec = EXCLUDED.spec, updated_at = now()",
             investor = if suffix == "a" {
                 "harborview-financial"
             } else {
@@ -1496,15 +1512,25 @@ async fn investor_sensitive_artifacts_do_not_share_across_investors() {
         ("b", "SHARESENSB", "tenant-demo"),
     ] {
         sqlx::query(
-            "INSERT INTO products (code,name,loan_type,amortization,term_months,description,
-                                   eligibility_base,agency,exact_term_months,execution_paths,
-                                   product_family,investor,catalog_lane)
-             VALUES ($1,$2,'conventional','fixed',360,
-                     'investor-sensitive sharing regression fixture',$3,
-                     'non-agency',360,'[\"manual\"]','conforming',$4,'test')
-             ON CONFLICT (code) DO UPDATE SET
-               eligibility_base=EXCLUDED.eligibility_base,investor=EXCLUDED.investor,
-               catalog_lane='test',active=true,updated_at=now()",
+            "WITH reg AS (
+             INSERT INTO products (code) VALUES ($1) ON CONFLICT (code) DO NOTHING RETURNING id
+         )
+         INSERT INTO product_versions (key, status, env, spec)
+         VALUES ($1, 'draft', 'dev', jsonb_strip_nulls(jsonb_build_object(
+             'name', $2,
+             'loanType', 'conventional',
+             'amortization', 'fixed',
+             'termMonths', 360,
+             'description', 'investor-sensitive sharing regression fixture',
+             'eligibilityBase', $3,
+             'agency', 'non-agency',
+             'exactTermMonths', 360,
+             'executionPaths', ('[\"manual\"]')::jsonb,
+             'productFamily', 'conforming',
+             'investor', $4,
+             'catalogLane', 'test'
+         )))
+         ON CONFLICT (key) WHERE status = 'draft' DO UPDATE SET spec = EXCLUDED.spec, updated_at = now()",
         )
         .bind(product)
         .bind(format!("Investor-sensitive fixture {suffix}"))
@@ -2034,13 +2060,25 @@ async fn insert_second_investor_fixture(pool: &PgPool) {
     .await
     .unwrap();
     sqlx::query(
-        "INSERT INTO products (code,name,loan_type,amortization,term_months,description,
-                               eligibility_base,agency,execution_paths,product_family,investor,catalog_lane,rate_sheet_key)
-         VALUES ('TINV30','Test Investor Jumbo 30','jumbo','fixed',360,'investor overlay fixture',
-                 'eligibility.base.nonagency.jumbo','non-agency','[\"manual\"]'::jsonb,'jumbo','test-investor-overlay','test','HV-JUMBO-CORE')
-         ON CONFLICT (code) DO UPDATE SET eligibility_base=EXCLUDED.eligibility_base,
-             execution_paths=EXCLUDED.execution_paths,product_family=EXCLUDED.product_family,
-             investor=EXCLUDED.investor,catalog_lane='test',rate_sheet_key=EXCLUDED.rate_sheet_key,active=true",
+        "WITH reg AS (
+             INSERT INTO products (code) VALUES ('TINV30') ON CONFLICT (code) DO NOTHING RETURNING id
+         )
+         INSERT INTO product_versions (key, status, env, spec)
+         VALUES ('TINV30', 'draft', 'dev', jsonb_strip_nulls(jsonb_build_object(
+             'name', 'Test Investor Jumbo 30',
+             'loanType', 'jumbo',
+             'amortization', 'fixed',
+             'termMonths', 360,
+             'description', 'investor overlay fixture',
+             'eligibilityBase', 'eligibility.base.nonagency.jumbo',
+             'agency', 'non-agency',
+             'executionPaths', '[\"manual\"]'::jsonb,
+             'productFamily', 'jumbo',
+             'investor', 'test-investor-overlay',
+             'catalogLane', 'test',
+             'rateSheetKey', 'HV-JUMBO-CORE'
+         )))
+         ON CONFLICT (key) WHERE status = 'draft' DO UPDATE SET spec = EXCLUDED.spec, updated_at = now()",
     )
     .execute(pool)
     .await
@@ -2060,6 +2098,12 @@ async fn cleanup_second_investor_fixture(pool: &PgPool) {
         .execute(pool)
         .await
         .unwrap();
+    sqlx::query(
+        "DELETE FROM product_versions WHERE key IN (SELECT code FROM products WHERE code='TINV30')",
+    )
+    .execute(pool)
+    .await
+    .unwrap();
     sqlx::query("DELETE FROM products WHERE code='TINV30'")
         .execute(pool)
         .await
@@ -2108,13 +2152,25 @@ async fn insert_scaling_investor_fixtures(pool: &PgPool) {
         .await
         .unwrap();
         sqlx::query(
-            "INSERT INTO products (code,name,loan_type,amortization,term_months,description,
-                                   eligibility_base,agency,execution_paths,product_family,investor,catalog_lane,rate_sheet_key)
-             VALUES ($1,$2,'jumbo','fixed',360,'scaling mirror-investor fixture',
-                     'eligibility.base.nonagency.jumbo','non-agency','[\"manual\"]'::jsonb,'jumbo',$3,'test','HV-JUMBO-CORE')
-             ON CONFLICT (code) DO UPDATE SET eligibility_base=EXCLUDED.eligibility_base,
-                 execution_paths=EXCLUDED.execution_paths,product_family=EXCLUDED.product_family,
-                 investor=EXCLUDED.investor,catalog_lane='test',rate_sheet_key=EXCLUDED.rate_sheet_key,active=true",
+            "WITH reg AS (
+             INSERT INTO products (code) VALUES ($1) ON CONFLICT (code) DO NOTHING RETURNING id
+         )
+         INSERT INTO product_versions (key, status, env, spec)
+         VALUES ($1, 'draft', 'dev', jsonb_strip_nulls(jsonb_build_object(
+             'name', $2,
+             'loanType', 'jumbo',
+             'amortization', 'fixed',
+             'termMonths', 360,
+             'description', 'scaling mirror-investor fixture',
+             'eligibilityBase', 'eligibility.base.nonagency.jumbo',
+             'agency', 'non-agency',
+             'executionPaths', '[\"manual\"]'::jsonb,
+             'productFamily', 'jumbo',
+             'investor', $3,
+             'catalogLane', 'test',
+             'rateSheetKey', 'HV-JUMBO-CORE'
+         )))
+         ON CONFLICT (key) WHERE status = 'draft' DO UPDATE SET spec = EXCLUDED.spec, updated_at = now()",
         )
         .bind(format!("SCINV{n}30"))
         .bind(format!("Scaling Investor {n} Jumbo 30"))
@@ -2141,6 +2197,13 @@ async fn cleanup_scaling_investor_fixtures(pool: &PgPool) {
             .execute(pool)
             .await
             .unwrap();
+        sqlx::query(
+            "DELETE FROM product_versions WHERE key IN (SELECT code FROM products WHERE code=$1)",
+        )
+        .bind(format!("SCINV{n}30"))
+        .execute(pool)
+        .await
+        .unwrap();
         sqlx::query("DELETE FROM products WHERE code=$1")
             .bind(format!("SCINV{n}30"))
             .execute(pool)
@@ -2318,20 +2381,25 @@ async fn insert_prevalidation_parity_fixtures(pool: &PgPool) {
         ("PVVA30C", None),
     ] {
         sqlx::query(
-            r#"INSERT INTO products (code,name,loan_type,amortization,term_months,description,
-                                   eligibility_base,agency,exact_term_months,execution_paths,
-                                   product_family,catalog_lane,prevalidation)
-             VALUES ($1,'MPE-444 prevalidation parity fixture','va','fixed',360,
-                     'test-only VA product fixture',
-                     'eligibility.base.va','gnma-va',360,'["manual"]',
-                     'government','test',$2)
-             ON CONFLICT (code) DO UPDATE SET
-               eligibility_base=EXCLUDED.eligibility_base,
-               execution_paths=EXCLUDED.execution_paths,
-               catalog_lane='test',
-               prevalidation=EXCLUDED.prevalidation,
-               active=true,
-               updated_at=now()"#,
+            r#"WITH reg AS (
+             INSERT INTO products (code) VALUES ($1) ON CONFLICT (code) DO NOTHING RETURNING id
+         )
+         INSERT INTO product_versions (key, status, env, spec)
+         VALUES ($1, 'draft', 'dev', jsonb_strip_nulls(jsonb_build_object(
+             'name', 'MPE-444 prevalidation parity fixture',
+             'loanType', 'va',
+             'amortization', 'fixed',
+             'termMonths', 360,
+             'description', 'test-only VA product fixture',
+             'eligibilityBase', 'eligibility.base.va',
+             'agency', 'gnma-va',
+             'exactTermMonths', 360,
+             'executionPaths', ('["manual"]')::jsonb,
+             'productFamily', 'government',
+             'catalogLane', 'test',
+             'prevalidation', $2
+         )))
+         ON CONFLICT (key) WHERE status = 'draft' DO UPDATE SET spec = EXCLUDED.spec, updated_at = now()"#,
         )
         .bind(code)
         .bind(prevalidation)

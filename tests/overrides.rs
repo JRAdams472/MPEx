@@ -170,6 +170,7 @@ async fn cleanup(pool: &PgPool) {
         "matrices",
         "rate_sheets",
         "programs",
+        "product_versions",
     ] {
         sqlx::query(&format!(
             "DELETE FROM {table} WHERE publication_id IN
@@ -205,9 +206,19 @@ async fn setup() -> Option<(PgPool, Router, Arc<SnapshotStore>)> {
     testkit::ensure_grants(&pool).await;
     cleanup(&pool).await;
     sqlx::query(
-        "INSERT INTO products (code, name, loan_type, amortization, term_months, active, catalog_lane)
-         VALUES ($1, 'Override Test', 'conventional', 'fixed', 360, true, 'test')
-         ON CONFLICT (code) DO UPDATE SET active = true, eligibility_base = NULL",
+        "WITH reg AS (
+             INSERT INTO products (code) VALUES ($1) ON CONFLICT (code) DO NOTHING RETURNING id
+         )
+         INSERT INTO product_versions (key, status, env, spec)
+         VALUES ($1, 'draft', 'dev', jsonb_strip_nulls(jsonb_build_object(
+             'name', 'Override Test',
+             'loanType', 'conventional',
+             'amortization', 'fixed',
+             'termMonths', 360,
+             'active', true,
+             'catalogLane', 'test'
+         )))
+         ON CONFLICT (key) WHERE status = 'draft' DO UPDATE SET spec = EXCLUDED.spec, updated_at = now()",
     )
     .bind(PRODUCT)
     .execute(&pool)

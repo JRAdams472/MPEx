@@ -43,15 +43,23 @@ where
         .unwrap_or(DEFAULT_MARGIN))
 }
 
-/// The effective margin for one product: its override when set, else the
-/// global default.
+/// The effective margin for one product: its versioned spec override when
+/// set, else the global default. Resolves through the dev-lane working
+/// catalog (MPE-450) — margin is part of the immutable product definition,
+/// so a margin edit takes effect at publish like every other product change.
 pub async fn margin_for(pool: &PgPool, product_code: &str) -> Result<f64, AppError> {
-    let override_margin: Option<f64> =
-        sqlx::query_scalar("SELECT margin FROM products WHERE code = $1")
-            .bind(product_code)
-            .fetch_optional(pool)
-            .await?
-            .flatten();
+    let rows: Vec<(String, serde_json::Value)> =
+        sqlx::query_as(crate::rules::product::DEV_RESOLUTION_SQL)
+            .fetch_all(pool)
+            .await?;
+    let override_margin = rows
+        .into_iter()
+        .find(|(key, _)| key == product_code)
+        .and_then(|(key, spec)| {
+            crate::rules::product::ProductSpec::parse(&spec, &format!("product:{key}"))
+                .ok()
+                .and_then(|parsed| parsed.margin)
+        });
     match override_margin {
         Some(m) => Ok(m),
         None => global_margin(pool).await,

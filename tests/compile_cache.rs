@@ -176,7 +176,13 @@ async fn asof_resolves_versioned_content() {
     )
     .await;
     assert_eq!(status, StatusCode::CREATED, "{body}");
-    let mid = chrono::Utc::now();
+    // `published_at` is stamped by the database clock, so the asOf probe must
+    // read the same clock — host/DB clock skew (docker VM drift) otherwise
+    // lets v2's stamp land before `mid` and the test flakes environmentally.
+    let mid: chrono::DateTime<chrono::Utc> = sqlx::query_scalar("SELECT now()")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
 
     let (status, _) = call(
         &app,

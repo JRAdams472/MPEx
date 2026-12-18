@@ -194,6 +194,7 @@ async fn pricing_lifecycle() {
         "matrices",
         "rate_sheets",
         "programs",
+        "product_versions",
     ] {
         sqlx::query(&format!(
             "DELETE FROM {table} WHERE publication_id IN
@@ -208,9 +209,18 @@ async fn pricing_lifecycle() {
         .await
         .unwrap();
     sqlx::query(
-        "INSERT INTO products (code, name, loan_type, amortization, term_months, catalog_lane)
-         VALUES ($1, 'P4 Test', 'conventional', 'fixed', 360, 'test')
-         ON CONFLICT (code) DO NOTHING",
+        "WITH reg AS (
+             INSERT INTO products (code) VALUES ($1) ON CONFLICT (code) DO NOTHING RETURNING id
+         )
+         INSERT INTO product_versions (key, status, env, spec)
+         VALUES ($1, 'draft', 'dev', jsonb_strip_nulls(jsonb_build_object(
+             'name', 'P4 Test',
+             'loanType', 'conventional',
+             'amortization', 'fixed',
+             'termMonths', 360,
+             'catalogLane', 'test'
+         )))
+         ON CONFLICT (key) WHERE status = 'draft' DO UPDATE SET spec = EXCLUDED.spec, updated_at = now()",
     )
     .bind(PRODUCT)
     .execute(&pool)
@@ -488,6 +498,7 @@ async fn pricing_lifecycle() {
         "matrices",
         "rate_sheets",
         "programs",
+        "product_versions",
     ] {
         sqlx::query(&format!(
             "DELETE FROM {table} WHERE publication_id IN
@@ -501,6 +512,13 @@ async fn pricing_lifecycle() {
         .execute(&pool)
         .await
         .unwrap();
+    sqlx::query(
+        "DELETE FROM product_versions WHERE key IN (SELECT code FROM products WHERE code = $1)",
+    )
+    .bind(PRODUCT)
+    .execute(&pool)
+    .await
+    .unwrap();
     sqlx::query("DELETE FROM products WHERE code = $1")
         .bind(PRODUCT)
         .execute(&pool)
@@ -587,6 +605,13 @@ async fn econ_cleanup(pool: &PgPool) {
         .execute(pool)
         .await
         .unwrap();
+    sqlx::query(
+        "DELETE FROM product_versions WHERE key IN (SELECT code FROM products WHERE code = $1)",
+    )
+    .bind(ECON_PRODUCT)
+    .execute(pool)
+    .await
+    .unwrap();
     sqlx::query("DELETE FROM products WHERE code = $1")
         .bind(ECON_PRODUCT)
         .execute(pool)
@@ -606,9 +631,19 @@ async fn pricing_economics_kernel_waterfall() {
     let _guard = WRITE_LOCK.lock().await;
     econ_cleanup(&pool).await;
     sqlx::query(
-        "INSERT INTO products (code, name, loan_type, amortization, term_months, agency, catalog_lane)
-         VALUES ($1, 'P4 Economics', 'conventional', 'fixed', 360, 'non-agency', 'test')
-         ON CONFLICT (code) DO UPDATE SET catalog_lane = 'test'",
+        "WITH reg AS (
+             INSERT INTO products (code) VALUES ($1) ON CONFLICT (code) DO NOTHING RETURNING id
+         )
+         INSERT INTO product_versions (key, status, env, spec)
+         VALUES ($1, 'draft', 'dev', jsonb_strip_nulls(jsonb_build_object(
+             'name', 'P4 Economics',
+             'loanType', 'conventional',
+             'amortization', 'fixed',
+             'termMonths', 360,
+             'agency', 'non-agency',
+             'catalogLane', 'test'
+         )))
+         ON CONFLICT (key) WHERE status = 'draft' DO UPDATE SET spec = EXCLUDED.spec, updated_at = now()",
     )
     .bind(ECON_PRODUCT)
     .execute(&pool)
@@ -847,6 +882,7 @@ async fn patch_cleanup(pool: &PgPool) {
         "matrices",
         "rate_sheets",
         "programs",
+        "product_versions",
     ] {
         sqlx::query(&format!(
             "DELETE FROM {table} WHERE publication_id IN
@@ -860,6 +896,13 @@ async fn patch_cleanup(pool: &PgPool) {
         .execute(pool)
         .await
         .unwrap();
+    sqlx::query(
+        "DELETE FROM product_versions WHERE key IN (SELECT code FROM products WHERE code = $1)",
+    )
+    .bind(PATCH_PRODUCT)
+    .execute(pool)
+    .await
+    .unwrap();
     sqlx::query("DELETE FROM products WHERE code = $1")
         .bind(PATCH_PRODUCT)
         .execute(pool)
@@ -881,9 +924,19 @@ async fn rate_sheet_cell_patch() {
     // Inactive product: pricing accepts it via products[] without leaking
     // into concurrent eligibility scans.
     sqlx::query(
-        "INSERT INTO products (code, name, loan_type, amortization, term_months, active, catalog_lane)
-         VALUES ($1, 'P4 Patch', 'conventional', 'fixed', 360, false, 'test')
-         ON CONFLICT (code) DO UPDATE SET active = false",
+        "WITH reg AS (
+             INSERT INTO products (code) VALUES ($1) ON CONFLICT (code) DO NOTHING RETURNING id
+         )
+         INSERT INTO product_versions (key, status, env, spec)
+         VALUES ($1, 'draft', 'dev', jsonb_strip_nulls(jsonb_build_object(
+             'name', 'P4 Patch',
+             'loanType', 'conventional',
+             'amortization', 'fixed',
+             'termMonths', 360,
+             'active', false,
+             'catalogLane', 'test'
+         )))
+         ON CONFLICT (key) WHERE status = 'draft' DO UPDATE SET spec = EXCLUDED.spec, updated_at = now()",
     )
     .bind(PATCH_PRODUCT)
     .execute(&pool)
@@ -1065,6 +1118,7 @@ async fn warm_path_pricing_under_15ms() {
         "matrices",
         "rate_sheets",
         "programs",
+        "product_versions",
     ] {
         sqlx::query(&format!(
             "DELETE FROM {table} WHERE publication_id IN
@@ -1079,9 +1133,18 @@ async fn warm_path_pricing_under_15ms() {
         .await
         .unwrap();
     sqlx::query(
-        "INSERT INTO products (code, name, loan_type, amortization, term_months, catalog_lane)
-         VALUES ($1, 'P4 Bench', 'conventional', 'fixed', 360, 'test')
-         ON CONFLICT (code) DO NOTHING",
+        "WITH reg AS (
+             INSERT INTO products (code) VALUES ($1) ON CONFLICT (code) DO NOTHING RETURNING id
+         )
+         INSERT INTO product_versions (key, status, env, spec)
+         VALUES ($1, 'draft', 'dev', jsonb_strip_nulls(jsonb_build_object(
+             'name', 'P4 Bench',
+             'loanType', 'conventional',
+             'amortization', 'fixed',
+             'termMonths', 360,
+             'catalogLane', 'test'
+         )))
+         ON CONFLICT (key) WHERE status = 'draft' DO UPDATE SET spec = EXCLUDED.spec, updated_at = now()",
     )
     .bind(BENCH_PRODUCT)
     .execute(&pool)
@@ -1227,6 +1290,7 @@ async fn warm_path_pricing_under_15ms() {
         "matrices",
         "rate_sheets",
         "programs",
+        "product_versions",
     ] {
         sqlx::query(&format!(
             "DELETE FROM {table} WHERE publication_id IN
@@ -1240,6 +1304,13 @@ async fn warm_path_pricing_under_15ms() {
         .execute(&pool)
         .await
         .unwrap();
+    sqlx::query(
+        "DELETE FROM product_versions WHERE key IN (SELECT code FROM products WHERE code = $1)",
+    )
+    .bind(BENCH_PRODUCT)
+    .execute(&pool)
+    .await
+    .unwrap();
     sqlx::query("DELETE FROM products WHERE code = $1")
         .bind(BENCH_PRODUCT)
         .execute(&pool)

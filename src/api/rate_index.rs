@@ -171,30 +171,36 @@ pub async fn put_rate_config(
         return Err(AppError::NotFound(format!("product {code}")));
     }
     if let Some(base) = &req.base_product_code {
-        let base_is_index: bool = sqlx::query_scalar(
-            "SELECT EXISTS(SELECT 1 FROM products WHERE code = $1 AND mnd_label IS NOT NULL)",
-        )
-        .bind(base)
-        .fetch_one(&mut *tx)
-        .await?;
+        // The base must be an index product in the dev working resolution —
+        // versioned specs carry the rate source now (MPE-450).
+        let base_spec = crate::api::product_admin::effective_spec(&mut tx, base).await?;
+        let base_is_index = base_spec
+            .and_then(|(spec_json, _)| {
+                crate::rules::product::ProductSpec::parse(&spec_json, "product:<base>").ok()
+            })
+            .is_some_and(|spec| spec.mnd_label.is_some());
         if !base_is_index {
             return Err(AppError::BadRequest(format!(
                 "baseProductCode {base} must be an index product (mndLabel set)"
             )));
         }
     }
-    sqlx::query(
-        "UPDATE products
-         SET mnd_label = $2, base_product_code = $3, rate_adjustment = $4,
-             updated_at = now()
-         WHERE code = $1",
-    )
-    .bind(&code)
-    .bind(&req.mnd_label)
-    .bind(&req.base_product_code)
-    .bind(req.rate_adjustment)
-    .execute(&mut *tx)
-    .await?;
+    // Versioned lifecycle: the rate source is part of the product definition,
+    // so the write patches the draft working copy. It takes effect in sheet
+    // generation when the draft publishes.
+    let Some((spec_json, _source)) =
+        crate::api::product_admin::effective_spec(&mut tx, &code).await?
+    else {
+        return Err(AppError::NotFound(format!("product {code}")));
+    };
+    let mut spec =
+        crate::rules::product::ProductSpec::parse(&spec_json, &format!("product:{code}"))
+            .map_err(AppError::BadRequest)?;
+    spec.mnd_label = req.mnd_label.clone();
+    spec.base_product_code = req.base_product_code.clone();
+    spec.rate_adjustment = req.rate_adjustment;
+    let spec_json = spec.to_spec_json();
+    crate::api::product_admin::upsert_draft(&mut tx, &code, &spec_json).await?;
     audit::record(
         &mut tx,
         &principal,

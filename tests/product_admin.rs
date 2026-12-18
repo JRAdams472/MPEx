@@ -101,6 +101,10 @@ fn valid_write() -> Value {
 }
 
 async fn cleanup(pool: &PgPool) {
+    sqlx::query("DELETE FROM product_versions WHERE key IN (SELECT code FROM products WHERE code IN ('PADMNEW','PADMEDIT','PADMBAD','PADMEVAL'))")
+        .execute(pool)
+        .await
+        .unwrap();
     sqlx::query("DELETE FROM products WHERE code IN ('PADMNEW','PADMEDIT','PADMBAD','PADMEVAL')")
         .execute(pool)
         .await
@@ -155,7 +159,7 @@ async fn create_product_persists_and_audits() {
 }
 
 #[tokio::test]
-async fn create_rejects_invalid_references_with_field_errors_and_writes_nothing() {
+async fn create_rejects_structural_errors_with_field_errors_and_writes_nothing() {
     let _guard = LOCK.lock().await;
     let Some(pool) = pool().await else { return };
     cleanup(&pool).await;
@@ -164,9 +168,6 @@ async fn create_rejects_invalid_references_with_field_errors_and_writes_nothing(
 
     let mut body = valid_write();
     body["code"] = json!("PADMBAD");
-    body["investor"] = json!("no-such-investor");
-    body["eligibilityBase"] = json!("eligibility.base.doesNotExist");
-    body["rateSheetKey"] = json!("NOSUCHSHEET");
     body["loanType"] = json!("subprime");
     body["prevalidation"] = json!({"version": 1, "source": {}, "rules": []});
     let (status, res) = call(
@@ -179,9 +180,6 @@ async fn create_rejects_invalid_references_with_field_errors_and_writes_nothing(
     .await;
     assert_eq!(status, StatusCode::BAD_REQUEST, "{res}");
     let fields = res["fields"].as_object().expect("field-level errors");
-    assert!(fields.contains_key("investor"), "{fields:?}");
-    assert!(fields.contains_key("eligibilityBase"), "{fields:?}");
-    assert!(fields.contains_key("rateSheetKey"), "{fields:?}");
     assert!(fields.contains_key("loanType"), "{fields:?}");
     assert!(fields.contains_key("prevalidation"), "{fields:?}");
 
@@ -191,6 +189,80 @@ async fn create_rejects_invalid_references_with_field_errors_and_writes_nothing(
             .await
             .unwrap();
     assert!(!exists, "invalid write must not persist anything");
+}
+
+/// Phase 8 lifecycle: drafts may carry broken references — the catalog is a
+/// working copy until publish. Publish-time referential validation rejects
+/// the whole publication with product-scoped field errors and nothing stamps.
+#[tokio::test]
+async fn publish_rejects_invalid_product_references_with_field_errors() {
+    let _guard = LOCK.lock().await;
+    let Some(pool) = pool().await else { return };
+    cleanup(&pool).await;
+    let app = make_app(&pool);
+    let token = testkit::admin_token();
+
+    let mut body = valid_write();
+    body["code"] = json!("PADMBAD");
+    body["investor"] = json!("no-such-investor");
+    body["eligibilityBase"] = json!("eligibility.base.doesNotExist");
+    body["rateSheetKey"] = json!("NOSUCHSHEET");
+    let (status, res) = call(
+        &app,
+        "POST",
+        "/api/admin/products",
+        Some(&token),
+        Some(body),
+    )
+    .await;
+    assert_eq!(
+        status,
+        StatusCode::CREATED,
+        "structurally valid draft with broken references must persist: {res}"
+    );
+
+    let (status, res) = call(
+        &app,
+        "POST",
+        "/api/publications",
+        Some(&token),
+        Some(json!({ "label": "padm-invalid-publish" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{res}");
+    let fields = res["fields"].as_object().expect("publish field errors");
+    assert!(
+        fields
+            .keys()
+            .any(|k| k.contains("PADMBAD") && k.contains("investor")),
+        "{fields:?}"
+    );
+    assert!(
+        fields.keys().any(|k| k.contains("eligibilityBase")),
+        "{fields:?}"
+    );
+    assert!(
+        fields.keys().any(|k| k.contains("rateSheetKey")),
+        "{fields:?}"
+    );
+
+    // Nothing stamped: no publication row, no published product version.
+    let pubs: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM publications WHERE label = 'padm-invalid-publish'",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(pubs, 0, "failed publish must roll back the publication row");
+    let stamped: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM product_versions WHERE key = 'PADMBAD' AND status = 'published')",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert!(!stamped, "invalid product must never reach published state");
+
+    cleanup(&pool).await;
 }
 
 #[tokio::test]

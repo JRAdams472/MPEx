@@ -20,8 +20,10 @@ SELECT 'eligibility.base.va',kind,product_code,status,jdm FROM decisions
 WHERE key='eligibility.base.va.fixed' AND status='draft'
 ON CONFLICT (key) WHERE status='draft' DO UPDATE SET jdm=EXCLUDED.jdm,updated_at=now();
 
-UPDATE products SET eligibility_base='eligibility.base.va.fixed' WHERE agency='gnma-va' AND amortization='fixed';
-UPDATE products SET eligibility_base='eligibility.base.va.arm' WHERE agency='gnma-va' AND amortization='arm';
+UPDATE product_versions SET spec = jsonb_set(spec, '{eligibilityBase}', to_jsonb('eligibility.base.va.fixed'::text)), updated_at = now()
+WHERE status = 'draft' AND env = 'dev' AND spec->>'agency' = 'gnma-va' AND spec->>'amortization' = 'fixed';
+UPDATE product_versions SET spec = jsonb_set(spec, '{eligibilityBase}', to_jsonb('eligibility.base.va.arm'::text)), updated_at = now()
+WHERE status = 'draft' AND env = 'dev' AND spec->>'agency' = 'gnma-va' AND spec->>'amortization' = 'arm';
 
 -- Thin VA5ARM product decision: fixed-period identity is product-specific.
 INSERT INTO decisions (key,kind,product_code,status,jdm) VALUES
@@ -48,12 +50,81 @@ ON CONFLICT (key) WHERE status='draft' DO UPDATE SET spec=EXCLUDED.spec,jdm=EXCL
 -- MPE-422 phase 10 VA completion additions.
 -- MPE-422: replace proxy funding-fee handling with explicit down-payment/first-use/financing inputs,
 -- implement the 38 CFR 36.4340 residual-income table, and complete representative VA ARM variants.
-INSERT INTO products (code,name,loan_type,amortization,term_months,description,mnd_label,base_product_code,rate_adjustment,eligibility_base,agency,exact_term_months,arm_initial_fixed_months,execution_paths) VALUES
-('VA1ARM','VA 1/1 ARM','va','arm',360,'VA 1/1 ARM adjustable-rate representative GNMA ARM curve',NULL,'VA30',-0.375,'eligibility.base.va.arm','gnma-va',360,12,'["manual","streamline"]'),
-('VA3ARM','VA 3/1 ARM','va','arm',360,'VA 3/1 ARM adjustable-rate representative GNMA ARM curve',NULL,'VA30',-0.375,'eligibility.base.va.arm','gnma-va',360,36,'["manual","streamline"]'),
-('VA7ARM','VA 7/1 ARM','va','arm',360,'VA 7/1 ARM adjustable-rate representative GNMA ARM curve',NULL,'VA30',-0.375,'eligibility.base.va.arm','gnma-va',360,84,'["manual","streamline"]'),
-('VA10ARM','VA 10/1 ARM','va','arm',360,'VA 10/1 ARM adjustable-rate representative GNMA ARM curve',NULL,'VA30',-0.375,'eligibility.base.va.arm','gnma-va',360,120,'["manual","streamline"]')
-ON CONFLICT (code) DO UPDATE SET name=EXCLUDED.name, loan_type=EXCLUDED.loan_type, amortization=EXCLUDED.amortization, term_months=EXCLUDED.term_months, description=EXCLUDED.description, mnd_label=EXCLUDED.mnd_label, base_product_code=EXCLUDED.base_product_code, rate_adjustment=EXCLUDED.rate_adjustment, eligibility_base=EXCLUDED.eligibility_base, agency=EXCLUDED.agency, exact_term_months=EXCLUDED.exact_term_months, arm_initial_fixed_months=EXCLUDED.arm_initial_fixed_months, execution_paths=EXCLUDED.execution_paths, catalog_lane='live';
+INSERT INTO products (code) VALUES
+  ('VA1ARM'),
+  ('VA3ARM'),
+  ('VA7ARM'),
+  ('VA10ARM')
+ON CONFLICT (code) DO NOTHING;
+
+INSERT INTO product_versions (key, status, env, spec) VALUES
+  ('VA1ARM', 'draft', 'dev',
+    jsonb_strip_nulls(jsonb_build_object(
+      'name', 'VA 1/1 ARM',
+      'loanType', 'va',
+      'amortization', 'arm',
+      'termMonths', 360,
+      'description', 'VA 1/1 ARM adjustable-rate representative GNMA ARM curve',
+      'mndLabel', NULL,
+      'baseProductCode', 'VA30',
+      'rateAdjustment', -0.375,
+      'eligibilityBase', 'eligibility.base.va.arm',
+      'agency', 'gnma-va',
+      'exactTermMonths', 360,
+      'armInitialFixedMonths', 12,
+      'executionPaths', '["manual","streamline"]'::jsonb
+    ))),
+  ('VA3ARM', 'draft', 'dev',
+    jsonb_strip_nulls(jsonb_build_object(
+      'name', 'VA 3/1 ARM',
+      'loanType', 'va',
+      'amortization', 'arm',
+      'termMonths', 360,
+      'description', 'VA 3/1 ARM adjustable-rate representative GNMA ARM curve',
+      'mndLabel', NULL,
+      'baseProductCode', 'VA30',
+      'rateAdjustment', -0.375,
+      'eligibilityBase', 'eligibility.base.va.arm',
+      'agency', 'gnma-va',
+      'exactTermMonths', 360,
+      'armInitialFixedMonths', 36,
+      'executionPaths', '["manual","streamline"]'::jsonb
+    ))),
+  ('VA7ARM', 'draft', 'dev',
+    jsonb_strip_nulls(jsonb_build_object(
+      'name', 'VA 7/1 ARM',
+      'loanType', 'va',
+      'amortization', 'arm',
+      'termMonths', 360,
+      'description', 'VA 7/1 ARM adjustable-rate representative GNMA ARM curve',
+      'mndLabel', NULL,
+      'baseProductCode', 'VA30',
+      'rateAdjustment', -0.375,
+      'eligibilityBase', 'eligibility.base.va.arm',
+      'agency', 'gnma-va',
+      'exactTermMonths', 360,
+      'armInitialFixedMonths', 84,
+      'executionPaths', '["manual","streamline"]'::jsonb
+    ))),
+  ('VA10ARM', 'draft', 'dev',
+    jsonb_strip_nulls(jsonb_build_object(
+      'name', 'VA 10/1 ARM',
+      'loanType', 'va',
+      'amortization', 'arm',
+      'termMonths', 360,
+      'description', 'VA 10/1 ARM adjustable-rate representative GNMA ARM curve',
+      'mndLabel', NULL,
+      'baseProductCode', 'VA30',
+      'rateAdjustment', -0.375,
+      'eligibilityBase', 'eligibility.base.va.arm',
+      'agency', 'gnma-va',
+      'exactTermMonths', 360,
+      'armInitialFixedMonths', 120,
+      'executionPaths', '["manual","streamline"]'::jsonb
+    )))
+ON CONFLICT (key) WHERE status = 'draft' DO UPDATE SET
+  spec = EXCLUDED.spec,
+  updated_at = now();
 
 INSERT INTO decisions (key,kind,product_code,status,jdm) VALUES
 ('eligibility.base.va.fixed','eligibility',NULL,'draft',$jdm${"nodes":[{"id":"in","type":"inputNode","name":"Request"},{"id":"flags","type":"expressionNode","name":"Eligibility inputs","content":{"passThrough":true,"expressions":[{"id":"x1","key":"loanTypeMismatch","value":"loan.type != 'va'"},{"id":"x2","key":"termInBucket","value":"((product.termMonths == 360) and (loan.termMonths > 180) and (loan.termMonths <= 360)) or ((product.termMonths == 180) and (loan.termMonths >= 120) and (loan.termMonths <= 180))"},{"id":"x3","key":"unitsOutOfRange","value":"loan.units != null and (loan.units < 1 or loan.units > 4)"},{"id":"x4","key":"occupancyIneligible","value":"property.occupancy != 'primary'"},{"id":"x5","key":"coeNotConfirmed","value":"borrower.va.coeStatus != 'confirmed'"},{"id":"x6","key":"entitlementUnavailable","value":"borrower.va.entitlementAmount != null and borrower.va.entitlementAmount <= 0"},{"id":"x7","key":"entitlementExhausted","value":"borrower.va.entitlementAmount != null and borrower.va.entitlementUsed != null and borrower.va.entitlementUsed >= borrower.va.entitlementAmount"},{"id":"x8","key":"purchaseAppraisedValueExceeds","value":"loan.purpose == 'purchase' and loan.amount != null and property.appraisedValue != null and loan.amount > property.appraisedValue * 1.033 + (transaction.energyImprovementCost ?? 0)"},{"id":"x9","key":"purchasePriceExceeds","value":"loan.purpose == 'purchase' and loan.amount != null and property.purchasePrice != null and loan.amount > property.purchasePrice * 1.033 + (transaction.energyImprovementCost ?? 0)"},{"id":"x10","key":"cashOutLtvInvalid","value":"loan.purpose == 'cashOutRefi' and (loan.ltv == null or loan.ltv > 100)"},{"id":"x11","key":"amortizationMismatch","value":"loan.amortization != 'fixed'"},{"id":"x12","key":"residualIncomeNonpositive","value":"loan.residualIncome != null and loan.residualIncome <= 0"},{"id":"x13","key":"termBucketFail","value":"(((product.termMonths == 360) and (loan.termMonths > 180) and (loan.termMonths <= 360)) or ((product.termMonths == 180) and (loan.termMonths >= 120) and (loan.termMonths <= 180))) != true"}]}},{"id":"residualInputs","type":"expressionNode","name":"VA residual income inputs","content":{"passThrough":true,"expressions":[{"id":"r1","key":"vaHouseholdSize","value":"borrower.householdSize == null ? null : (borrower.householdSize > 7 ? 7 : borrower.householdSize)"},{"id":"r2","key":"vaRegion","value":"property.state in ['CT','ME','MA','NH','NJ','NY','PA','RI','VT'] ? 'northeast' : property.state in ['IL','IN','IA','KS','MI','MN','MO','NE','ND','OH','SD','WI'] ? 'midwest' : property.state in ['AL','AR','DE','DC','FL','GA','KY','LA','MD','MS','NC','OK','PR','SC','TN','TX','VA','WV'] ? 'south' : property.state in ['AK','AZ','CA','CO','HI','ID','MT','NV','NM','OR','UT','WA','WY'] ? 'west' : null"}]}},{"id":"residualGuideline","type":"expressionNode","name":"VA residual income guideline","content":{"passThrough":true,"expressions":[{"id":"r3","key":"vaResidualGuideline","value":"((vaHouseholdSize == null) or (vaRegion == null) or (loan.amount == null)) ? null : (loan.amount < 80000 ? (vaHouseholdSize == 1 ? ((vaRegion == 'northeast' ? 390 : vaRegion == 'midwest' ? 382 : vaRegion == 'south' ? 382 : vaRegion == 'west' ? 425 : null)) : (vaHouseholdSize == 2 ? ((vaRegion == 'northeast' ? 654 : vaRegion == 'midwest' ? 641 : vaRegion == 'south' ? 641 : vaRegion == 'west' ? 713 : null)) : (vaHouseholdSize == 3 ? ((vaRegion == 'northeast' ? 788 : vaRegion == 'midwest' ? 772 : vaRegion == 'south' ? 772 : vaRegion == 'west' ? 859 : null)) : (vaHouseholdSize == 4 ? ((vaRegion == 'northeast' ? 888 : vaRegion == 'midwest' ? 868 : vaRegion == 'south' ? 868 : vaRegion == 'west' ? 967 : null)) : (vaHouseholdSize == 5 ? ((vaRegion == 'northeast' ? 921 : vaRegion == 'midwest' ? 902 : vaRegion == 'south' ? 902 : vaRegion == 'west' ? 1004 : null)) : (((vaRegion == 'northeast' ? 921 : vaRegion == 'midwest' ? 902 : vaRegion == 'south' ? 902 : vaRegion == 'west' ? 1004 : null) + (vaHouseholdSize - 5) * 75))))))) : (vaHouseholdSize == 1 ? ((vaRegion == 'northeast' ? 450 : vaRegion == 'midwest' ? 441 : vaRegion == 'south' ? 441 : vaRegion == 'west' ? 491 : null)) : (vaHouseholdSize == 2 ? ((vaRegion == 'northeast' ? 755 : vaRegion == 'midwest' ? 738 : vaRegion == 'south' ? 738 : vaRegion == 'west' ? 823 : null)) : (vaHouseholdSize == 3 ? ((vaRegion == 'northeast' ? 909 : vaRegion == 'midwest' ? 889 : vaRegion == 'south' ? 889 : vaRegion == 'west' ? 990 : null)) : (vaHouseholdSize == 4 ? ((vaRegion == 'northeast' ? 1025 : vaRegion == 'midwest' ? 1003 : vaRegion == 'south' ? 1003 : vaRegion == 'west' ? 1117 : null)) : (vaHouseholdSize == 5 ? ((vaRegion == 'northeast' ? 1062 : vaRegion == 'midwest' ? 1039 : vaRegion == 'south' ? 1039 : vaRegion == 'west' ? 1158 : null)) : (((vaRegion == 'northeast' ? 1062 : vaRegion == 'midwest' ? 1039 : vaRegion == 'south' ? 1039 : vaRegion == 'west' ? 1158 : null) + (vaHouseholdSize - 5) * 80))))))))"}]}},{"id":"residualFlag","type":"expressionNode","name":"VA residual income test","content":{"passThrough":true,"expressions":[{"id":"r4","key":"residualIncomeInsufficient","value":"loan.residualIncome != null and vaResidualGuideline != null and loan.residualIncome < vaResidualGuideline"}]}},{"id":"tbl","type":"decisionTableNode","name":"Eligibility rules","content":{"hitPolicy":"first","inputs":[{"id":"i1","name":"loanTypeMismatch","field":"loanTypeMismatch"},{"id":"i2","name":"unitsOutOfRange","field":"unitsOutOfRange"},{"id":"i3","name":"occupancyIneligible","field":"occupancyIneligible"},{"id":"i4","name":"coeNotConfirmed","field":"coeNotConfirmed"},{"id":"i5","name":"entitlementUnavailable","field":"entitlementUnavailable"},{"id":"i6","name":"entitlementExhausted","field":"entitlementExhausted"},{"id":"i7","name":"purchaseAppraisedValueExceeds","field":"purchaseAppraisedValueExceeds"},{"id":"i8","name":"purchasePriceExceeds","field":"purchasePriceExceeds"},{"id":"i9","name":"cashOutLtvInvalid","field":"cashOutLtvInvalid"},{"id":"i10","name":"amortizationMismatch","field":"amortizationMismatch"},{"id":"i11","name":"residualIncomeNonpositive","field":"residualIncomeNonpositive"},{"id":"i13","name":"residualIncomeInsufficient","field":"residualIncomeInsufficient"},{"id":"i12","name":"termBucketFail","field":"termBucketFail"}],"outputs":[{"id":"o1","name":"reason","field":"reasons[]"}],"rules":[{"_id":"r1","i1":"true","o1":"{id: 'loantype.mismatch', message: 'loan type must be va', source: 'base'}"},{"_id":"r2","i2":"true","o1":"{id: 'units.max', message: 'va loans are limited to 1-4 units', source: 'base'}"},{"_id":"r3","i3":"true","o1":"{id: 'occupancy.primary', message: 'va requires owner occupancy or intent to occupy as a primary residence', source: 'base'}"},{"_id":"r4","i4":"true","o1":"{id: 'coe.required', message: 'va entitlement requires a confirmed certificate of eligibility', source: 'base'}"},{"_id":"r5","i5":"true","o1":"{id: 'entitlement.unavailable', message: 'va entitlement amount is unavailable', source: 'base'}"},{"_id":"r6","i6":"true","o1":"{id: 'entitlement.exhausted', message: 'va entitlement is exhausted by the amount already used', source: 'base'}"},{"_id":"r7","i7":"true","o1":"{id: 'value.appraised.max', message: 'purchase amount exceeds appraised value plus the maximum financed funding-fee/energy-improvement outer bound', source: 'base'}"},{"_id":"r8","i8":"true","o1":"{id: 'value.price.max', message: 'purchase amount exceeds purchase price plus the maximum financed funding-fee/energy-improvement outer bound', source: 'base'}"},{"_id":"r9","i9":"true","o1":"{id: 'ltv.max', message: 'va cash-out refinance requires ltv not exceeding 100%', source: 'base'}"},{"_id":"r10","i10":"true","o1":"{id: 'amortization.mismatch', message: 'fixed rate only', source: 'base'}"},{"_id":"r11","i11":"true","o1":"{id: 'residual.income', message: 'explicit residual income is nonpositive and cannot satisfy va residual-income analysis', source: 'base'}"},{"_id":"r13","i13":"true","o1":"{id: 'residual.income.table', message: 'residual income is below the applicable 38 CFR 36.4340 region/family-size guideline', source: 'base'}"},{"_id":"r12","i12":"true","o1":"{id: 'term.bucket', message: 'term outside the product term bucket', source: 'base'}"}]}},{"id":"fin","type":"expressionNode","name":"Verdict","content":{"expressions":[{"id":"e1","key":"eligible","value":"len(reasons ?? []) == 0"},{"id":"e2","key":"reasons","value":"reasons ?? []"}]}},{"id":"out","type":"outputNode","name":"Response"}],"edges":[{"id":"e1","sourceId":"in","targetId":"flags"},{"id":"e1b","sourceId":"flags","targetId":"residualInputs"},{"id":"eResidual1","sourceId":"residualInputs","targetId":"residualGuideline"},{"id":"eResidual2","sourceId":"residualGuideline","targetId":"residualFlag"},{"id":"eResidual3","sourceId":"residualFlag","targetId":"tbl"},{"id":"e2","sourceId":"tbl","targetId":"fin"},{"id":"e3","sourceId":"fin","targetId":"out"}]}$jdm$),

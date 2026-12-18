@@ -98,6 +98,7 @@ pub fn router(state: AppState) -> Router {
         )
         .route("/api/evaluate/pricing", post(evaluate::pricing))
         .route("/api/products", get(products::list))
+        .route("/api/products/{code}/versions", get(products::versions))
         .route_layer(middleware::from_fn_with_state(
             (state.clone(), EVAL_OR_PRODUCTS),
             role_gate,

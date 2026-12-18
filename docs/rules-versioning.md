@@ -52,8 +52,8 @@ rate sheet, or program differs from the latest published row for the same key �
 the stale-published-shadow case that draft-fill otherwise hides. Draft-only
 keys are allowed because a first publication is still a normal lifecycle step.
 The validation is opt-in because ordinary dev lanes may intentionally carry
-unpublished operator edits. Products are not versioned artifacts, and tenant
-expressions/overrides are customization content rather than agency seed truth.
+unpublished operator edits. Tenant expressions/overrides are customization
+content rather than agency seed truth.
 
 ## Environment lanes
 
@@ -108,6 +108,10 @@ scoped to one lane.
 | `POST /api/admin/rate-index/import` | Regenerate ladder drafts, reapply surviving cell overrides, scoped publish |
 | `GET /api/admin/pricing-settings` | Global lender margin |
 | `PUT /api/admin/pricing-settings` | Set global lender margin (`{lenderMargin}`) |
+| `GET /api/products[?asOf=&env=]` | Dev working resolution (draft overlay + lifecycle metadata), or published snapshot at `asOf` |
+| `GET /api/products/{code}/versions` | Per-product version trail: draft working copy + published stamps per lane |
+| `POST /api/admin/products` | Create product as a dev draft (`{code, ...spec}`; structural validation only) |
+| `PUT /api/admin/products/{code}` | Replace the dev draft spec (structural validation; referential integrity enforced at publish) |
 | `PUT /api/admin/products/{code}/margin` | Set or clear product lender-margin override (`{margin}`; null inherits global) |
 | `PUT /api/admin/products/{code}/rate-config` | Configure product rate source (`mndLabel` base, `baseProductCode` + `rateAdjustment` derived, or manual) |
 | `GET /api/programs[?asOf=&env=]` | Draft list, or published snapshot at `asOf` |
@@ -125,6 +129,53 @@ scoped to one lane.
 | `GET /api/publications/{id}` | Publication detail + stamped keys + `env` |
 | `POST /api/publications` | `{label}` → atomic dev publish → `201` or `409` |
 | `POST /api/admin/promotions` | `{from, to, label}` → adjacent-lane promote → `201`/`400`/`409` |
+
+## Products (MPE-450)
+
+Products are immutable versioned artifacts with the exact lifecycle of every
+other artifact kind — before phase 8 they were the one evaluation input that
+mutated in place, so historic evaluation could never reproduce what the
+catalog looked like at a past instant.
+
+- **`product_versions`** carries `(key, status, env, published_at,
+  publication_id, spec)` rows; the full product definition rides in `spec`
+  JSONB (camelCase keys matching the search/admin contract: `name`,
+  `loanType`, `amortization`, `termMonths`, `exactTermMonths`,
+  `armInitialFixedMonths`, `interestOnly`, `agency`, `investor`,
+  `executionPaths`, `productFamily`, `eligibilityBase`, `rateSheetKey`,
+  `catalogLane`, `active`, `prevalidation`, `armIndex`/`armMargin`/
+  `armCapFamily`, `margin`, `mndLabel`, `baseProductCode`, `rateAdjustment`).
+  A published row is the byte-complete reproduction of the product at that
+  instant — `asOf` evaluation reproduces it exactly.
+- **`products`** survives only as an identity registry (`id`, `code`,
+  timestamps) so foreign keys (`decisions.product_code`,
+  `base_product_code`, seed references) keep a permanent target even for
+  products later deactivated. No mutable definition columns remain; nothing
+  reads them.
+- **Writes are draft-only.** `POST /api/admin/products` and
+  `PUT /api/admin/products/{code}` validate structure (enums, term ranges,
+  ARM/prevalidation shape) and upsert the dev draft — never a published row.
+  The margin and rate-source editors patch the same draft spec.
+- **Referential validation runs at publish**, not at write: drafts may be
+  incomplete while iterating. `POST /api/publications` validates every
+  changed product draft's references (investor exists, eligibility-base
+  decision exists, rate sheet key registered, base product exists) and fails
+  the entire publication with product-scoped field errors when any reference
+  is broken — an invalid product can never become resolvable catalog state.
+- **Resolution** mirrors decisions: dev evaluation is the working copy
+  (draft overlays latest published per key); `asOf`/non-dev lanes resolve
+  strictly published rows. Evaluation paths (search, eligibility, pricing)
+  read products only from the resolved snapshot — no live table reads inside
+  evaluation — so the fingerprint invalidates exactly once per catalog change
+  and lane promotion carries products like any other artifact.
+- **Deactivation is versioned**: `active=false` publishes as a spec change.
+  Current resolution filters the product out of evaluation; historic `asOf`
+  resolution still reproduces the active spec byte-identically. There is no
+  hard-delete path.
+- The admin list (`GET /api/products`) is the dev working resolution with
+  lifecycle metadata (`status`, `hasPublished`, `publishedAt`) beside the
+  spec fields; `?asOf=<ts>&env=<lane>` browses published history.
+  `GET /api/products/{code}/versions` returns the per-product version trail.
 
 ## Programs (MPE-345)
 

@@ -25,6 +25,7 @@ pub struct Publication {
     pub rate_sheets: Vec<String>,
     pub overrides: Vec<String>,
     pub programs: Vec<String>,
+    pub products: Vec<String>,
 }
 
 /// Drafts become immutable published rows in a single transaction: insert the
@@ -197,12 +198,74 @@ pub async fn publish(
     .fetch_all(&mut *tx)
     .await?;
 
+    // Product versions: the spec is the byte-complete product definition, so
+    // change detection compares it alone (same shape as programs). Before
+    // stamping, every changed draft passes publish-time validation — invalid
+    // references fail the whole publication loudly and nothing resolves.
+    let product_keys: Vec<String> = sqlx::query_scalar(
+        "WITH latest AS (
+           SELECT DISTINCT ON (key) key, spec
+           FROM product_versions WHERE status = 'published' AND env = 'dev'
+           ORDER BY key, published_at DESC
+         )
+         SELECT d.key FROM product_versions d
+           LEFT JOIN latest p ON p.key = d.key
+         WHERE d.status = 'draft' AND d.env = 'dev'
+           AND (p.key IS NULL OR p.spec IS DISTINCT FROM d.spec)
+         ORDER BY d.key",
+    )
+    .fetch_all(&mut *tx)
+    .await?;
+
+    if !product_keys.is_empty() {
+        let mut field_errors: Vec<(String, String)> = Vec::new();
+        for key in &product_keys {
+            let spec: serde_json::Value = sqlx::query_scalar(
+                "SELECT spec FROM product_versions WHERE key = $1 AND status = 'draft' AND env = 'dev'",
+            )
+            .bind(key)
+            .fetch_one(&mut *tx)
+            .await?;
+            let parsed =
+                match crate::rules::product::ProductSpec::parse(&spec, &format!("product:{key}")) {
+                    Ok(parsed) => parsed,
+                    Err(msg) => {
+                        field_errors.push((format!("{key}.spec"), msg));
+                        continue;
+                    }
+                };
+            field_errors
+                .extend(crate::rules::product::validate_references(&mut tx, key, &parsed).await?);
+        }
+        if !field_errors.is_empty() {
+            // Rolling back drops the publication row and every other artifact
+            // stamp — an invalid product can never become resolvable catalog
+            // state, and it cannot smuggle unrelated artifacts through either.
+            return Err(AppError::ValidationFields(field_errors));
+        }
+    }
+
+    let products: Vec<String> = sqlx::query_scalar(
+        "INSERT INTO product_versions
+           (key, status, published_at, publication_id, spec, env)
+         SELECT d.key, 'published', $1, $2, d.spec, d.env
+         FROM product_versions d
+         WHERE d.status = 'draft' AND d.env = 'dev' AND d.key = ANY($3)
+         RETURNING key",
+    )
+    .bind(published_at)
+    .bind(id)
+    .bind(&product_keys)
+    .fetch_all(&mut *tx)
+    .await?;
+
     if decisions.is_empty()
         && expressions.is_empty()
         && matrices.is_empty()
         && rate_sheets.is_empty()
         && overrides.is_empty()
         && programs.is_empty()
+        && products.is_empty()
     {
         // Rolling back drops the publication row too — no empty snapshots.
         return Err(AppError::Conflict("no draft changes to publish".into()));
@@ -225,6 +288,7 @@ pub async fn publish(
                 "rateSheetCount": rate_sheets.len(),
                 "overrideCount": overrides.len(),
                 "programCount": programs.len(),
+                "productCount": products.len(),
             }),
         },
     )
@@ -258,6 +322,7 @@ pub async fn publish(
         rate_sheets,
         overrides,
         programs,
+        products,
     })
 }
 
@@ -359,6 +424,7 @@ pub async fn publish_rate_sheets(
         rate_sheets,
         overrides: vec![],
         programs: vec![],
+        products: vec![],
     }))
 }
 
@@ -555,12 +621,36 @@ pub async fn promote(
     .fetch_all(&mut *tx)
     .await?;
 
+    let products: Vec<String> = sqlx::query_scalar(
+        "WITH src AS (
+           SELECT DISTINCT ON (key) key, spec FROM product_versions
+           WHERE status = 'published' AND env = $3 ORDER BY key, published_at DESC
+         ), dst AS (
+           SELECT DISTINCT ON (key) key, spec FROM product_versions
+           WHERE status = 'published' AND env = $4 ORDER BY key, published_at DESC
+         ), ins AS (
+           INSERT INTO product_versions
+             (key, status, published_at, publication_id, spec, env)
+           SELECT s.key, 'published', $1, $2, s.spec, $4
+           FROM src s LEFT JOIN dst d ON d.key = s.key
+           WHERE d.key IS NULL OR d.spec IS DISTINCT FROM s.spec
+           RETURNING key
+         ) SELECT key FROM ins ORDER BY key",
+    )
+    .bind(published_at)
+    .bind(id)
+    .bind(from.as_str())
+    .bind(to.as_str())
+    .fetch_all(&mut *tx)
+    .await?;
+
     if decisions.is_empty()
         && expressions.is_empty()
         && matrices.is_empty()
         && rate_sheets.is_empty()
         && overrides.is_empty()
         && programs.is_empty()
+        && products.is_empty()
     {
         return Err(AppError::Conflict(format!(
             "nothing to promote: {0} and {1} already agree on every artifact",
@@ -586,6 +676,7 @@ pub async fn promote(
                 "rateSheetCount": rate_sheets.len(),
                 "overrideCount": overrides.len(),
                 "programCount": programs.len(),
+                "productCount": products.len(),
             }),
         },
     )
@@ -612,5 +703,6 @@ pub async fn promote(
         rate_sheets,
         overrides,
         programs,
+        products,
     })
 }
